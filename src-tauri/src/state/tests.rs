@@ -4113,6 +4113,19 @@ fn write_unauthorized_origin_tracks_channel_403_separately_from_read_and_clears(
     state.record_write_unauthorized_channel(url, "post", 900);
     state.clear_write_unauthorized_channel(url, "wot");
     assert!(!state.is_origin_channel_write_unauthorized(url, "wot", now));
+
+    // HTTP 410 Gone applies a 3600s origin cooldown instead of hammering a revoked host.
+    let err_410 = crate::sync_client::SyncClientError::ServerRevoked {
+        context: "gone".to_string(),
+        notice: None,
+    };
+    assert_eq!(
+        state.record_origin_cooldown_for_channel_error(url, "wot", &err_410),
+        Some(3600)
+    );
+    assert!(state.is_origin_cooling_down(url, now));
+    assert!(state.is_origin_cooling_down(url, now + std::time::Duration::from_secs(3599)));
+    assert!(!state.is_origin_cooling_down(url, now + std::time::Duration::from_secs(3601)));
     assert!(state.is_origin_channel_write_unauthorized(url, "post", now));
 
     // Origin-wide clear wipes all channels on that origin

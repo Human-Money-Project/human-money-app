@@ -309,10 +309,13 @@ pub(super) async fn handle_put_slot_response(
 ) -> Result<PutSlotOutcome, SyncClientError> {
     match resp.status().as_u16() {
         200 | 201 | 204 => {
+            let status_code = resp.status().as_u16();
             let header_etag = extract_etag(resp.headers());
-            let body_bytes = read_response_bytes_bounded(resp, MAX_JSON_META_BODY_BYTES, op)
-                .await
-                .unwrap_or_default();
+            let body_bytes = if status_code == 204 {
+                Vec::new()
+            } else {
+                read_response_bytes_bounded(resp, MAX_JSON_META_BODY_BYTES, op).await?
+            };
             let parsed_json = serde_json::from_slice::<serde_json::Value>(&body_bytes).ok();
             let body_etag = parsed_json
                 .as_ref()

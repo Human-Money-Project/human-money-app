@@ -258,6 +258,10 @@ impl AppState {
         if channel != "default" && err.http_status() == Some(403) {
             self.record_write_unauthorized_channel(url, channel, 900);
         }
+        if err.http_status() == Some(410) {
+            self.record_origin_cooldown(url, 3600);
+            return Some(3600);
+        }
         let secs = err.retry_after_secs()?;
         self.record_origin_cooldown(url, secs);
         Some(secs)

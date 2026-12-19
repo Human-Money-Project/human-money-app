@@ -17,6 +17,7 @@ use crate::models::{
     FrontendRotatePostOpenTokenResult,
 };
 use crate::services::common::are_dids_equal;
+use crate::session::SessionToken;
 use crate::settings::SecurityPolicy;
 use crate::state::{
     load_store_opt, load_store_or_default, save_store, AppState, StoredPendingNonContactPayment,
@@ -826,8 +827,12 @@ fn collect_own_inbox_poll_targets(
     targets
 }
 
-async fn send_best_effort_single_post_ack(
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn send_best_effort_single_post_ack(
     client: &reqwest::Client,
+    state: &AppState,
+    session: &SessionToken,
+    pw: Option<&str>,
     security_policy: &SecurityPolicy,
     own_sync: Option<&crate::models::FrontendSyncDescriptor>,
     sync_ctx: &crate::services::common::SyncIdentityContext,
@@ -841,12 +846,34 @@ async fn send_best_effort_single_post_ack(
     let targets = collect_own_inbox_poll_targets(security_policy, own_sync, now_secs);
     let wanted_norm = source_write_url.map(normalize_sync_url).unwrap_or_default();
     let tags = vec![tag16_hex.to_string()];
+    let mut failed_norms = Vec::new();
     for desc in targets {
-        if !wanted_norm.is_empty() && normalize_sync_url(&desc.write_url) != wanted_norm {
+        let norm_w = normalize_sync_url(&desc.write_url);
+        if !wanted_norm.is_empty() && norm_w != wanted_norm {
             continue;
         }
         let mut signer = super::make_post_drop_signer(sync_ctx, &desc);
-        let _ = sync_client::post_ack(client, &desc.write_url, &tags, &mut signer).await;
+        if sync_client::post_ack(client, &desc.write_url, &tags, &mut signer)
+            .await
+            .is_err()
+        {
+            failed_norms.push(norm_w);
+        }
+    }
+    if !failed_norms.is_empty() {
+        let _ = state.with_session(session, |service| {
+            let mut pc = load_post_poll_cache_with_service(service, pw)?;
+            let mut changed = false;
+            for nw in &failed_norms {
+                if pc.inbox_etags_by_write_url.remove(nw).is_some() {
+                    changed = true;
+                }
+            }
+            if changed {
+                super::save_post_poll_cache_with_service(state, service, &pc, pw)?;
+            }
+            Ok(())
+        });
     }
 }
 
@@ -1157,6 +1184,9 @@ pub async fn accept_pending_non_contact_payment_impl(
                 let client = sync_client::create_sync_http_client();
                 send_best_effort_single_post_ack(
                     &client,
+                    state,
+                    &session,
+                    pw,
                     &sec_pol,
                     own_fe.as_ref(),
                     &sync_ctx,
@@ -1196,6 +1226,9 @@ pub async fn accept_pending_non_contact_payment_impl(
                 let client = sync_client::create_sync_http_client();
                 send_best_effort_single_post_ack(
                     &client,
+                    state,
+                    &session,
+                    pw,
                     &sec_pol,
                     own_fe.as_ref(),
                     &sync_ctx,
@@ -1283,6 +1316,9 @@ pub async fn dismiss_pending_non_contact_payment_impl(
     let client = sync_client::create_sync_http_client();
     send_best_effort_single_post_ack(
         &client,
+        state,
+        &session,
+        pw,
         &sec_pol,
         own_fe.as_ref(),
         &sync_ctx,
@@ -1420,6 +1456,9 @@ pub async fn return_pending_non_contact_payment_impl(
     let client = sync_client::create_sync_http_client();
     send_best_effort_single_post_ack(
         &client,
+        state,
+        &session,
+        pw,
         &sec_pol,
         own_fe.as_ref(),
         &sync_ctx,
@@ -2298,7 +2337,14 @@ pub async fn sync_post_channels_with_options_impl(
                 if incomplete_servers.contains(&norm_w) {
                     continue;
                 }
-                if let Some(et) = etag_opt {
+                let has_pending_ack = tags_to_ack_by_write_url
+                    .get(&norm_w)
+                    .is_some_and(|tags| !tags.is_empty());
+                // Never cache a pre-ack ETag: if POST ?post_ack drops, subsequent polls would get
+                // 304 Not Modified and skip zombie-ack recovery until an unrelated message arrives.
+                if has_pending_ack {
+                    poll_cache.inbox_etags_by_write_url.remove(&norm_w);
+                } else if let Some(et) = etag_opt {
                     poll_cache.inbox_etags_by_write_url.insert(norm_w, et);
                 } else {
                     poll_cache.inbox_etags_by_write_url.remove(&norm_w);

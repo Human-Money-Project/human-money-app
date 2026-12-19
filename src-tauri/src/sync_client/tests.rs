@@ -3359,3 +3359,38 @@ async fn l6_post_salt_and_deposit_410_parse_revocation_signpost() {
     ));
     srv2.await.unwrap();
 }
+
+#[tokio::test]
+async fn handle_put_slot_response_propagates_error_on_truncated_200_body() {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let req = read_request_non_empty(&mut stream).await;
+        assert!(req.starts_with("PUT /sync.php"));
+        // Advertise 50 bytes but close after sending only a truncated JSON fragment.
+        let raw_resp =
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n{\"comp";
+        stream.write_all(raw_resp.as_bytes()).await.unwrap();
+        drop(stream);
+    });
+
+    let client = create_sync_http_client();
+    let url = format!("http://127.0.0.1:{}/sync.php", addr.port());
+    let resp = client
+        .put(&url)
+        .body(b"payload".to_vec())
+        .send()
+        .await
+        .unwrap();
+    let err = handle_put_slot_response(resp, &url, "on slot PUT")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, SyncClientError::Transport(ref msg) if msg.contains("Failed reading response on slot PUT")),
+        "expected Transport error on truncated 200 OK body, got {err:?}"
+    );
+    srv.await.unwrap();
+}

@@ -3547,13 +3547,25 @@ async fn wave2_post_inbox_etag_non_commit_on_slot_error_and_304_invalidation_on_
         let mut s = bob_state.service.lock().unwrap();
         super::load_post_poll_cache_with_service(&mut s, Some(password)).unwrap()
     };
-    assert!(pc2.inbox_etags_by_write_url.contains_key(&write_url));
+    // Never cache a pre-ack ETag while res2 still has a pending POST ?post_ack.
+    assert!(
+        !pc2.inbox_etags_by_write_url.contains_key(&write_url),
+        "pre-ack ETag must not be cached when res2 queued a POST ?post_ack"
+    );
 
     // Settle empty inbox ETag after res2's POST ?post_ack removed hs1 on the server.
     let settled = sync_post_channels_impl(None, None, None, Some(password.to_string()), &bob_state)
         .await
         .unwrap();
     assert!(settled.errors.is_empty());
+    let pc_settled = {
+        let mut s = bob_state.service.lock().unwrap();
+        super::load_post_poll_cache_with_service(&mut s, Some(password)).unwrap()
+    };
+    assert!(
+        pc_settled.inbox_etags_by_write_url.contains_key(&write_url),
+        "empty settled inbox ETag should be cached once no POST ?post_ack is pending"
+    );
 
     let res304 = sync_post_channels_impl(None, None, None, Some(password.to_string()), &bob_state)
         .await
@@ -7658,4 +7670,173 @@ async fn test_partial_non_contact_sync_hint_persists_when_offline_and_reports_un
         .unwrap();
     assert_eq!(retry_dep.deposited_to, 0);
     assert_eq!(retry_dep.errors, vec!["error.sync.unreachable"]);
+}
+
+#[tokio::test]
+async fn failed_post_ack_skips_pre_ack_etag_and_recovers_zombie_ack() {
+    let dir_guard = TempDirGuard(temp_test_dir("failed_post_ack_etag_recovery"));
+    let password = "TestPassword123!";
+    let bob_state = create_test_state(setup_test_app(
+        &dir_guard.0.join("bob"),
+        "Bob",
+        BOB_PHRASE,
+        password,
+    ));
+    let charlie_state = create_test_state(setup_test_app(
+        &dir_guard.0.join("charlie"),
+        "Charlie",
+        crate::test_support::CHARLIE_PHRASE,
+        password,
+    ));
+    let bob_did = wallet_user_id(&bob_state);
+    let charlie_did = wallet_user_id(&charlie_state);
+
+    let srv = MockSyncServer::start("d".to_string(), ADMIN_A.to_string()).await;
+    let (write_url, bob_drop) = setup_test_sync(&srv, DROP_PUB_A, password, &bob_state).await;
+    let (_, charlie_drop) = setup_test_sync(&srv, DROP_PUB_A, password, &charlie_state).await;
+    save_test_contact(
+        &bob_state,
+        &charlie_did,
+        "Charlie",
+        None,
+        vec![make_sync_desc(
+            &write_url,
+            &srv,
+            DROP_PUB_A,
+            &charlie_drop.access_pubkey,
+        )],
+        password,
+    );
+    save_test_contact(&charlie_state, &bob_did, "Bob", None, vec![], password);
+    upload_own_post_acl_for_test(&bob_state, password).await;
+    upload_own_post_acl_for_test(&charlie_state, password).await;
+
+    let hs1 = build_charlie_handshake_box(
+        &charlie_state,
+        &charlie_did,
+        &bob_state,
+        &bob_did,
+        "hs-ack-1",
+    );
+    srv.post_boxes
+        .lock()
+        .unwrap()
+        .entry(bob_drop.access_pubkey.clone())
+        .or_default()
+        .push(hs1);
+    srv.fail_put_channels
+        .lock()
+        .unwrap()
+        .insert("post_ack".to_string(), 500);
+
+    // Poll 1: handshake imported, POST ?post_ack fails -> pre-ack ETag must NOT be cached.
+    let res1 = sync_post_channels_impl(None, None, None, Some(password.to_string()), &bob_state)
+        .await
+        .unwrap();
+    assert_eq!(res1.new_wot_handshakes, 1);
+    assert!(
+        res1.errors.iter().any(|e| e.contains("post_ack")),
+        "expected post_ack error, got {:?}",
+        res1.errors
+    );
+    // MockSyncServer increments post_ack_count before returning 500 -> attempt 1 failed on server.
+    assert_eq!(*srv.post_ack_count.lock().unwrap(), 1);
+    assert_eq!(
+        srv.post_boxes
+            .lock()
+            .unwrap()
+            .get(&bob_drop.access_pubkey)
+            .map(Vec::len)
+            .unwrap_or(0),
+        1,
+        "failed post_ack must leave hs1 on server for zombie recovery"
+    );
+    let pc1 = {
+        let mut s = bob_state.service.lock().unwrap();
+        super::load_post_poll_cache_with_service(&mut s, Some(password)).unwrap()
+    };
+    assert!(
+        !pc1.inbox_etags_by_write_url.contains_key(&write_url),
+        "failed post_ack must not leave a cached pre-ack ETag"
+    );
+
+    // Poll 2: server recovers -> must fetch 200 (not 304) and complete zombie post_ack without duplicating import.
+    srv.fail_put_channels.lock().unwrap().remove("post_ack");
+    let res2 = sync_post_channels_impl(None, None, None, Some(password.to_string()), &bob_state)
+        .await
+        .unwrap();
+    assert!(res2.errors.is_empty(), "errors: {:?}", res2.errors);
+    assert_eq!(res2.new_wot_handshakes, 0);
+    assert_eq!(*srv.post_inbox_304_count.lock().unwrap(), 0);
+    assert_eq!(*srv.post_ack_count.lock().unwrap(), 2);
+    assert!(srv
+        .post_boxes
+        .lock()
+        .unwrap()
+        .get(&bob_drop.access_pubkey)
+        .is_none_or(|boxes| boxes.is_empty()));
+}
+
+#[tokio::test]
+async fn failed_single_post_ack_clears_cached_etag() {
+    let dir_guard = TempDirGuard(temp_test_dir("failed_single_post_ack_etag"));
+    let password = "TestPassword123!";
+    let bob_state = create_test_state(setup_test_app(
+        &dir_guard.0.join("bob"),
+        "Bob",
+        BOB_PHRASE,
+        password,
+    ));
+    let srv = MockSyncServer::start("d".to_string(), ADMIN_A.to_string()).await;
+    let (write_url, _) = setup_test_sync(&srv, DROP_PUB_A, password, &bob_state).await;
+
+    let (session, sec_pol, own_fe, sync_ctx) = {
+        let mut s = bob_state.service.lock().unwrap();
+        let session = bob_state.session_token_for_service(&s).unwrap();
+        let mut pc = super::load_post_poll_cache_with_service(&mut s, Some(password)).unwrap();
+        pc.inbox_etags_by_write_url.insert(
+            write_url.clone(),
+            "cached-etag-before-single-ack".to_string(),
+        );
+        super::save_post_poll_cache_with_service(&bob_state, &mut s, &pc, Some(password)).unwrap();
+        let sec_pol = bob_state
+            .get_or_load_security_policy(&mut s, Some(password))
+            .unwrap();
+        let own_fe = crate::services::common::load_own_sync_descriptor_for_inbox_poll(
+            &mut s,
+            Some(password),
+        );
+        let sync_ctx =
+            crate::services::common::SyncIdentityContext::from_service(&s, Some(password))
+                .unwrap();
+        (session, sec_pol, own_fe, sync_ctx)
+    };
+    srv.fail_put_channels
+        .lock()
+        .unwrap()
+        .insert("post_ack".to_string(), 500);
+
+    let client = crate::sync_client::create_sync_http_client();
+    super::inbox_poller::send_best_effort_single_post_ack(
+        &client,
+        &bob_state,
+        &session,
+        Some(password),
+        &sec_pol,
+        own_fe.as_ref(),
+        &sync_ctx,
+        Some(&write_url),
+        "00112233445566778899aabbccddeeff",
+        crate::sync_client::current_unix_timestamp(),
+    )
+    .await;
+
+    let pc_after = {
+        let mut s = bob_state.service.lock().unwrap();
+        super::load_post_poll_cache_with_service(&mut s, Some(password)).unwrap()
+    };
+    assert!(
+        !pc_after.inbox_etags_by_write_url.contains_key(&write_url),
+        "failed best-effort single post_ack must evict cached inbox ETag"
+    );
 }

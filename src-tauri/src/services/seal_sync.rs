@@ -18,7 +18,7 @@ use human_money_core::models::seal::{
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 
-use crate::models::{BackupDeltaContainer, FrontendError};
+use crate::models::FrontendError;
 use crate::services::common::{
     normalize_sync_url, own_sync_to_frontend_descriptor, DropChannelSigner,
 };
@@ -369,22 +369,18 @@ async fn try_refine_same_device_fork_via_backup(
     cap_pubkey: &str,
     master_seed: &[u8; 32],
 ) -> Option<RemoteSealClassification> {
-    let fetch = get_slot_bounded(
-        client,
-        &desc.read_url,
-        cap_pubkey,
-        "backup",
-        None,
-        crate::sync_client::MAX_SLOT_BLOB_BODY_BYTES,
-    )
-    .await
-    .ok()?;
-    let SlotFetchResult::Modified { bytes, .. } = fetch else {
+    let crate::services::backup_service::RemoteBackupFetchOutcome::Ready(container) =
+        crate::services::backup_service::fetch_and_merge_backup_slot_strict(
+            client,
+            &desc.read_url,
+            cap_pubkey,
+            master_seed,
+            None,
+        )
+        .await
+    else {
         return None;
     };
-    let container_bytes =
-        humoco_market::open_backup_slot_bytes(&bytes, master_seed, "backup").ok()?;
-    let container: BackupDeltaContainer = serde_json::from_slice(&container_bytes).ok()?;
     let manifest_bytes = human_money_core::hex::decode(&container.manifest_hex).ok()?;
     let refined = state
         .with_session(session, |service| {
@@ -434,7 +430,12 @@ async fn fetch_and_inspect_remote_seal(
     };
 
     let (bytes, etag) = match fetch {
-        SlotFetchResult::Modified { bytes, etag } => (bytes, etag),
+        // Always compute SHA-256 content ETag for subsequent PUT If-Match: PHP shared hosting
+        // static GET responses emit opaque Apache/Nginx ETags that cause permanent 412 loops.
+        SlotFetchResult::Modified { bytes, etag: _ } => {
+            let content_etag = crate::sync_client::slot_content_etag(&bytes);
+            (bytes, Some(content_etag))
+        }
         SlotFetchResult::NotFound => return Ok((None, None, false)),
         SlotFetchResult::NotModified => {
             return Ok((Some(RemoteSealClassification::Synchronized), None, false))
@@ -821,7 +822,9 @@ mod tests {
     struct MockPostboxState {
         seal_blob: Option<Vec<u8>>,
         seal_etag: Option<String>,
-        etag_seq: u64,
+        opaque_get_etag: Option<String>,
+        last_put_if_match: Option<String>,
+        backup_blob: Option<Vec<u8>>,
         put_count: usize,
         force_next_put_412: bool,
     }
@@ -898,14 +901,28 @@ mod tests {
                         }
                         "GET" if path.ends_with(".seal.bin") => {
                             let guard = st.lock().unwrap();
-                            if let (Some(ref blob), Some(ref etag)) =
-                                (&guard.seal_blob, &guard.seal_etag)
-                            {
-                                (
-                                    "200 OK",
-                                    format!(
+                            if let Some(ref blob) = guard.seal_blob {
+                                let get_etag = guard
+                                    .opaque_get_etag
+                                    .as_deref()
+                                    .or(guard.seal_etag.as_deref());
+                                let hdrs = match get_etag {
+                                    Some(etag) => format!(
                                         "Content-Type: application/octet-stream\r\nETag: \"{etag}\"\r\n"
                                     ),
+                                    None => "Content-Type: application/octet-stream\r\n".to_string(),
+                                };
+                                ("200 OK", hdrs, blob.clone())
+                            } else {
+                                ("404 Not Found", String::new(), Vec::new())
+                            }
+                        }
+                        "GET" if path.ends_with(".backup.bin") => {
+                            let guard = st.lock().unwrap();
+                            if let Some(ref blob) = guard.backup_blob {
+                                (
+                                    "200 OK",
+                                    "Content-Type: application/octet-stream\r\n".to_string(),
                                     blob.clone(),
                                 )
                             } else {
@@ -915,6 +932,10 @@ mod tests {
                         "PUT" => {
                             let mut guard = st.lock().unwrap();
                             guard.put_count += 1;
+                            let if_match = headers
+                                .get("if-match")
+                                .map(|s| s.trim().trim_matches('"').to_string());
+                            guard.last_put_if_match = if_match.clone();
                             if guard.force_next_put_412 {
                                 guard.force_next_put_412 = false;
                                 let etag_hdr = guard
@@ -924,10 +945,13 @@ mod tests {
                                     .unwrap_or_default();
                                 ("412 Precondition Failed", etag_hdr, Vec::new())
                             } else {
-                                let if_match = headers
-                                    .get("if-match")
-                                    .map(|s| s.trim().trim_matches('"').to_string());
-                                let cur = guard.seal_etag.clone().unwrap_or_else(|| "none".into());
+                                // Match real Rust/PHP Postbox contract: If-Match validates SHA-256 content ETag.
+                                let cur = guard
+                                    .seal_blob
+                                    .as_ref()
+                                    .map(|b| crate::sync_client::slot_content_etag(b))
+                                    .or_else(|| guard.seal_etag.clone())
+                                    .unwrap_or_else(|| "none".into());
                                 let matches =
                                     if_match.as_deref().is_none_or(|m| m == "*" || m == cur);
                                 if !matches {
@@ -937,8 +961,7 @@ mod tests {
                                         Vec::new(),
                                     )
                                 } else {
-                                    guard.etag_seq += 1;
-                                    let new_etag = format!("etag-{}", guard.etag_seq);
+                                    let new_etag = crate::sync_client::slot_content_etag(&body);
                                     guard.seal_blob = Some(body);
                                     guard.seal_etag = Some(new_etag.clone());
                                     (
@@ -1448,6 +1471,161 @@ mod tests {
             "Device B must replace the old epoch 0 seal with its epoch 1 seed-recovery seal"
         );
         assert!(state_b.lock_service().unwrap().is_wallet_unlocked());
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn static_get_opaque_apache_etag_still_uses_sha256_if_match_on_put() {
+        let dir_old = TempDirGuard(crate::test_support::temp_test_dir("seal_opaque_old"));
+        let dir_new = TempDirGuard(crate::test_support::temp_test_dir("seal_opaque_new"));
+        let pw = "pw-seal-opaque";
+        let postbox_state = Arc::new(StdMutex::new(MockPostboxState::default()));
+        let drop_pub = hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[0x48u8; 32])
+                .verifying_key()
+                .to_bytes(),
+        );
+        let (desc, srv) = spawn_mock_seal_postbox(Arc::clone(&postbox_state), drop_pub).await;
+
+        let (state_old, folder) =
+            setup_profile_with_seal_target(&dir_old.0, pw, &desc, false, false);
+        let old_blob = {
+            let s = state_old.lock_service().unwrap();
+            s.export_encrypted_seal_envelope(Some(pw)).unwrap().0
+        };
+        let expected_sha256_etag = crate::sync_client::slot_content_etag(&old_blob);
+        {
+            let mut g = postbox_state.lock().unwrap();
+            g.seal_blob = Some(old_blob);
+            g.seal_etag = Some("4000-65a1b2c3".to_string());
+            g.opaque_get_etag = Some("4000-65a1b2c3".to_string());
+        }
+
+        // Advance a copy on the same device so PUT is required after GET.
+        let svc_new = clone_profile_to_second_device(
+            &dir_old.0,
+            &dir_new.0,
+            pw,
+            &folder,
+            "device-drops-test",
+            false,
+        );
+        let state_new = crate::test_support::create_test_state(svc_new);
+        {
+            let mut s = state_new.lock_service().unwrap();
+            let mut prefs = state_new
+                .get_or_load_ui_preferences(&mut s, Some(pw))
+                .unwrap();
+            prefs.market_show_unknown = !prefs.market_show_unknown;
+            state_new
+                .save_ui_preferences(&mut s, prefs, Some(pw))
+                .unwrap();
+        }
+
+        let pass = poll_and_sync_seal_impl(&state_new, None, Some(pw.to_string()), true)
+            .await
+            .unwrap();
+        assert_eq!(pass.errors, Vec::<String>::new());
+        assert_eq!(pass.uploaded_to, 1);
+        assert_eq!(
+            postbox_state.lock().unwrap().last_put_if_match.as_deref(),
+            Some(expected_sha256_etag.as_str()),
+            "PUT seal must send SHA-256 content ETag, never opaque Apache/Nginx GET ETag"
+        );
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn try_refine_same_device_fork_via_backup_accepts_portable_container() {
+        let dir_old = TempDirGuard(crate::test_support::temp_test_dir("seal_refine_old"));
+        let dir_new = TempDirGuard(crate::test_support::temp_test_dir("seal_refine_new"));
+        let pw = "pw-seal-refine";
+        let postbox_state = Arc::new(StdMutex::new(MockPostboxState::default()));
+        let drop_pub = hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[0x49u8; 32])
+                .verifying_key()
+                .to_bytes(),
+        );
+        let (desc, srv) = spawn_mock_seal_postbox(Arc::clone(&postbox_state), drop_pub).await;
+
+        let (state_old, folder) =
+            setup_profile_with_seal_target(&dir_old.0, pw, &desc, false, false);
+        let svc_new = clone_profile_to_second_device(
+            &dir_old.0,
+            &dir_new.0,
+            pw,
+            &folder,
+            "device-drops-test",
+            false,
+        );
+        let state_new = crate::test_support::create_test_state(svc_new);
+        // Advance the newer copy twice on the same device so its seal chain supersedes state_old.
+        for _ in 0..2 {
+            let mut s = state_new.lock_service().unwrap();
+            let mut prefs = state_new
+                .get_or_load_ui_preferences(&mut s, Some(pw))
+                .unwrap();
+            prefs.market_show_unknown = !prefs.market_show_unknown;
+            state_new
+                .save_ui_preferences(&mut s, prefs, Some(pw))
+                .unwrap();
+        }
+        let (session_old, cap_pubkey, master_seed) = {
+            let s = state_old.lock_service().unwrap();
+            let session = state_old.session_token_for_service(&s).unwrap();
+            let my_ed_sk = s
+                .with_wallet_and_identity(|_w, id| id.signing_key.clone())
+                .unwrap();
+            let master_seed = my_ed_sk.to_bytes();
+            let signer = DropChannelSigner::new(&master_seed, &my_ed_sk, &desc);
+            let cap = signer.derive_slot_pubkey().unwrap();
+            (session, cap, master_seed)
+        };
+        let diff = {
+            let mut s = state_new.lock_service().unwrap();
+            s.create_differential_backup(
+                None,
+                human_money_core::models::backup::BackupProtection::MnemonicOnly,
+                Some(pw),
+            )
+            .unwrap()
+        };
+        let container = crate::models::PortableBackupContainer {
+            container_format: "humoco-app-backup-v1".to_string(),
+            created_at: Utc::now().to_rfc3339(),
+            manifest_hex: human_money_core::hex::encode(&diff.encrypted_manifest_bytes),
+            blobs_hex: HashMap::new(),
+            custom_standards: HashMap::new(),
+        };
+        let container_bytes = serde_json::to_vec(&container).unwrap();
+        let padded = humoco_market::seal_backup_slot_bytes(
+            &container_bytes,
+            container_bytes.len().max(64 * 1024),
+            &master_seed,
+            "backup",
+        )
+        .unwrap();
+        postbox_state.lock().unwrap().backup_blob = Some(padded);
+
+        let client = create_sync_http_client();
+        let refined = try_refine_same_device_fork_via_backup(
+            &client,
+            &state_old,
+            &session_old,
+            Some(pw),
+            &desc,
+            &cap_pubkey,
+            &master_seed,
+        )
+        .await;
+        assert!(
+            matches!(
+                refined,
+                Some(RemoteSealClassification::StaleLocalBackup { .. })
+            ),
+            "expected StaleLocalBackup from real PortableBackupContainer, got {:?}",
+            refined
+        );
         srv.abort();
     }
 }

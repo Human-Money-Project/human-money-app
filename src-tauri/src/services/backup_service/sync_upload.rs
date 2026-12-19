@@ -2115,12 +2115,13 @@ pub(crate) async fn sync_backup_with_standards_and_app_impl(
         let preflight_now_secs = crate::sync_client::current_unix_timestamp();
 
         let mut preflight = load_preflight_backup_context(state, &session, pw)?;
+        let client = crate::sync_client::create_sync_http_client();
         let mut inspection = inspect_remote_mirrors_for_anomalies(
             state,
             app,
             &session,
             pw,
-            &probe_client,
+            &client,
             &authorized_targets,
             &prep.master_seed,
             &preflight.backup_sync_state,
@@ -2187,7 +2188,6 @@ pub(crate) async fn sync_backup_with_standards_and_app_impl(
                 max_delta_bytes,
             )?;
 
-            let client = crate::sync_client::create_sync_http_client();
             let mut stats = BackupUploadStats {
                 uploaded_to: 0,
                 last_uploaded_bytes: 0,
