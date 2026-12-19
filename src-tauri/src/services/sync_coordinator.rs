@@ -26,6 +26,8 @@ pub const SEAL_UPLOAD_DEBOUNCE: Duration = Duration::from_secs(4);
 
 pub const HMNN_ANCHOR_INITIAL_DELAY: Duration = Duration::from_secs(4);
 pub const HMNN_ANCHOR_POLL_INTERVAL: Duration = Duration::from_secs(90);
+pub const SEAL_NET_BACKGROUND_INTERVAL: Duration = Duration::from_secs(30 * 60);
+pub const HMNN_ANCHOR_BACKGROUND_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 pub const LOCAL_BACKUP_INITIAL_DELAY: Duration = Duration::from_secs(3);
 pub const LOCAL_BACKUP_PERIODIC_INTERVAL: Duration = Duration::from_secs(60);
@@ -180,6 +182,22 @@ impl CoordinatorSchedule {
         }
     }
 
+    pub fn compute_seal_net_base_interval(&self, is_visible: bool) -> Duration {
+        if is_visible {
+            SEAL_NET_POLL_INTERVAL
+        } else {
+            SEAL_NET_BACKGROUND_INTERVAL
+        }
+    }
+
+    pub fn compute_hmnn_anchor_base_interval(&self, is_visible: bool) -> Duration {
+        if is_visible {
+            HMNN_ANCHOR_POLL_INTERVAL
+        } else {
+            HMNN_ANCHOR_BACKGROUND_INTERVAL
+        }
+    }
+
     pub fn compute_market_base_interval(&self, is_visible: bool) -> Duration {
         if is_visible {
             MARKET_PERIODIC_INTERVAL
@@ -230,6 +248,20 @@ impl CoordinatorSchedule {
                 if let Some(prev) = self.next_post_at {
                     if prev < min_bg_post {
                         self.next_post_at = Some(min_bg_post);
+                    }
+                }
+            }
+            if !self.seal_net_force_upload {
+                let min_bg_seal = now + SEAL_NET_BACKGROUND_INTERVAL;
+                if let Some(prev) = self.next_seal_net_at {
+                    if prev < min_bg_seal {
+                        self.next_seal_net_at = Some(min_bg_seal);
+                    }
+                }
+                let min_bg_hmnn = now + HMNN_ANCHOR_BACKGROUND_INTERVAL;
+                if let Some(prev) = self.next_hmnn_anchor_at {
+                    if prev < min_bg_hmnn {
+                        self.next_hmnn_anchor_at = Some(min_bg_hmnn);
                     }
                 }
             }
@@ -512,17 +544,6 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                 Ok(status) if status == "PendingUpload" => {
                     log::debug!("Seal check detected PendingUpload; scheduling backup");
                     schedule.next_local_backup_at = Some(now);
-                    let debounced = now + SEAL_UPLOAD_DEBOUNCE;
-                    schedule.next_seal_net_at = Some(
-                        schedule
-                            .next_seal_net_at
-                            .map_or(debounced, |prev| prev.min(debounced)),
-                    );
-                    schedule.next_hmnn_anchor_at = Some(
-                        schedule
-                            .next_hmnn_anchor_at
-                            .map_or(debounced, |prev| prev.min(debounced)),
-                    );
                     if !schedule.sync_backup_deferred_for_wifi
                         && !schedule.sync_backup_no_targets
                         && schedule.sync_backup_consecutive_failures == 0
@@ -547,8 +568,13 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
         {
             let force_upload = std::mem::take(&mut schedule.seal_net_force_upload);
             schedule.last_seal_net_at = Some(now_seal_net);
-            schedule.next_seal_net_at =
-                Some(now_seal_net + jitter_duration(SEAL_NET_POLL_INTERVAL, SYNC_JITTER_FACTOR_BP));
+            schedule.next_seal_net_at = Some(
+                now_seal_net
+                    + jitter_duration(
+                        schedule.compute_seal_net_base_interval(ctrl.is_visible),
+                        SYNC_JITTER_FACTOR_BP,
+                    ),
+            );
             match seal_sync::poll_and_sync_seal_impl(&state, Some(&app), None, force_upload).await {
                 Ok(res) if res.locked_down => {
                     schedule.clear();
@@ -579,8 +605,13 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
             && is_session_active_for_generation(&state, generation)
         {
             schedule.last_hmnn_anchor_at = Some(now_hmnn);
-            schedule.next_hmnn_anchor_at =
-                Some(now_hmnn + jitter_duration(HMNN_ANCHOR_POLL_INTERVAL, SYNC_JITTER_FACTOR_BP));
+            schedule.next_hmnn_anchor_at = Some(
+                now_hmnn
+                    + jitter_duration(
+                        schedule.compute_hmnn_anchor_base_interval(ctrl.is_visible),
+                        SYNC_JITTER_FACTOR_BP,
+                    ),
+            );
             match hmnn_service::sync_hmnn_wallet_state_anchor_impl(&state, Some(&app), None).await {
                 Ok(res) if res.locked_down => {
                     schedule.clear();
@@ -1531,5 +1562,54 @@ mod tests {
         sched.post_deferred_for_wifi = true;
         sched.promote_wifi_deferred(true, true, Instant::now());
         assert!(sched.post_forced);
+    }
+
+    #[test]
+    fn seal_net_and_hmnn_background_throttle_and_visibility_cooldown() {
+        let t0 = Instant::now();
+        let mut sched = CoordinatorSchedule::default();
+        sched.reset_for_session(1, t0);
+        sched.last_seal_net_at = Some(t0);
+        sched.last_hmnn_anchor_at = Some(t0);
+        sched.next_seal_net_at = Some(t0 + SEAL_NET_POLL_INTERVAL);
+        sched.next_hmnn_anchor_at = Some(t0 + HMNN_ANCHOR_POLL_INTERVAL);
+
+        // Moving to background throttles both to at least 30 min when no immediate upload is forced.
+        let t_hide = t0 + Duration::from_secs(5);
+        sched.update_visibility(false, false, false, t_hide);
+        assert_eq!(
+            sched.next_seal_net_at,
+            Some(t_hide + SEAL_NET_BACKGROUND_INTERVAL)
+        );
+        assert_eq!(
+            sched.next_hmnn_anchor_at,
+            Some(t_hide + HMNN_ANCHOR_BACKGROUND_INTERVAL)
+        );
+        assert_eq!(
+            sched.compute_seal_net_base_interval(false),
+            SEAL_NET_BACKGROUND_INTERVAL
+        );
+        assert_eq!(
+            sched.compute_hmnn_anchor_base_interval(false),
+            HMNN_ANCHOR_BACKGROUND_INTERVAL
+        );
+
+        // Returning within 15s cooldown must NOT pull timers forward.
+        let t_soon = t0 + Duration::from_secs(10);
+        sched.update_visibility(true, true, false, t_soon);
+        assert_eq!(
+            sched.next_seal_net_at,
+            Some(t_hide + SEAL_NET_BACKGROUND_INTERVAL)
+        );
+        assert_eq!(
+            sched.next_hmnn_anchor_at,
+            Some(t_hide + HMNN_ANCHOR_BACKGROUND_INTERVAL)
+        );
+
+        // Returning after >= 15s cooldown triggers immediate live check for both.
+        let t_later = t0 + SEAL_NET_VISIBILITY_COOLDOWN;
+        sched.update_visibility(true, true, false, t_later);
+        assert_eq!(sched.next_seal_net_at, Some(t_later));
+        assert_eq!(sched.next_hmnn_anchor_at, Some(t_later));
     }
 }

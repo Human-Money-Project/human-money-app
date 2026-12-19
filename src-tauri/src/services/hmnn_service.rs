@@ -1308,6 +1308,126 @@ enum GenesisSubmitOutcome {
 }
 
 #[allow(clippy::too_many_arguments)]
+async fn handle_anchor_conflict_409(
+    state: &AppState,
+    app: Option<&tauri::AppHandle>,
+    session: &crate::session::SessionToken,
+    pw: Option<&str>,
+    cell: &HmnnCellAccount,
+    active: &ActiveHmnnStateAnchor,
+    identity: &human_money_core::models::profile::UserIdentity,
+    local_record: &LocalSealRecord,
+    local_instance_id: &str,
+    local_epoch: u32,
+    local_tx_nonce: u64,
+    now_utc_secs: u64,
+    lock_timeout: Duration,
+    result: &mut HmnnStateAnchorSyncResult,
+) -> Result<(), FrontendError> {
+    let mut cls_opt: Option<RemoteSealClassification> = None;
+    if let Some(roster) = cell.active_roster.as_ref() {
+        if let Ok(resp) = fetch_hmnn_anchor_locks(
+            &cell.notary_urls,
+            &active.params.anchor_id(),
+            None,
+            lock_timeout,
+        )
+        .await
+        {
+            if let Ok(outcome) = verify_and_classify_anchor_response(
+                identity,
+                local_record,
+                local_instance_id,
+                active,
+                &resp.slots,
+                roster,
+                now_utc_secs,
+            ) {
+                match outcome {
+                    HmnnStateAnchorOutcome::StaleLocalBackup {
+                        remote_epoch,
+                        remote_tx_nonce,
+                        ..
+                    } => {
+                        let cls = RemoteSealClassification::StaleLocalBackup {
+                            remote_epoch,
+                            remote_tx_nonce,
+                        };
+                        let _ = crate::services::seal_sync::apply_remote_seal_classification(
+                            state,
+                            app,
+                            session,
+                            pw,
+                            &cls,
+                            &format!("hmnn:{}", hex::encode(active.params.network_id)),
+                            Some(remote_epoch),
+                            Some(remote_tx_nonce),
+                            local_epoch,
+                            local_tx_nonce,
+                            true,
+                        )?;
+                        result.stale_backup_detected = true;
+                        return Ok(());
+                    }
+                    HmnnStateAnchorOutcome::SupersededByHandover {
+                        target_epoch,
+                        is_seed_recovery,
+                    } => {
+                        cls_opt = Some(RemoteSealClassification::SupersededByHandover {
+                            target_epoch,
+                            is_seed_recovery,
+                        });
+                    }
+                    HmnnStateAnchorOutcome::ConcurrentCloneDetected => {
+                        cls_opt = Some(RemoteSealClassification::ConcurrentCloneDetected);
+                    }
+                    HmnnStateAnchorOutcome::ForkDetected => {
+                        cls_opt = Some(RemoteSealClassification::ForkDetected);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let cls = if matches!(
+        cls_opt,
+        Some(RemoteSealClassification::SupersededByHandover { .. })
+    ) {
+        cls_opt.unwrap()
+    } else if let Some(upgraded) = probe_next_epoch_handover(
+        cell,
+        identity,
+        local_record,
+        local_instance_id,
+        now_utc_secs,
+        lock_timeout,
+    )
+    .await
+    {
+        upgraded
+    } else {
+        cls_opt.unwrap_or(RemoteSealClassification::ConcurrentCloneDetected)
+    };
+
+    let locked = crate::services::seal_sync::apply_remote_seal_classification(
+        state,
+        app,
+        session,
+        pw,
+        &cls,
+        &format!("hmnn:{}", hex::encode(active.params.network_id)),
+        None,
+        None,
+        local_epoch,
+        local_tx_nonce,
+        true,
+    )?;
+    result.locked_down = locked;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn submit_genesis_state_anchor(
     cell: &mut HmnnCellAccount,
     notary_subset: &[String],
@@ -1315,6 +1435,7 @@ async fn submit_genesis_state_anchor(
     local_record: &LocalSealRecord,
     local_seal_hash: &str,
     local_instance_id: &str,
+    is_seed_recovery: bool,
     seal_epoch: u32,
     chain_gen: u32,
     retain_until_quarter: u16,
@@ -1336,14 +1457,30 @@ async fn submit_genesis_state_anchor(
         retain_until_quarter,
     )
     .map_err(|e| e.to_string())?;
-    let payload = payload_from_seal(&local_record.seal, local_instance_id, false, None);
+    let payload = payload_from_seal(
+        &local_record.seal,
+        local_instance_id,
+        is_seed_recovery,
+        None,
+    );
     let entry =
         build_genesis_state_anchor_entry(identity, &params, seal_epoch, chain_gen, &payload)
             .map_err(|e| e.to_string())?;
+    let mut req = LockBatchRequest {
+        version: 1,
+        items: vec![LockBatchItem {
+            anchor_params: params.clone(),
+            lock_entry: entry,
+            initial_allowance: WALLET_STATE_INITIAL_ALLOWANCE,
+            qc_hint: None,
+        }],
+        stamp_attachment: None,
+    };
+    let bundle_root = req.bundle_root().map_err(|e| e.to_string())?;
     let stamp = match acquire_hmnn_stamp_with_failover_http(
         cell,
         &cell_network_id,
-        &entry.slot,
+        &bundle_root,
         StampPurpose::Create,
         STATE_ANCHOR_CREATE_WEIGHT_CLASS,
         now_utc_secs,
@@ -1357,16 +1494,7 @@ async fn submit_genesis_state_anchor(
             return Ok(GenesisSubmitOutcome::Unavailable(reason));
         }
     };
-    let req = LockBatchRequest {
-        version: 1,
-        items: vec![LockBatchItem {
-            anchor_params: params.clone(),
-            lock_entry: entry,
-            initial_allowance: WALLET_STATE_INITIAL_ALLOWANCE,
-            qc_hint: None,
-        }],
-        stamp_attachment: Some(stamp),
-    };
+    req.stamp_attachment = Some(stamp);
     match submit_hmnn_state_lock(notary_subset, &req, &roster, lock_timeout).await {
         StateAnchorSubmitOutcome::Committed(qc) => Ok(GenesisSubmitOutcome::Minted(Box::new(
             ActiveHmnnStateAnchor {
@@ -1451,6 +1579,9 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
             let (identity, local_instance_id) = service
                 .with_wallet_and_identity(|w, id| (id.clone(), w.local_instance_id.clone()))
                 .map_err(FrontendError::from)?;
+            let local_is_seed_recovery = service
+                .is_current_epoch_seed_recovery(pw)
+                .map_err(FrontendError::from)?;
             let anchor_state: WalletStateAnchorState =
                 load_store_or_default(service, STORE_HMNN_STATE_ANCHOR, pw)
                     .map_err(FrontendError::from)?;
@@ -1461,6 +1592,7 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                 local_seal_hash,
                 identity,
                 local_instance_id,
+                local_is_seed_recovery,
             )))
         },
     )?;
@@ -1472,6 +1604,7 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
         local_seal_hash,
         identity,
         local_instance_id,
+        local_is_seed_recovery,
     )) = prep
     else {
         return Ok(HmnnStateAnchorSyncResult::default());
@@ -1760,8 +1893,50 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                 result.expired_needs_reconciliation = true;
                 return Ok(result);
             }
-            HmnnStateAnchorOutcome::Synchronized { highest_depth }
-            | HmnnStateAnchorOutcome::LocalIsNewer { highest_depth } => {
+            HmnnStateAnchorOutcome::Synchronized { highest_depth } => {
+                if let Some(d) = highest_depth {
+                    if let Some(ref mut a) = anchor_state.active {
+                        if a.last_confirmed_depth.is_none_or(|prev| d > prev) {
+                            a.last_confirmed_depth = Some(d);
+                            anchor_dirty = true;
+                        }
+                        if a.last_confirmed_seal_hash.as_deref() != Some(local_seal_hash.as_str()) {
+                            a.last_confirmed_seal_hash = Some(local_seal_hash.clone());
+                            anchor_dirty = true;
+                        }
+                    }
+                }
+                // Proactive (epoch + 1, gen = 0) probe so an idle old device detects a handover
+                // or seed recovery on the HMNN quorum even with zero Postbox configured.
+                if let Some(cls) = probe_next_epoch_handover(
+                    cell,
+                    &identity,
+                    &local_record,
+                    &local_instance_id,
+                    now_utc_secs,
+                    lock_timeout,
+                )
+                .await
+                {
+                    let locked = crate::services::seal_sync::apply_remote_seal_classification(
+                        state,
+                        app,
+                        &session,
+                        pw,
+                        &cls,
+                        &format!("hmnn:{}", hex::encode(active.params.network_id)),
+                        None,
+                        None,
+                        local_epoch,
+                        local_tx_nonce,
+                        true,
+                    )?;
+                    result.locked_down = locked;
+                    return Ok(result);
+                }
+                break;
+            }
+            HmnnStateAnchorOutcome::LocalIsNewer { highest_depth } => {
                 if let Some(d) = highest_depth {
                     if let Some(ref mut a) = anchor_state.active {
                         if a.last_confirmed_depth.is_none_or(|prev| d > prev) {
@@ -1770,8 +1945,6 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                         }
                     }
                 }
-                // Proactive (epoch + 1, gen = 0) probe so an idle old device detects a handover
-                // or seed recovery on the HMNN quorum even with zero Postbox configured.
                 if let Some(cls) = probe_next_epoch_handover(
                     cell,
                     &identity,
@@ -1819,6 +1992,7 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
             &local_record,
             &local_seal_hash,
             &local_instance_id,
+            local_is_seed_recovery,
             active.seal_epoch,
             active.chain_gen,
             active.params.retain_until_quarter,
@@ -1836,31 +2010,23 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                 result.submitted_hop = true;
             }
             Ok(GenesisSubmitOutcome::Conflict409) => {
-                let cell = &device_state.cells[cell_idx];
-                let cls = probe_next_epoch_handover(
-                    cell,
-                    &identity,
-                    &local_record,
-                    &local_instance_id,
-                    now_utc_secs,
-                    lock_timeout,
-                )
-                .await
-                .unwrap_or(RemoteSealClassification::ConcurrentCloneDetected);
-                let locked = crate::services::seal_sync::apply_remote_seal_classification(
+                handle_anchor_conflict_409(
                     state,
                     app,
                     &session,
                     pw,
-                    &cls,
-                    &format!("hmnn:{}", hex::encode(active.params.network_id)),
-                    None,
-                    None,
+                    &device_state.cells[cell_idx],
+                    &active,
+                    &identity,
+                    &local_record,
+                    &local_instance_id,
                     local_epoch,
                     local_tx_nonce,
-                    true,
-                )?;
-                result.locked_down = locked;
+                    now_utc_secs,
+                    lock_timeout,
+                    &mut result,
+                )
+                .await?;
                 return Ok(result);
             }
             Ok(GenesisSubmitOutcome::CellDraining410) => {
@@ -1877,6 +2043,7 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                         &local_record,
                         &local_seal_hash,
                         &local_instance_id,
+                        local_is_seed_recovery,
                         local_epoch,
                         0,
                         q,
@@ -1924,6 +2091,7 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                 &local_record,
                 &local_seal_hash,
                 &local_instance_id,
+                local_is_seed_recovery,
                 active.seal_epoch,
                 next_gen,
                 next_q,
@@ -1953,6 +2121,7 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                                 &local_record,
                                 &local_seal_hash,
                                 &local_instance_id,
+                                local_is_seed_recovery,
                                 active.seal_epoch,
                                 0,
                                 next_q,
@@ -1995,8 +2164,12 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                 next_gen: next_anchor.chain_gen,
                 next_retain_until_quarter: next_anchor.params.retain_until_quarter,
             };
-            let payload =
-                payload_from_seal(&local_record.seal, &local_instance_id, false, Some(ptr));
+            let payload = payload_from_seal(
+                &local_record.seal,
+                &local_instance_id,
+                local_is_seed_recovery,
+                Some(ptr),
+            );
             let entry = build_next_state_anchor_entry(
                 &identity,
                 &active.params,
@@ -2031,30 +2204,23 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                     result.rotated = true;
                 }
                 StateAnchorSubmitOutcome::Conflict409 => {
-                    let cls = probe_next_epoch_handover(
-                        cell,
-                        &identity,
-                        &local_record,
-                        &local_instance_id,
-                        now_utc_secs,
-                        lock_timeout,
-                    )
-                    .await
-                    .unwrap_or(RemoteSealClassification::ConcurrentCloneDetected);
-                    let locked = crate::services::seal_sync::apply_remote_seal_classification(
+                    handle_anchor_conflict_409(
                         state,
                         app,
                         &session,
                         pw,
-                        &cls,
-                        &format!("hmnn:{}", hex::encode(active.params.network_id)),
-                        None,
-                        None,
+                        cell,
+                        &active,
+                        &identity,
+                        &local_record,
+                        &local_instance_id,
                         local_epoch,
                         local_tx_nonce,
-                        true,
-                    )?;
-                    result.locked_down = locked;
+                        now_utc_secs,
+                        lock_timeout,
+                        &mut result,
+                    )
+                    .await?;
                     return Ok(result);
                 }
                 StateAnchorSubmitOutcome::CellDraining410 => {
@@ -2071,7 +2237,12 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
             }
         } else if local_changed && depth < 255 {
             // Normal 0-stamp linear hop (`has_change = 0`, `pow_nonce = 0`).
-            let payload = payload_from_seal(&local_record.seal, &local_instance_id, false, None);
+            let payload = payload_from_seal(
+                &local_record.seal,
+                &local_instance_id,
+                local_is_seed_recovery,
+                None,
+            );
             let entry = build_next_state_anchor_entry(
                 &identity,
                 &active.params,
@@ -2104,30 +2275,23 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                     result.submitted_hop = true;
                 }
                 StateAnchorSubmitOutcome::Conflict409 => {
-                    let cls = probe_next_epoch_handover(
-                        cell,
-                        &identity,
-                        &local_record,
-                        &local_instance_id,
-                        now_utc_secs,
-                        lock_timeout,
-                    )
-                    .await
-                    .unwrap_or(RemoteSealClassification::ConcurrentCloneDetected);
-                    let locked = crate::services::seal_sync::apply_remote_seal_classification(
+                    handle_anchor_conflict_409(
                         state,
                         app,
                         &session,
                         pw,
-                        &cls,
-                        &format!("hmnn:{}", hex::encode(active.params.network_id)),
-                        None,
-                        None,
+                        cell,
+                        &active,
+                        &identity,
+                        &local_record,
+                        &local_instance_id,
                         local_epoch,
                         local_tx_nonce,
-                        true,
-                    )?;
-                    result.locked_down = locked;
+                        now_utc_secs,
+                        lock_timeout,
+                        &mut result,
+                    )
+                    .await?;
                     return Ok(result);
                 }
                 StateAnchorSubmitOutcome::CellDraining410 => {
@@ -2145,6 +2309,7 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                                 &local_record,
                                 &local_seal_hash,
                                 &local_instance_id,
+                                local_is_seed_recovery,
                                 active.seal_epoch,
                                 0,
                                 q,
@@ -2170,7 +2335,7 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                             let baton_payload = payload_from_seal(
                                 &local_record.seal,
                                 &local_instance_id,
-                                false,
+                                local_is_seed_recovery,
                                 Some(ptr),
                             );
                             if let Ok(baton_entry) = build_next_state_anchor_entry(
@@ -3441,32 +3606,65 @@ mod tests {
                             } else {
                                 let req = LockBatchRequest::from_bytes(&body).unwrap();
                                 let item = &req.items[0];
-                                let anchor_hex = hex::encode(item.anchor_params.anchor_id());
-                                let view = make_n7_finalized_slot_view(
-                                    &lsks,
-                                    &r,
-                                    item.lock_entry.clone(),
-                                    now,
-                                );
-                                let qc = view.commit_qc.clone().unwrap();
-                                {
-                                    let mut g = st.lock().unwrap();
-                                    g.posted_items.push((
-                                        label.to_string(),
-                                        item.lock_entry.clone(),
-                                        anchor_hex.clone(),
-                                    ));
-                                    g.slots_by_anchor_hex
-                                        .entry(anchor_hex)
-                                        .or_default()
-                                        .push(view);
-                                }
-                                let resp = LockBatchResponse {
-                                    version: 1,
-                                    epoch_id: r.epoch_id,
-                                    results: vec![BatchLockOutcome::CommitQc(qc)],
+                                let invalid_stamp = if item.lock_entry.depth == 0 {
+                                    let stamp = req.stamp_attachment.as_ref().expect(
+                                        "depth 0 genesis anchor requires blind CREATE stamp",
+                                    );
+                                    assert_eq!(stamp.purpose, StampPurpose::Create);
+                                    assert_eq!(stamp.weight_class, 256);
+                                    let bundle_root = req.bundle_root().unwrap();
+                                    let p_attr = derive_tweaked_pubkey(
+                                        &base_pub,
+                                        stamp.purpose,
+                                        stamp.epoch_month,
+                                        stamp.weight_class,
+                                    )
+                                    .unwrap();
+                                    let msg_h = compute_stamp_message(
+                                        &r.network_id,
+                                        &bundle_root,
+                                        stamp.purpose,
+                                        stamp.epoch_month,
+                                        stamp.weight_class,
+                                    );
+                                    verify_cell_stamp(p_attr, &msg_h, &stamp.cell_stamp).is_err()
+                                } else {
+                                    false
                                 };
-                                (200, "application/octet-stream", resp.to_bytes().unwrap())
+                                if invalid_stamp {
+                                    (
+                                        400,
+                                        "application/json",
+                                        b"{\"error\":\"invalid_stamp\"}".to_vec(),
+                                    )
+                                } else {
+                                    let anchor_hex = hex::encode(item.anchor_params.anchor_id());
+                                    let view = make_n7_finalized_slot_view(
+                                        &lsks,
+                                        &r,
+                                        item.lock_entry.clone(),
+                                        now,
+                                    );
+                                    let qc = view.commit_qc.clone().unwrap();
+                                    {
+                                        let mut g = st.lock().unwrap();
+                                        g.posted_items.push((
+                                            label.to_string(),
+                                            item.lock_entry.clone(),
+                                            anchor_hex.clone(),
+                                        ));
+                                        g.slots_by_anchor_hex
+                                            .entry(anchor_hex)
+                                            .or_default()
+                                            .push(view);
+                                    }
+                                    let resp = LockBatchResponse {
+                                        version: 1,
+                                        epoch_id: r.epoch_id,
+                                        results: vec![BatchLockOutcome::CommitQc(qc)],
+                                    };
+                                    (200, "application/octet-stream", resp.to_bytes().unwrap())
+                                }
                             }
                         }
                         ("GET", p) if p.starts_with("/v1/lock/") => {

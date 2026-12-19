@@ -1278,102 +1278,111 @@ async fn inspect_remote_mirrors_for_anomalies(
                 continue;
             };
 
-            let (local_instance_id, inspect_res) = state.with_session_required(
+            let (report, classification, inspect_err) = state.with_session_required(
                 session,
                 "Active wallet session changed during backup inspection",
                 |service| {
-                    let inst = service
-                        .with_wallet(|w| w.local_instance_id.clone())
-                        .map_err(FrontendError::from)?;
-                    let res =
-                        service.inspect_mnemonic_backup_with_unlocked_identity(&manifest_bytes, pw);
-                    Ok((inst, res))
+                    let report = match service
+                        .inspect_mnemonic_backup_with_unlocked_identity(&manifest_bytes, pw)
+                    {
+                        Ok(r) => r,
+                        Err(err) => return Ok((None, None, Some(err))),
+                    };
+                    let cls = match report.sync_state {
+                        Some(human_money_core::SealSyncState::RemoteIsNewer)
+                        | Some(human_money_core::SealSyncState::ForkDetected) => Some(
+                            service
+                                .classify_remote_seal_chain(
+                                    &report.manifest.seal,
+                                    &report.manifest.seal_chain,
+                                    pw,
+                                )
+                                .map_err(FrontendError::from)?,
+                        ),
+                        _ => None,
+                    };
+                    Ok((Some(report), cls, None))
                 },
             )?;
-            let report = match inspect_res {
-                Ok(r) => r,
-                Err(err) => {
-                    skip_urls.insert(target.norm_write_url.clone());
-                    errors.push(format!(
-                        "Inspection failed for {}: {}",
-                        target.desc.write_url, err
-                    ));
-                    continue;
-                }
-            };
-
-            match report.sync_state {
-                Some(sync_state @ human_money_core::SealSyncState::RemoteIsNewer)
-                | Some(sync_state @ human_money_core::SealSyncState::ForkDetected) => {
-                    let classification = crate::services::seal_sync::classify_remote_backup_seal(
-                        &local_instance_id,
-                        preflight_epoch,
-                        &report.manifest.seal,
-                        sync_state,
-                    );
-                    let has_signed_ack_proof = mirror_opt
-                        .as_ref()
-                        .and_then(|m| m.last_slot_ack.as_ref())
-                        .is_some();
-                    let _locked_down =
-                        crate::services::seal_sync::apply_remote_seal_classification(
-                            state,
-                            app,
-                            session,
-                            pw,
-                            &classification,
-                            &target.desc.write_url,
-                            Some(report.manifest.seal.payload.epoch),
-                            Some(report.manifest.seal.payload.tx_nonce),
-                            preflight_epoch,
-                            preflight_tx_nonce,
-                            has_signed_ack_proof,
-                        )?;
-                    let err_msg = match classification {
-                        human_money_core::models::seal::RemoteSealClassification::SupersededByHandover {
-                            target_epoch,
-                            ..
-                        } => format!(
-                            "SUPERSEDED_BY_HANDOVER: Wallet superseded by epoch {} on {}",
-                            target_epoch, target.desc.write_url
-                        ),
-                        human_money_core::models::seal::RemoteSealClassification::ConcurrentCloneDetected => {
-                            format!(
-                                "CONCURRENT_CLONE_DETECTED: Another device uses this wallet epoch on {}",
+            if let Some(err) = inspect_err {
+                skip_urls.insert(target.norm_write_url.clone());
+                errors.push(format!(
+                    "Inspection failed for {}: {}",
+                    target.desc.write_url, err
+                ));
+                continue;
+            }
+            let report = report.expect("report present when inspect_err is None");
+            if let Some(cls) = classification {
+                match cls {
+                    human_money_core::models::seal::RemoteSealClassification::Synchronized
+                    | human_money_core::models::seal::RemoteSealClassification::LocalIsNewer => {
+                        // e.g. freshly seed-recovered Device B seeing Device A's older epoch 0 backup.
+                    }
+                    other => {
+                        let has_signed_ack_proof = mirror_opt
+                            .as_ref()
+                            .and_then(|m| m.last_slot_ack.as_ref())
+                            .is_some();
+                        let _locked_down =
+                            crate::services::seal_sync::apply_remote_seal_classification(
+                                state,
+                                app,
+                                session,
+                                pw,
+                                &other,
+                                &target.desc.write_url,
+                                Some(report.manifest.seal.payload.epoch),
+                                Some(report.manifest.seal.payload.tx_nonce),
+                                preflight_epoch,
+                                preflight_tx_nonce,
+                                has_signed_ack_proof,
+                            )?;
+                        let err_msg = match other {
+                            human_money_core::models::seal::RemoteSealClassification::SupersededByHandover {
+                                target_epoch,
+                                ..
+                            } => format!(
+                                "SUPERSEDED_BY_HANDOVER: Wallet superseded by epoch {} on {}",
+                                target_epoch, target.desc.write_url
+                            ),
+                            human_money_core::models::seal::RemoteSealClassification::ConcurrentCloneDetected => {
+                                format!(
+                                    "CONCURRENT_CLONE_DETECTED: Another device uses this wallet epoch on {}",
+                                    target.desc.write_url
+                                )
+                            }
+                            human_money_core::models::seal::RemoteSealClassification::ForkDetected => {
+                                format!(
+                                    "FORK_DETECTED: Conflicting wallet state detected on {}",
+                                    target.desc.write_url
+                                )
+                            }
+                            _ => format!(
+                                "STALE_LOCAL_BACKUP: Newer backup state (epoch {}, nonce {}) exists on {}",
+                                report.manifest.seal.payload.epoch,
+                                report.manifest.seal.payload.tx_nonce,
                                 target.desc.write_url
-                            )
-                        }
-                        human_money_core::models::seal::RemoteSealClassification::ForkDetected => {
-                            format!(
-                                "FORK_DETECTED: Conflicting wallet state detected on {}",
-                                target.desc.write_url
-                            )
-                        }
-                        _ => format!(
-                            "STALE_LOCAL_BACKUP: Newer backup state (epoch {}, nonce {}) exists on {}",
-                            report.manifest.seal.payload.epoch,
-                            report.manifest.seal.payload.tx_nonce,
-                            target.desc.write_url
-                        ),
-                    };
-                    return Ok(MirrorInspectionOutcome {
-                        errors,
-                        skip_urls,
-                        force_base_urls,
-                        mirror_anomalies,
-                        pending_sync_alert,
-                        early_abort: Some(FrontendBackupSyncResult {
-                            uploaded_to: 0,
-                            authorized_targets: authorized_targets.len(),
-                            padded_bytes: 0,
-                            timestamp: None,
-                            errors: vec![err_msg],
-                            retry_after_secs: None,
-                            skipped_wifi_only: false,
-                        }),
-                    });
+                            ),
+                        };
+                        return Ok(MirrorInspectionOutcome {
+                            errors,
+                            skip_urls,
+                            force_base_urls,
+                            mirror_anomalies,
+                            pending_sync_alert,
+                            early_abort: Some(FrontendBackupSyncResult {
+                                uploaded_to: 0,
+                                authorized_targets: authorized_targets.len(),
+                                padded_bytes: 0,
+                                timestamp: None,
+                                errors: vec![err_msg],
+                                retry_after_secs: None,
+                                skipped_wifi_only: false,
+                            }),
+                        });
+                    }
                 }
-                _ => {}
             }
 
             if let Some(ref m) = mirror_opt {
