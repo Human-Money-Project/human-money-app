@@ -598,10 +598,10 @@ describe('Beginner User Tasks (Integration Flows)', () => {
     });
 
     /**
-     * Task 6: Simple-mode settings show 6 clear blocks without expert tabs or Save button,
+     * Task 6: Simple-mode settings show 3 clear tabs without Advanced tab or Save button,
      * hide technical DIDs, and auto-save all 4 sync channels via the master toggle.
      */
-    it('Task 6: beginner uses simple 6-block settings with auto-save master sync toggle', async () => {
+    it('Task 6: beginner uses simple 3-tab settings with auto-save master sync toggle', async () => {
         vi.mocked(backupService.getBackupStatus).mockResolvedValue({
             status: 'ok',
             lastBackupAt: '2026-11-15T12:00:00Z',
@@ -630,19 +630,24 @@ describe('Beginner User Tasks (Integration Flows)', () => {
         );
 
         await waitFor(() => {
-            expect(screen.getByTestId('simple-blocks-layout')).toBeInTheDocument();
+            expect(screen.getAllByRole('tab')).toHaveLength(3);
         });
 
+        expect(screen.queryByRole('tab', { name: /Advanced|Erweitert/i })).not.toBeInTheDocument();
         expect(screen.queryByTestId('expert-tabs-layout')).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /Save System Changes|Einstellungen speichern/i })).not.toBeInTheDocument();
         expect(settingsRender.container.textContent).not.toContain('did:key:');
 
+        expect(settingsRender.container.querySelector('#settings-view-section')).toBeInTheDocument();
         expect(settingsRender.container.querySelector('#settings-profile-section')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('tab', { name: /Security & Backup|Sicherheit & Backup/i }));
         expect(settingsRender.container.querySelector('#settings-security-section')).toBeInTheDocument();
+        expect(settingsRender.container.querySelector('#settings-danger-section')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('tab', { name: /Sync & Visibility|Abgleich & Sichtbarkeit/i }));
         expect(settingsRender.container.querySelector('#settings-reach-section')).toBeInTheDocument();
         expect(settingsRender.container.querySelector('#settings-sync-section')).toBeInTheDocument();
-        expect(settingsRender.container.querySelector('#settings-view-section')).toBeInTheDocument();
-        expect(settingsRender.container.querySelector('#settings-danger-section')).toBeInTheDocument();
 
         const masterToggle = screen.getByTestId('auto-sync-master-toggle');
         fireEvent.click(masterToggle);

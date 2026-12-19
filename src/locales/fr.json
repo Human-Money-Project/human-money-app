@@ -2139,7 +2139,6 @@
   "settings.postIntake.label": "Accepter directement les bons fiables vérifiés en ligne de mon réseau",
   "settings.postIntake.standardDesc": "Activé : les paiements vérifiés de votre liste de confiance (protection en ligne confirmée) sont acceptés directement ; les inconnus passent en vérification.",
   "settings.postIntake.strictDesc": "Désactivé (Strict) : accepter automatiquement uniquement les contacts directs (vérifier tout le reste).",
-  "settings.preferencesAndIdTitle": "Langue et ID utilisateur",
   "settings.privacyModeInteractive": "Interactif",
   "settings.privacyModeInteractiveDesc": "Choisir lors de l'envoi",
   "settings.privacyModePublic": "Public",

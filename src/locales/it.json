@@ -2139,7 +2139,6 @@
   "settings.postIntake.label": "Accetta direttamente i buoni affidabili verificati online dalla mia rete",
   "settings.postIntake.standardDesc": "Attivo: i pagamenti verificati dalla tua lista di fiducia (protezione online confermata) vengono accettati subito; gli sconosciuti passano alla verifica in ingresso.",
   "settings.postIntake.strictDesc": "Disattivo (Rigoroso): accetta automaticamente solo i contatti diretti (verifica tutto il resto).",
-  "settings.preferencesAndIdTitle": "Lingua e ID utente",
   "settings.privacyModeInteractive": "Interattiva",
   "settings.privacyModeInteractiveDesc": "Scegli all'invio",
   "settings.privacyModePublic": "Pubblica",

@@ -2139,7 +2139,6 @@
   "settings.postIntake.label": "Automatically accept trusted, online-verified vouchers from my network",
   "settings.postIntake.standardDesc": "Active: Verified payments from your trust list (online protection confirmed) are accepted directly; unknown senders go quietly to incoming review.",
   "settings.postIntake.strictDesc": "Off (Strict): Only accept direct contacts automatically (review everything else first).",
-  "settings.preferencesAndIdTitle": "Language & User ID",
   "settings.privacyModeInteractive": "Interactive",
   "settings.privacyModeInteractiveDesc": "Choose when sending",
   "settings.privacyModePublic": "Public",

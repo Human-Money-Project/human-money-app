@@ -2139,7 +2139,6 @@
   "settings.postIntake.label": "Vertrauenswürdige, online geprüfte Gutscheine aus meinem Netzwerk direkt annehmen",
   "settings.postIntake.standardDesc": "Aktiv: Geprüfte Zahlungen aus deiner Vertrauensliste (Online-Schutz bestätigt) werden direkt übernommen; Unbekannte landen ruhig in der Eingangs-Prüfung.",
   "settings.postIntake.strictDesc": "Aus (Streng): Nur direkte Kontakte direkt annehmen (alles andere zuerst prüfen).",
-  "settings.preferencesAndIdTitle": "Sprache & Benutzer-ID",
   "settings.privacyModeInteractive": "Jedes Mal wählen",
   "settings.privacyModeInteractiveDesc": "Beim Senden auswählen",
   "settings.privacyModePublic": "Öffentlich",

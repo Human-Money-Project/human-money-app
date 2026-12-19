@@ -11,6 +11,7 @@ import { CardVisibilityStatusRow } from './CardVisibilityStatusRow';
 import { AllowInquiriesToggle } from './AllowInquiriesToggle';
 import { Advanced } from '../ui/Advanced';
 import { Card } from '../ui/Card';
+import { Disclosure } from '../ui/Disclosure';
 import { HelpIcon } from '../ui/HelpIcon';
 
 export interface ConnectionTabProps {
@@ -18,6 +19,8 @@ export interface ConnectionTabProps {
     protectAction?: ProtectActionFn;
     onPatchUiPreferences: (patch: UiPreferencesPatch) => Promise<void> | void;
     onConfigUpdated?: (newConfig: AppConfigDto) => void;
+    simpleSyncDisclosureOpen?: boolean;
+    onSimpleSyncDisclosureOpenChange?: (open: boolean) => void;
 }
 
 export const ConnectionTab: React.FC<ConnectionTabProps> = ({
@@ -25,6 +28,8 @@ export const ConnectionTab: React.FC<ConnectionTabProps> = ({
     protectAction,
     onPatchUiPreferences,
     onConfigUpdated,
+    simpleSyncDisclosureOpen,
+    onSimpleSyncDisclosureOpenChange,
 }) => {
     const { t } = useTranslation();
     const [reachRefreshKey, setReachRefreshKey] = useState(0);
@@ -39,13 +44,28 @@ export const ConnectionTab: React.FC<ConnectionTabProps> = ({
                 config={config}
                 onPatchUiPreferences={onPatchUiPreferences}
                 onConfigUpdated={onConfigUpdated}
-                showQuickConnect={false}
             />
             <div id="settings-connection-section">
-                <SyncServiceSettingsCard
-                    config={config}
-                    onConfigUpdated={onConfigUpdated}
-                />
+                <Advanced
+                    fallback={
+                        <Disclosure
+                            title={t('settings.manageSyncServicesSimpleToggle', 'Online-Postfächer verwalten')}
+                            open={simpleSyncDisclosureOpen}
+                            onOpenChange={onSimpleSyncDisclosureOpenChange}
+                            toggleTestId="simple-manage-syncs-toggle"
+                        >
+                            <SyncServiceSettingsCard
+                                config={config}
+                                onConfigUpdated={onConfigUpdated}
+                            />
+                        </Disclosure>
+                    }
+                >
+                    <SyncServiceSettingsCard
+                        config={config}
+                        onConfigUpdated={onConfigUpdated}
+                    />
+                </Advanced>
             </div>
             <div id="settings-reach-section">
                 <Card

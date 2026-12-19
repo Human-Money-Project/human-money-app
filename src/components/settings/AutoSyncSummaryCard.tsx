@@ -24,6 +24,7 @@ import { StarterSyncConfirmModal } from './sync/StarterSyncConfirmModal';
 import { Card } from '../ui/Card';
 import { Button } from '../ui/Button';
 import { AlertBanner } from '../ui/AlertBanner';
+import { Advanced } from '../ui/Advanced';
 
 function extractHostname(rawUrl?: string | null): string | null {
     if (!rawUrl) return null;
@@ -442,27 +443,33 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
         >
             <div className="space-y-4">
                 {showQuickConnect && connectedHosts.length === 0 && !hasOutageOnly && (
-                    <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-amber-50/70 border border-amber-200/70">
-                        <p className="text-xs text-amber-900 font-medium">
-                            {t('settings.autoSyncDisconnected')}
-                        </p>
-                        <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            disabled={isConnecting}
-                            onClick={handleQuickConnectCommunity}
-                            data-testid="auto-sync-quick-connect-btn"
-                            className="gap-1.5 text-xs shrink-0"
-                        >
-                            {isConnecting ? (
-                                <RefreshCw size={13} className="animate-spin" />
-                            ) : (
-                                <Cloud size={13} />
-                            )}
-                            <span>{t('settings.autoSyncConnectCommunityBtn')}</span>
-                        </Button>
-                    </div>
+                    <Advanced
+                        fallback={
+                            <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-amber-50/70 border border-amber-200/70">
+                                <p className="text-xs text-amber-900 font-medium">
+                                    {t('settings.autoSyncDisconnected')}
+                                </p>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="secondary"
+                                    disabled={isConnecting}
+                                    onClick={handleQuickConnectCommunity}
+                                    data-testid="auto-sync-quick-connect-btn"
+                                    className="gap-1.5 text-xs shrink-0"
+                                >
+                                    {isConnecting ? (
+                                        <RefreshCw size={13} className="animate-spin" />
+                                    ) : (
+                                        <Cloud size={13} />
+                                    )}
+                                    <span>{t('settings.autoSyncConnectCommunityBtn')}</span>
+                                </Button>
+                            </div>
+                        }
+                    >
+                        {null}
+                    </Advanced>
                 )}
 
                 {syncOverview?.isStarterOnly && (

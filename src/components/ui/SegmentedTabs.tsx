@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useLayoutEffect } from 'react';
+import { useUiMode } from '../../context/UiModeContext';
 
 export interface SegmentedTabItem<T extends string = string> {
     id: T;
@@ -8,6 +9,7 @@ export interface SegmentedTabItem<T extends string = string> {
     badgeTestId?: string;
     disabled?: boolean;
     testId?: string;
+    advancedOnly?: boolean;
 }
 
 export interface SegmentedTabsProps<T extends string = string> {
@@ -25,6 +27,18 @@ export function SegmentedTabs<T extends string = string>({
     fullWidth = false,
     className = '',
 }: SegmentedTabsProps<T>) {
+    const { isExpert } = useUiMode();
+    const visibleTabs = tabs.filter((tab) => !tab.advancedOnly || isExpert);
+    const isActiveVisible = visibleTabs.some((tab) => tab.id === activeTab);
+    const fallbackTabId = visibleTabs.find((tab) => !tab.disabled)?.id ?? visibleTabs[0]?.id;
+    const effectiveActiveTab = isActiveVisible ? activeTab : (fallbackTabId ?? activeTab);
+
+    useLayoutEffect(() => {
+        if (!isActiveVisible && fallbackTabId !== undefined && fallbackTabId !== activeTab) {
+            onChange(fallbackTabId);
+        }
+    }, [isActiveVisible, fallbackTabId, activeTab, onChange]);
+
     return (
         <div
             role="tablist"
@@ -32,8 +46,8 @@ export function SegmentedTabs<T extends string = string>({
                 fullWidth ? 'flex flex-wrap w-full' : 'inline-flex flex-nowrap overflow-x-auto'
             } ${className}`}
         >
-            {tabs.map((tab) => {
-                const isActive = activeTab === tab.id;
+            {visibleTabs.map((tab) => {
+                const isActive = effectiveActiveTab === tab.id;
                 const hasBadge = tab.badge !== undefined && tab.badge !== null && tab.badge !== false;
                 return (
                     <button

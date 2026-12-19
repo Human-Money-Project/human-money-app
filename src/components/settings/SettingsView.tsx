@@ -11,47 +11,27 @@ import { tourBridge, SettingsTabId } from '../../utils/tourBridge';
 import { SettingsSection } from '../../types';
 
 import { PageLayout } from '../ui/PageLayout';
-import { ExpertTabsLayout } from '../ui/ExpertTabsLayout';
 import { SegmentedTabs } from '../ui/SegmentedTabs';
 import { AlertBanner } from '../ui/AlertBanner';
-import { Card } from '../ui/Card';
-import { Disclosure } from '../ui/Disclosure';
-import { LanguageSelector } from '../ui/LanguageSelector';
-import { MyProfileCard } from '../profile/MyProfileCard';
-import { HelpIcon } from '../ui/HelpIcon';
+import { Advanced } from '../ui/Advanced';
 import { UiModeToggle } from '../ui/UiModeToggle';
-import { BackupSettingsCard } from './BackupSettingsCard';
-import { ReachPresetSelector } from './ReachPresetSelector';
-import { CardVisibilityStatusRow } from './CardVisibilityStatusRow';
-import { AllowInquiriesToggle } from './AllowInquiriesToggle';
 import { ProfileTab } from './ProfileTab';
 import { SecurityBackupTab } from './SecurityBackupTab';
 import { ConnectionTab } from './ConnectionTab';
 import { AdvancedTab } from './AdvancedTab';
-import { IdentityRecoveryCard } from './IdentityRecoveryCard';
-import { AppAccessCard } from './AppAccessCard';
-import { AutoSyncSummaryCard } from './AutoSyncSummaryCard';
-import { SyncServiceSettingsCard } from './SyncServiceSettingsCard';
 import {
     CONSUMER_SYNC_DRAFT_KEY,
     HUMOCO_SYNC_DRAFT_UPDATED_EVENT,
     getSessionDraft,
 } from './sync/syncHelpers';
-import { StandardsManager } from '../standards/StandardsManager';
-import { DangerZoneCard } from './DangerZoneCard';
-import { NetworkProtectionCard } from './NetworkProtectionCard';
-import { UpdateSettingsCard } from './UpdateSettingsCard';
 import { profileService } from '../../services/profileService';
 import { AppConfigDto, SecurityPolicyPatch, UiPreferencesPatch } from '../../types';
 
 import {
     User,
     Shield,
-    ShieldCheck,
     Cloud,
     Settings as SettingsIcon,
-    Radio,
-    Globe,
 } from 'lucide-react';
 
 export type SettingsActiveTab = 'profile' | 'security' | 'connection' | 'advanced';
@@ -80,7 +60,6 @@ export function SettingsView({ onBack }: SettingsViewProps) {
     );
     const [devClickCount, setDevClickCount] = useState(0);
     const [hasQuickPin, setHasQuickPin] = useState(false);
-    const [reachRefreshKey, setReachRefreshKey] = useState(0);
     const [simpleSyncDisclosureOpen, setSimpleSyncDisclosureOpen] = useState(() =>
         Boolean(
             nav?.appState.view === 'settings' &&
@@ -88,7 +67,6 @@ export function SettingsView({ onBack }: SettingsViewProps) {
                 getSessionDraft(CONSUMER_SYNC_DRAFT_KEY)
         )
     );
-    const reachRefreshToken = `${reachRefreshKey}:${String(config?.uiPreferences.wotShareViaSync ?? '')}`;
 
     useEffect(() => {
         if (typeof window === 'undefined') return;
@@ -186,50 +164,59 @@ export function SettingsView({ onBack }: SettingsViewProps) {
         [lockSession, protectAction, refreshSessionStatus, t, updateConfigState]
     );
 
-    // Deep link section mapping
+    // Deep link section mapping (only reacts when route changes so loading completion
+    // cannot override SegmentedTabs mode normalization)
     useEffect(() => {
-        if (nav?.appState.view === 'settings') {
-            const state = nav.appState as {
-                view: 'settings';
-                initialSection?: SettingsSection;
-            };
-            if (state.initialSection) {
-                const sec = state.initialSection;
-                if (sec === 'profile') {
-                    setActiveTab('profile');
-                    setInitialOpenSection(undefined);
-                } else if (sec === 'security' || sec === 'backup' || sec === 'access') {
-                    setActiveTab('security');
-                    setInitialOpenSection(undefined);
-                } else if (sec === 'connection' || sec === 'sync' || sec === 'reach') {
-                    setActiveTab('connection');
-                    setInitialOpenSection(undefined);
-                    if (sec === 'sync' && getSessionDraft(CONSUMER_SYNC_DRAFT_KEY)) {
-                        setSimpleSyncDisclosureOpen(true);
-                    }
-                } else if (sec === 'advanced' || sec === 'network' || sec === 'standards') {
-                    setActiveTab('advanced');
-                    setInitialOpenSection(
-                        sec === 'network' ? 'network' : sec === 'standards' ? 'standards' : undefined
-                    );
-                } else {
-                    setInitialOpenSection(undefined);
+        if (nav?.appState.view !== 'settings') return;
+        const state = nav.appState as {
+            view: 'settings';
+            initialSection?: SettingsSection;
+        };
+        if (state.initialSection) {
+            const sec = state.initialSection;
+            if (sec === 'profile') {
+                setActiveTab('profile');
+                setInitialOpenSection(undefined);
+            } else if (sec === 'security' || sec === 'backup' || sec === 'access') {
+                setActiveTab('security');
+                setInitialOpenSection(undefined);
+            } else if (sec === 'connection' || sec === 'sync' || sec === 'reach') {
+                setActiveTab('connection');
+                setInitialOpenSection(undefined);
+                if (sec === 'sync' && getSessionDraft(CONSUMER_SYNC_DRAFT_KEY)) {
+                    setSimpleSyncDisclosureOpen(true);
                 }
-                if (!isLoading) {
-                    const timer = setTimeout(() => {
-                        if (typeof document !== 'undefined') {
-                            const el = document.getElementById(`settings-${sec}-section`);
-                            if (el && typeof el.scrollIntoView === 'function') {
-                                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                            }
-                        }
-                    }, 100);
-                    return () => clearTimeout(timer);
-                }
+            } else if (sec === 'advanced' || sec === 'network' || sec === 'standards') {
+                setActiveTab('advanced');
+                setInitialOpenSection(
+                    sec === 'network' ? 'network' : sec === 'standards' ? 'standards' : undefined
+                );
             } else {
                 setInitialOpenSection(undefined);
             }
+        } else {
+            setInitialOpenSection(undefined);
         }
+    }, [nav?.appState]);
+
+    // Scroll to deep-linked section once settings finish loading
+    useEffect(() => {
+        if (isLoading || nav?.appState.view !== 'settings') return;
+        const state = nav.appState as {
+            view: 'settings';
+            initialSection?: SettingsSection;
+        };
+        if (!state.initialSection) return;
+        const sec = state.initialSection;
+        const timer = setTimeout(() => {
+            if (typeof document !== 'undefined') {
+                const el = document.getElementById(`settings-${sec}-section`);
+                if (el && typeof el.scrollIntoView === 'function') {
+                    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+            }
+        }, 100);
+        return () => clearTimeout(timer);
     }, [nav?.appState, isLoading]);
 
     // Tour bridge tab registration
@@ -314,225 +301,6 @@ export function SettingsView({ onBack }: SettingsViewProps) {
         );
     }
 
-    const simpleBlocksContent = (
-        <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
-            {/* 1. Profil & Sprache */}
-            <div id="settings-profile-section" className="space-y-6">
-                <Card
-                    header={
-                        <div className="flex items-center gap-2">
-                            <User size={18} className="text-theme-primary" />
-                            <span className="font-black text-xs uppercase tracking-widest">
-                                {t('settings.profileAndCardTitle')}
-                            </span>
-                        </div>
-                    }
-                >
-                    <div className="space-y-4">
-                        <MyProfileCard compact showSkills={false} />
-                        <div className="pt-3 border-t border-theme-subtle/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                            <div className="flex items-center gap-2">
-                                <Globe size={15} className="text-theme-primary shrink-0" />
-                                <h5 className="text-xs font-bold text-theme-secondary">
-                                    {t('settings.languageTitle')}
-                                </h5>
-                            </div>
-                            <LanguageSelector variant="select" />
-                        </div>
-                    </div>
-                </Card>
-            </div>
-
-            {/* 2. Sicherung & Notfall */}
-            <div id="settings-security-section" className="space-y-6">
-                <div id="settings-backup-section">
-                    <BackupSettingsCard
-                        config={config}
-                        onConfigUpdated={updateConfigState}
-                    />
-                </div>
-                <IdentityRecoveryCard />
-            </div>
-
-            {/* 3. App-Zugang & Sperre (direkt hinter Sicherung, vor Abgleich) */}
-            <AppAccessCard
-                inputId="viewAndLockTimeoutInput"
-                sessionTimeoutSeconds={config?.securityPolicy.sessionTimeoutSeconds ?? 600}
-                autoLogoutSeconds={config?.securityPolicy.autoLogoutSeconds ?? 900}
-                autoLogoutOnHide={config?.securityPolicy.autoLogoutOnHide ?? false}
-                hasQuickPin={hasQuickPin}
-                onPinStatusChange={setHasQuickPin}
-                onSaveTimeout={(seconds) =>
-                    handlePatchSecurityPolicy({ sessionTimeoutSeconds: seconds })
-                }
-                onSaveAutoLogout={(seconds) =>
-                    handlePatchSecurityPolicy({ autoLogoutSeconds: seconds })
-                }
-                onToggleAutoLogoutOnHide={(enabled) =>
-                    handlePatchSecurityPolicy({ autoLogoutOnHide: enabled })
-                }
-            />
-
-            {/* 4. Abgleich & Sichtbarkeit */}
-            <div id="settings-sync-section" className="space-y-4">
-                <div id="settings-connection-section">
-                    <AutoSyncSummaryCard
-                        config={config}
-                        onPatchUiPreferences={handlePatchUiPreferences}
-                        onConfigUpdated={updateConfigState}
-                    />
-                </div>
-                <Disclosure
-                    title={t('settings.manageSyncServicesSimpleToggle', 'Online-Postfächer verwalten')}
-                    open={simpleSyncDisclosureOpen}
-                    onOpenChange={setSimpleSyncDisclosureOpen}
-                    toggleTestId="simple-manage-syncs-toggle"
-                >
-                    <SyncServiceSettingsCard
-                        config={config}
-                        onConfigUpdated={updateConfigState}
-                    />
-                </Disclosure>
-                <div id="settings-reach-section">
-                    <Card
-                        header={
-                            <div className="flex items-center gap-2">
-                                <Radio size={18} className="text-theme-primary" />
-                                <span className="font-black text-xs uppercase tracking-widest">
-                                    {t('help.visibilityReach.title')}
-                                </span>
-                                <HelpIcon topic="visibilityReach" size={14} />
-                            </div>
-                        }
-                    >
-                        <CardVisibilityStatusRow />
-                        <div className="border-t border-theme-subtle/50 pt-4 mt-4">
-                            <ReachPresetSelector
-                                scope="wot"
-                                protectAction={protectAction}
-                                refreshTrigger={reachRefreshToken}
-                                onChanged={() => setReachRefreshKey((k) => k + 1)}
-                            />
-                        </div>
-                        <div className="border-t border-theme-subtle/50 pt-4 mt-4">
-                            <AllowInquiriesToggle
-                                protectAction={protectAction}
-                                inputId="settingsAllowInquiries"
-                                testId="settings-allow-inquiries-toggle"
-                            />
-                        </div>
-                    </Card>
-                </div>
-            </div>
-
-            {/* 5. Updates & Diagnose */}
-            <div className="space-y-4">
-                {initialOpenSection === 'network' && (
-                    <NetworkProtectionCard
-                        config={config}
-                        onConfigUpdated={updateConfigState}
-                        isDevUnlocked={isDevUnlocked}
-                        initialOpen={true}
-                    />
-                )}
-
-                {initialOpenSection === 'standards' && (
-                    <div id="settings-standards-section">
-                        <Card
-                            header={
-                                <div className="flex items-center gap-2">
-                                    <ShieldCheck size={18} className="text-theme-primary" />
-                                    <span className="font-black text-xs uppercase tracking-widest">
-                                        {t('standards.title')}
-                                    </span>
-                                </div>
-                            }
-                        >
-                            <StandardsManager />
-                        </Card>
-                    </div>
-                )}
-
-                <UpdateSettingsCard appVersion={appVersion} />
-
-                {nav && (
-                    <div className="pt-1 flex justify-center">
-                        <button
-                            type="button"
-                            data-testid="simple-diagnostics-link"
-                            onClick={() => nav.navigate({ view: 'bug_report' })}
-                            className="text-xs font-medium text-theme-light hover:text-theme-primary underline-offset-2 hover:underline transition-colors cursor-pointer"
-                        >
-                            {t('settings.openDiagnosticsLog')}
-                        </button>
-                    </div>
-                )}
-            </div>
-
-            {/* 6. Gefahrenzone */}
-            <div id="settings-danger-section">
-                <DangerZoneCard />
-            </div>
-        </div>
-    );
-
-    const expertTabsContent = (
-        <div>
-            <SegmentedTabs<SettingsActiveTab>
-                fullWidth
-                className="mb-10"
-                activeTab={activeTab}
-                onChange={setActiveTab}
-                tabs={[
-                    { id: 'profile', label: t('settings.tabProfile'), icon: <User size={14} /> },
-                    { id: 'security', label: t('settings.tabSecurityBackup'), icon: <Shield size={14} /> },
-                    { id: 'connection', label: t('settings.tabConnection'), icon: <Cloud size={14} /> },
-                    { id: 'advanced', label: t('settings.tabAdvanced'), icon: <SettingsIcon size={14} /> },
-                ]}
-            />
-
-            {activeTab === 'profile' && (
-                <ProfileTab
-                    userId={userId}
-                    config={config}
-                    onPatchSecurityPolicy={handlePatchSecurityPolicy}
-                    onConfigUpdated={updateConfigState}
-                />
-            )}
-
-            {activeTab === 'security' && (
-                <SecurityBackupTab
-                    config={config}
-                    hasQuickPin={hasQuickPin}
-                    onPinStatusChange={setHasQuickPin}
-                    onPatchSecurityPolicy={handlePatchSecurityPolicy}
-                    onConfigUpdated={updateConfigState}
-                />
-            )}
-
-            {activeTab === 'connection' && (
-                <ConnectionTab
-                    config={config}
-                    protectAction={protectAction}
-                    onPatchUiPreferences={handlePatchUiPreferences}
-                    onConfigUpdated={updateConfigState}
-                />
-            )}
-
-            {activeTab === 'advanced' && (
-                <AdvancedTab
-                    config={config}
-                    onConfigUpdated={updateConfigState}
-                    localInstanceId={localInstanceId}
-                    appVersion={appVersion}
-                    isDevUnlocked={isDevUnlocked}
-                    onDevClick={handleDevModeClick}
-                    initialOpenSection={initialOpenSection}
-                />
-            )}
-        </div>
-    );
-
     return (
         <PageLayout
             title={t('settings.systemPreferencesTitle')}
@@ -550,10 +318,72 @@ export function SettingsView({ onBack }: SettingsViewProps) {
                     <UiModeToggle variant="bar" />
                 </div>
 
-                <ExpertTabsLayout
-                    simpleContent={simpleBlocksContent}
-                    expertContent={expertTabsContent}
-                />
+                <div>
+                    <SegmentedTabs<SettingsActiveTab>
+                        fullWidth
+                        className="mb-6"
+                        activeTab={activeTab}
+                        onChange={setActiveTab}
+                        tabs={[
+                            { id: 'profile', label: t('settings.tabProfile'), icon: <User size={14} /> },
+                            { id: 'security', label: t('settings.tabSecurityBackup'), icon: <Shield size={14} /> },
+                            { id: 'connection', label: t('settings.tabConnection'), icon: <Cloud size={14} /> },
+                            {
+                                id: 'advanced',
+                                label: t('settings.tabAdvanced'),
+                                icon: <SettingsIcon size={14} />,
+                                advancedOnly: true,
+                            },
+                        ]}
+                    />
+
+                    {activeTab === 'profile' && (
+                        <ProfileTab
+                            userId={userId}
+                            config={config}
+                            onPatchSecurityPolicy={handlePatchSecurityPolicy}
+                            onConfigUpdated={updateConfigState}
+                            appVersion={appVersion}
+                            isDevUnlocked={isDevUnlocked}
+                            initialOpenSection={initialOpenSection}
+                        />
+                    )}
+
+                    {activeTab === 'security' && (
+                        <SecurityBackupTab
+                            config={config}
+                            hasQuickPin={hasQuickPin}
+                            onPinStatusChange={setHasQuickPin}
+                            onPatchSecurityPolicy={handlePatchSecurityPolicy}
+                            onConfigUpdated={updateConfigState}
+                        />
+                    )}
+
+                    {activeTab === 'connection' && (
+                        <ConnectionTab
+                            config={config}
+                            protectAction={protectAction}
+                            onPatchUiPreferences={handlePatchUiPreferences}
+                            onConfigUpdated={updateConfigState}
+                            simpleSyncDisclosureOpen={simpleSyncDisclosureOpen}
+                            onSimpleSyncDisclosureOpenChange={setSimpleSyncDisclosureOpen}
+                        />
+                    )}
+
+                    {activeTab === 'advanced' && (
+                        <Advanced>
+                            <AdvancedTab
+                                config={config}
+                                onConfigUpdated={updateConfigState}
+                                localInstanceId={localInstanceId}
+                                appVersion={appVersion}
+                                isDevUnlocked={isDevUnlocked}
+                                onDevClick={handleDevModeClick}
+                                initialOpenSection={initialOpenSection}
+                            />
+                        </Advanced>
+                    )}
+                </div>
             </div>
         </PageLayout>
     );

@@ -577,7 +577,7 @@ describe('SettingsView Component', () => {
     expect(document.getElementById('settings-network-section')).toBeInTheDocument();
   });
 
-  it('renders unified 6-block symmetric layout in simple mode with diagnostics link and App Access before Sync', async () => {
+  it('renders 3 tabs in simple mode (no Advanced tab) with Profile updates, diagnostics link, and matching section order', async () => {
     const user = userEvent.setup();
     renderSettingsView('simple');
 
@@ -585,41 +585,54 @@ describe('SettingsView Component', () => {
       expect(screen.queryByText(/Configuring Environment\.\.\./i)).not.toBeInTheDocument();
     });
 
-    const simpleLayout = screen.getByTestId('simple-blocks-layout');
-    expect(simpleLayout).toBeInTheDocument();
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs).toHaveLength(3);
+    expect(screen.getByRole('tab', { name: 'Profile' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Security & Backup' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Sync & Visibility' })).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Advanced' })).not.toBeInTheDocument();
     expect(screen.queryByTestId('expert-tabs-layout')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Save System Changes/i })).not.toBeInTheDocument();
 
-    const profileEl = document.getElementById('settings-profile-section')!;
-    const securityEl = document.getElementById('settings-security-section')!;
-    const accessEl = document.getElementById('settings-access-section')!;
-    const syncEl = document.getElementById('settings-sync-section')!;
-    const reachEl = document.getElementById('settings-reach-section')!;
-    const viewEl = document.getElementById('settings-view-section')!;
-    const dangerEl = document.getElementById('settings-danger-section')!;
-
-    expect(profileEl).toBeInTheDocument();
-    expect(securityEl).toBeInTheDocument();
-    expect(accessEl).toBeInTheDocument();
-    expect(syncEl).toBeInTheDocument();
-    expect(reachEl).toBeInTheDocument();
-    expect(viewEl).toBeInTheDocument();
-    expect(dangerEl).toBeInTheDocument();
-
-    // App Access precedes Sync & Visibility, which contains Reach
-    expect(Boolean(securityEl.compareDocumentPosition(accessEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    expect(Boolean(accessEl.compareDocumentPosition(syncEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    expect(Boolean(syncEl.contains(reachEl))).toBe(true);
-    expect(screen.getByTestId('auto-sync-master-toggle')).toBeInTheDocument();
-
+    // Tab 1: Profile (no Privacy, no DID, includes Updates + Diagnostics link)
+    expect(document.getElementById('settings-view-section')).toBeInTheDocument();
+    expect(document.getElementById('settings-profile-section')).toBeInTheDocument();
+    expect(document.getElementById('settings-updates-section')).toBeInTheDocument();
+    expect(document.getElementById('settings-privacy-section')).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('did:key:');
     await user.click(screen.getByTestId('simple-diagnostics-link'));
     expect(mockNavigate).toHaveBeenCalledWith({ view: 'bug_report' });
+
+    // Tab 2: Security & Backup (Backup + Recovery + App Access + Danger Zone in order)
+    await user.click(screen.getByRole('tab', { name: 'Security & Backup' }));
+    const backupEl = document.getElementById('settings-backup-section')!;
+    const securityEl = document.getElementById('settings-security-section')!;
+    const accessEl = document.getElementById('settings-access-section')!;
+    const dangerEl = document.getElementById('settings-danger-section')!;
+    expect(backupEl).toBeInTheDocument();
+    expect(securityEl).toBeInTheDocument();
+    expect(accessEl).toBeInTheDocument();
+    expect(dangerEl).toBeInTheDocument();
+    expect(Boolean(backupEl.compareDocumentPosition(securityEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(securityEl.compareDocumentPosition(accessEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(accessEl.compareDocumentPosition(dangerEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+    // Tab 3: Sync & Visibility (master toggle, collapsed disclosure, reach section)
+    await user.click(screen.getByRole('tab', { name: 'Sync & Visibility' }));
+    const syncEl = document.getElementById('settings-sync-section')!;
+    const reachEl = document.getElementById('settings-reach-section')!;
+    expect(syncEl).toBeInTheDocument();
+    expect(reachEl).toBeInTheDocument();
+    expect(Boolean(syncEl.contains(reachEl))).toBe(true);
+    expect(screen.getByTestId('auto-sync-master-toggle')).toBeInTheDocument();
+    expect(screen.getByTestId('simple-manage-syncs-toggle')).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('toggles all 4 sync channels via auto-sync-master-toggle in simple mode', async () => {
     const user = userEvent.setup();
     renderSettingsView('simple');
 
+    await user.click(await screen.findByRole('tab', { name: 'Sync & Visibility' }));
     const masterToggle = await screen.findByTestId('auto-sync-master-toggle');
     expect(masterToggle).toBeChecked();
 
@@ -724,6 +737,7 @@ describe('SettingsView Component', () => {
     try {
       renderSettingsView('simple');
 
+      await user.click(await screen.findByRole('tab', { name: 'Security & Backup' }));
       expect(await screen.findByTestId('identity-recovery-compact-summary')).toBeInTheDocument();
       const manageBtn = screen.getByTestId('identity-recovery-manage-toggle');
       await user.click(manageBtn);
@@ -797,8 +811,10 @@ describe('SettingsView Component', () => {
       .mockResolvedValue(statusWithWards);
 
     try {
+      const user = userEvent.setup();
       renderSettingsView('simple');
 
+      await user.click(await screen.findByRole('tab', { name: 'Security & Backup' }));
       expect(await screen.findByTestId('identity-recovery-compact-summary')).toBeInTheDocument();
       expect(screen.getByText('Carol Ward')).toBeInTheDocument();
       expect(screen.getByTestId('settings-open-guardian-release-btn')).toBeInTheDocument();
@@ -831,8 +847,10 @@ describe('SettingsView Component', () => {
       }));
 
     try {
+      const user = userEvent.setup();
       renderSettingsView('simple');
 
+      await user.click(await screen.findByRole('tab', { name: 'Sync & Visibility' }));
       const statusRow = await screen.findByTestId('card-visibility-status-row');
       expect(statusRow).toBeInTheDocument();
       expect(screen.queryByTestId('reach-selector-marketplace')).not.toBeInTheDocument();
@@ -914,8 +932,10 @@ describe('SettingsView Component', () => {
       });
 
     try {
+      const user = userEvent.setup();
       renderSettingsView('simple');
 
+      await user.click(await screen.findByRole('tab', { name: 'Sync & Visibility' }));
       const wotSelector = await screen.findByTestId('reach-selector-wot');
       // Wait for getReachPreset to resolve and confirm mismatch hint is suppressed while cardPublished is false
       await waitFor(() => {
@@ -979,6 +999,7 @@ describe('SettingsView Component', () => {
     const user = userEvent.setup();
     renderSettingsView('simple');
 
+    await user.click(await screen.findByRole('tab', { name: 'Security & Backup' }));
     await screen.findByTestId('auto-logout-chip-30');
     await user.click(screen.getByTestId('auto-logout-chip-30'));
 
@@ -1002,33 +1023,89 @@ describe('SettingsView Component', () => {
     });
   });
 
-  it('keeps #settings-view-section stationary above ExpertTabsLayout with no duplicate toggle in ProfileTab', async () => {
+  it('keeps #settings-view-section stationary above shared tablist, preserves DOM nodes on toggle, and normalizes Advanced tab to Profile', async () => {
     const user = userEvent.setup();
     renderSettingsView('simple');
 
     const viewBarSection = await screen.findByTestId('ui-mode-toggle-bar');
     const wrapperBefore = document.getElementById('settings-view-section')!;
-    const simpleLayout = screen.getByTestId('simple-blocks-layout');
+    const tablistBefore = screen.getByRole('tablist');
 
     expect(wrapperBefore).toContainElement(viewBarSection);
-    expect(simpleLayout.contains(wrapperBefore)).toBe(false);
+    expect(tablistBefore.contains(wrapperBefore)).toBe(false);
     expect(
-      Boolean(wrapperBefore.compareDocumentPosition(simpleLayout) & Node.DOCUMENT_POSITION_FOLLOWING),
+      Boolean(wrapperBefore.compareDocumentPosition(tablistBefore) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
     expect(screen.queryByTestId('ui-mode-toggle-full')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('tab')).toHaveLength(3);
 
-    // Switch simple -> expert and verify exact same DOM node remains anchored above the layout
+    // Language stays in Card 1 in both modes without jumping
+    const langSelectSimple = screen.getByTestId('language-select');
     await user.click(screen.getByTestId('ui-mode-bar-expert'));
-    const expertLayout = await screen.findByTestId('expert-tabs-layout');
-    const wrapperAfterExpert = document.getElementById('settings-view-section')!;
-    expect(wrapperAfterExpert).toBe(wrapperBefore);
-    expect(expertLayout.contains(wrapperAfterExpert)).toBe(false);
+    expect(screen.getAllByRole('tab')).toHaveLength(4);
+    expect(document.getElementById('settings-view-section')).toBe(wrapperBefore);
+    expect(screen.getByRole('tablist')).toBe(tablistBefore);
+    expect(screen.getByTestId('language-select')).toBe(langSelectSimple);
     expect(screen.queryByTestId('ui-mode-toggle-full')).not.toBeInTheDocument();
 
-    // Switch expert -> simple and verify same node still mounted
+    // Switch back to Simple mode on Profile tab
     await user.click(screen.getByTestId('ui-mode-bar-simple'));
-    await screen.findByTestId('simple-blocks-layout');
+    expect(screen.getAllByRole('tab')).toHaveLength(3);
     expect(document.getElementById('settings-view-section')).toBe(wrapperBefore);
+
+    // Security & Backup tab stays selected with the exact same DOM node across mode switches
+    await user.click(screen.getByRole('tab', { name: 'Security & Backup' }));
+    const backupNodeBefore = document.getElementById('settings-backup-section')!;
+    await user.click(screen.getByTestId('ui-mode-bar-expert'));
+    expect(screen.getByRole('tab', { name: 'Security & Backup' })).toHaveAttribute('aria-selected', 'true');
+    expect(document.getElementById('settings-backup-section')).toBe(backupNodeBefore);
+    await user.click(screen.getByTestId('ui-mode-bar-simple'));
+    expect(screen.getByRole('tab', { name: 'Security & Backup' })).toHaveAttribute('aria-selected', 'true');
+    expect(document.getElementById('settings-backup-section')).toBe(backupNodeBefore);
+
+    // Sync & Visibility tab stays selected with the exact same DOM node across mode switches
+    await user.click(screen.getByRole('tab', { name: 'Sync & Visibility' }));
+    const syncNodeBefore = document.getElementById('settings-sync-section')!;
+    await user.click(screen.getByTestId('ui-mode-bar-expert'));
+    expect(screen.getByRole('tab', { name: 'Sync & Visibility' })).toHaveAttribute('aria-selected', 'true');
+    expect(document.getElementById('settings-sync-section')).toBe(syncNodeBefore);
+    await user.click(screen.getByTestId('ui-mode-bar-simple'));
+    expect(screen.getByRole('tab', { name: 'Sync & Visibility' })).toHaveAttribute('aria-selected', 'true');
+    expect(document.getElementById('settings-sync-section')).toBe(syncNodeBefore);
+
+    // Expert Advanced tab -> Simple normalizes cleanly to Profile with a single mount/fetch, and stays on Profile when switching back to Expert
+    await user.click(screen.getByTestId('ui-mode-bar-expert'));
+    await user.click(screen.getByRole('tab', { name: 'Advanced' }));
+    expect(document.getElementById('settings-network-section')).toBeInTheDocument();
+
+    const getMyMarketProfileMock = vi.mocked(marketService.getMyMarketProfile);
+    getMyMarketProfileMock.mockClear();
+
+    await user.click(screen.getByTestId('ui-mode-bar-simple'));
+    await waitFor(() => {
+      expect(screen.getAllByRole('tab')).toHaveLength(3);
+      expect(screen.getByRole('tab', { name: 'Profile' })).toHaveAttribute('aria-selected', 'true');
+    });
+    expect(document.getElementById('settings-profile-section')).toBeInTheDocument();
+    expect(screen.getByTestId('simple-diagnostics-link')).toBeInTheDocument();
+    expect(getMyMarketProfileMock).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByTestId('ui-mode-bar-expert'));
+    expect(screen.getAllByRole('tab')).toHaveLength(4);
+    expect(screen.getByRole('tab', { name: 'Profile' })).toHaveAttribute('aria-selected', 'true');
+    expect(document.getElementById('settings-profile-section')).toBeInTheDocument();
+  });
+
+  it('deep-links initialSection "standards" onto Profile tab in Simple mode', async () => {
+    mockAppState = { view: 'settings', initialSection: 'standards' };
+    renderSettingsView('simple');
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Configuring Environment\.\.\./i)).not.toBeInTheDocument();
+    });
+    expect(screen.getAllByRole('tab')).toHaveLength(3);
+    expect(screen.getByRole('tab', { name: 'Profile' })).toHaveAttribute('aria-selected', 'true');
+    expect(document.getElementById('settings-standards-section')).toBeInTheDocument();
   });
 
   it('AllowInquiriesToggle re-fetches fresh profile before saving, warns about active ads, and rolls back on cancel/error', async () => {
@@ -1090,6 +1167,7 @@ describe('SettingsView Component', () => {
     try {
       renderSettingsView('simple');
 
+      await user.click(await screen.findByRole('tab', { name: 'Sync & Visibility' }));
       const toggle = await screen.findByTestId('settings-allow-inquiries-toggle');
       await waitFor(() => expect(toggle).not.toBeDisabled());
       expect(toggle).toBeChecked();

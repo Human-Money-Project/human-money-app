@@ -2139,7 +2139,6 @@
   "settings.postIntake.label": "Aceptar directamente vales confiables verificados en línea de mi red",
   "settings.postIntake.standardDesc": "Activo: Los pagos verificados de tu lista de confianza (con protección en línea confirmada) se aceptan directamente; los desconocidos esperan en revisión de entrada.",
   "settings.postIntake.strictDesc": "Desactivado (Estricto): Aceptar directamente solo contactos directos (revisar todo lo demás).",
-  "settings.preferencesAndIdTitle": "Idioma e ID de usuario",
   "settings.privacyModeInteractive": "Interactivo",
   "settings.privacyModeInteractiveDesc": "Elegir al enviar",
   "settings.privacyModePublic": "Público",

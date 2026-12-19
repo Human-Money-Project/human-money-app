@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { useState } from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { UiModeProvider, useUiMode } from '../../../context/UiModeContext';
 import { Advanced } from '../Advanced';
@@ -7,6 +8,7 @@ import { TechId } from '../TechId';
 import { PresetOrCustom } from '../PresetOrCustom';
 import { UiModeToggle } from '../UiModeToggle';
 import { PageHeader } from '../PageHeader';
+import { SegmentedTabs } from '../SegmentedTabs';
 
 vi.mock('../../../utils/clipboard', () => ({
     copyToClipboard: vi.fn().mockResolvedValue(true),
@@ -294,5 +296,77 @@ describe('UI Mode Primitives', () => {
         expect(updatedTrigger).toHaveAttribute('aria-busy', 'true');
         expect(updatedTrigger).toHaveAttribute('data-active', 'true');
         expect(updatedTrigger.className).toContain('border-theme-primary/50');
+    });
+
+    it('SegmentedTabs hides advancedOnly tabs in simple mode and normalizes activeTab to first visible tab', () => {
+        function TabHarness() {
+            const [active, setActive] = useState<'general' | 'advanced'>('general');
+            return (
+                <>
+                    <UiModeToggle variant="compact" />
+                    <span data-testid="active-tab-value">{active}</span>
+                    <SegmentedTabs
+                        activeTab={active}
+                        onChange={setActive}
+                        tabs={[
+                            { id: 'general', label: 'General' },
+                            { id: 'advanced', label: 'Advanced', advancedOnly: true },
+                        ]}
+                    />
+                </>
+            );
+        }
+
+        render(
+            <UiModeProvider initialMode="simple">
+                <TabHarness />
+            </UiModeProvider>
+        );
+
+        expect(screen.getAllByRole('tab')).toHaveLength(1);
+        expect(screen.queryByRole('tab', { name: 'Advanced' })).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByTestId('ui-mode-expert'));
+        expect(screen.getAllByRole('tab')).toHaveLength(2);
+        fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+        expect(screen.getByTestId('active-tab-value')).toHaveTextContent('advanced');
+
+        fireEvent.click(screen.getByTestId('ui-mode-simple'));
+        expect(screen.getAllByRole('tab')).toHaveLength(1);
+        expect(screen.getByTestId('active-tab-value')).toHaveTextContent('general');
+        expect(screen.getByRole('tab', { name: 'General' })).toHaveAttribute('aria-selected', 'true');
+
+        fireEvent.click(screen.getByTestId('ui-mode-expert'));
+        expect(screen.getByTestId('active-tab-value')).toHaveTextContent('general');
+    });
+
+    it('SegmentedTabs skips disabled first visible tab when normalizing hidden advancedOnly activeTab', () => {
+        function DisabledFirstTabHarness() {
+            const [active, setActive] = useState<'disabledFirst' | 'enabledSecond' | 'advanced'>('advanced');
+            return (
+                <>
+                    <UiModeToggle variant="compact" />
+                    <span data-testid="active-tab-disabled-test">{active}</span>
+                    <SegmentedTabs
+                        activeTab={active}
+                        onChange={setActive}
+                        tabs={[
+                            { id: 'disabledFirst', label: 'Disabled First', disabled: true },
+                            { id: 'enabledSecond', label: 'Enabled Second' },
+                            { id: 'advanced', label: 'Advanced', advancedOnly: true },
+                        ]}
+                    />
+                </>
+            );
+        }
+
+        render(
+            <UiModeProvider initialMode="simple">
+                <DisabledFirstTabHarness />
+            </UiModeProvider>
+        );
+
+        expect(screen.getByTestId('active-tab-disabled-test')).toHaveTextContent('enabledSecond');
+        expect(screen.getByRole('tab', { name: 'Enabled Second' })).toHaveAttribute('aria-selected', 'true');
     });
 });
