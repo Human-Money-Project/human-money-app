@@ -621,7 +621,15 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                         </button>
                         <button
                             type="button"
-                            onClick={() => setPriceMode('freetext')}
+                            onClick={() => {
+                                if (priceMode === 'freetext') {
+                                    setPriceMode('none');
+                                    setPriceAmount('');
+                                    setPricing('');
+                                } else {
+                                    setPriceMode('freetext');
+                                }
+                            }}
                             className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
                                 priceMode === 'freetext'
                                     ? 'bg-theme-primary text-white border-theme-primary'
@@ -671,19 +679,8 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                         </div>
                     )}
 
-                    {priceMode === 'freetext' ? (
-                        <Input
-                            value={pricing}
-                            onChange={(e) => {
-                                setPriceMode('freetext');
-                                setPricing(e.target.value);
-                            }}
-                            placeholder={t('marketplace.adPricingPlaceholder', 'z. B. 1 Std. Hilfe, Tausch gegen Honig')}
-                            maxLength={40}
-                            data-testid="ad-pricing-input"
-                        />
-                    ) : (
-                        <Advanced>
+                    {(() => {
+                        const customPricingInput = (
                             <Input
                                 value={pricing}
                                 onChange={(e) => {
@@ -694,8 +691,13 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                                 maxLength={40}
                                 data-testid="ad-pricing-input"
                             />
-                        </Advanced>
-                    )}
+                        );
+                        return priceMode === 'freetext' ? (
+                            customPricingInput
+                        ) : (
+                            <Advanced>{customPricingInput}</Advanced>
+                        );
+                    })()}
                 </div>
 
                 {/* 5. Duration: Expert mode only for Offer/Request (Events expire automatically after event date) */}

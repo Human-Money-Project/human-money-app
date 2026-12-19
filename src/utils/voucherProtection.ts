@@ -22,7 +22,7 @@ export interface ResolveVoucherProtectionInput {
 
 /**
  * Resolves the user-facing protection kind for a voucher.
- * Returns `null` for test vouchers or when protection status is unknown.
+ * Returns `null` when protection status is unknown.
  */
 export function resolveVoucherProtectionKind(
     input: ResolveVoucherProtectionInput,

@@ -769,6 +769,11 @@ describe('AdEditorModal Component', () => {
     fireEvent.change(screen.getByTestId('ad-price-amount-input'), { target: { value: '15' } });
     fireEvent.click(screen.getByTestId('price-chip-freetext'));
     fireEvent.change(screen.getByTestId('ad-pricing-input'), { target: { value: '20 RegioTaler' } });
+    fireEvent.click(screen.getByTestId('price-chip-freetext'));
+    expect(screen.queryByTestId('ad-pricing-input')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('price-chip-freetext'));
+    expect(screen.getByTestId('ad-pricing-input')).toHaveValue('');
+    fireEvent.change(screen.getByTestId('ad-pricing-input'), { target: { value: '20 RegioTaler' } });
     fireEvent.click(screen.getByTestId('price-chip-free'));
     fireEvent.click(screen.getByTestId('price-chip-free'));
     fireEvent.click(screen.getByTestId('price-chip-negotiable'));

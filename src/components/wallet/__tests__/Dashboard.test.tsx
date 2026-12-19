@@ -1065,6 +1065,12 @@ describe('Dashboard Component', () => {
                         makeRow('v-off', { hasLayer2Anchor: false, l2BackendKind: 'none' }),
                         makeRow('v-hmnn', { hasLayer2Anchor: true, l2BackendKind: 'hmnn' }),
                         makeRow('v-test', { isTestVoucher: true, hasLayer2Anchor: false, l2BackendKind: 'none' }),
+                        makeRow('v-expired', {
+                            isTestVoucher: true,
+                            hasLayer2Anchor: true,
+                            l2BackendKind: 'sync_lock',
+                            pastL2Retention: true,
+                        }),
                     ]}
                     resolveIdentity={() => 'Alice'}
                     onNavigate={mockNavigate}
@@ -1074,7 +1080,7 @@ describe('Dashboard Component', () => {
 
         fireEvent.click(screen.getByTestId('dashboard-vouchers-toggle'));
         const rows = screen.getAllByTestId('dashboard-voucher-row');
-        expect(rows).toHaveLength(4);
+        expect(rows).toHaveLength(5);
         expect(rows[0].querySelector('[data-testid="dashboard-voucher-protection-badge"]')).toHaveAttribute(
             'data-protection-kind',
             'online_postbox',
@@ -1090,6 +1096,10 @@ describe('Dashboard Component', () => {
         expect(rows[3].querySelector('[data-testid="dashboard-voucher-protection-badge"]')).toHaveAttribute(
             'data-protection-kind',
             'offline_only',
+        );
+        expect(rows[4].querySelector('[data-testid="dashboard-voucher-protection-badge"]')).toHaveAttribute(
+            'data-protection-kind',
+            'protection_expired',
         );
     });
 });
