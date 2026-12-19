@@ -16,10 +16,11 @@ pub const PLACEHOLDER_ACTIVE_RELEASE_PUBKEY_HEX: &str =
 pub const PLACEHOLDER_BACKUP_RELEASE_PUBKEY_HEX: &str =
     "2012cb90ca60e8e5d8daf66e2272d2233e0486d557e8c66141ed8920177d7eb7";
 
-// TODO(v1.0-launch): Replace both placeholder public keys with offline-generated production
-// Ed25519 release public keys before building any release channel binary.
-pub const ACTIVE_RELEASE_PUBKEY_HEX: &str = PLACEHOLDER_ACTIVE_RELEASE_PUBKEY_HEX;
-pub const BACKUP_RELEASE_PUBKEY_HEX: &str = PLACEHOLDER_BACKUP_RELEASE_PUBKEY_HEX;
+/// Offline-generated Ed25519 release public keys (`release-v1` + `backup-v1`).
+pub const ACTIVE_RELEASE_PUBKEY_HEX: &str =
+    "4d975f98775d6644f584fa21bceb56f678e15d8cf7035e47b32def1592f984b6";
+pub const BACKUP_RELEASE_PUBKEY_HEX: &str =
+    "ccf35c4bdf37152be26a777a34734f3b44091371e00d05df167469360afdd4df";
 
 pub const RELEASE_CHANNELS: &[&str] = &[
     "nsis", "dmg", "appimage", "deb", "apk", "fdroid", "play", "ios",

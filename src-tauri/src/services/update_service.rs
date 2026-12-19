@@ -1119,6 +1119,9 @@ pub async fn download_verified_update_for_channel<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::release_keys::{
+        PLACEHOLDER_ACTIVE_RELEASE_PUBKEY_HEX, PLACEHOLDER_BACKUP_RELEASE_PUBKEY_HEX,
+    };
     use ed25519_dalek::{Signer, SigningKey};
 
     struct TempDirGuard(PathBuf);
@@ -1213,8 +1216,8 @@ mod tests {
         let active_env = sign_envelope_bytes(&payload, ACTIVE_RELEASE_KEY_ID, 0x51);
         let parsed_active = parse_and_verify_manifest_envelope(
             &active_env,
-            ACTIVE_RELEASE_PUBKEY_HEX,
-            BACKUP_RELEASE_PUBKEY_HEX,
+            PLACEHOLDER_ACTIVE_RELEASE_PUBKEY_HEX,
+            PLACEHOLDER_BACKUP_RELEASE_PUBKEY_HEX,
         )
         .unwrap();
         assert_eq!(parsed_active, payload);
@@ -1222,8 +1225,8 @@ mod tests {
         let backup_env = sign_envelope_bytes(&payload, BACKUP_RELEASE_KEY_ID, 0x52);
         let parsed_backup = parse_and_verify_manifest_envelope(
             &backup_env,
-            ACTIVE_RELEASE_PUBKEY_HEX,
-            BACKUP_RELEASE_PUBKEY_HEX,
+            PLACEHOLDER_ACTIVE_RELEASE_PUBKEY_HEX,
+            PLACEHOLDER_BACKUP_RELEASE_PUBKEY_HEX,
         )
         .unwrap();
         assert_eq!(parsed_backup, payload);
@@ -1240,8 +1243,8 @@ mod tests {
         bad_key.key_id = "release-v99".to_string();
         let err = parse_and_verify_manifest_envelope(
             &serde_json::to_vec(&bad_key).unwrap(),
-            ACTIVE_RELEASE_PUBKEY_HEX,
-            BACKUP_RELEASE_PUBKEY_HEX,
+            PLACEHOLDER_ACTIVE_RELEASE_PUBKEY_HEX,
+            PLACEHOLDER_BACKUP_RELEASE_PUBKEY_HEX,
         )
         .unwrap_err();
         assert_eq!(err.code, "error.update.invalidSignature");
@@ -1250,8 +1253,8 @@ mod tests {
         let wrong_sig_raw = sign_envelope_bytes(&payload, ACTIVE_RELEASE_KEY_ID, 0x52);
         let err_sig = parse_and_verify_manifest_envelope(
             &wrong_sig_raw,
-            ACTIVE_RELEASE_PUBKEY_HEX,
-            BACKUP_RELEASE_PUBKEY_HEX,
+            PLACEHOLDER_ACTIVE_RELEASE_PUBKEY_HEX,
+            PLACEHOLDER_BACKUP_RELEASE_PUBKEY_HEX,
         )
         .unwrap_err();
         assert_eq!(err_sig.code, "error.update.invalidSignature");
@@ -1263,8 +1266,8 @@ mod tests {
             .encode(serde_json::to_vec(&tampered_payload).unwrap());
         let err_tamper = parse_and_verify_manifest_envelope(
             &serde_json::to_vec(&env).unwrap(),
-            ACTIVE_RELEASE_PUBKEY_HEX,
-            BACKUP_RELEASE_PUBKEY_HEX,
+            PLACEHOLDER_ACTIVE_RELEASE_PUBKEY_HEX,
+            PLACEHOLDER_BACKUP_RELEASE_PUBKEY_HEX,
         )
         .unwrap_err();
         assert_eq!(err_tamper.code, "error.update.invalidSignature");
@@ -1453,8 +1456,8 @@ mod tests {
         let cli_envelope = r#"{"payload_b64":"eyJzY2hlbWFfdmVyc2lvbiI6MSwibWFuaWZlc3Rfc2VxIjo5LCJwdWJsaXNoZWRfYXQiOiIyMDI2LTEyLTAxVDEyOjAwOjAwWiIsImFwcCI6eyJ2ZXJzaW9uIjoiMS4wLjAiLCJzZWN1cml0eSI6ZmFsc2UsIm1pbl9zYWZlX3ZlcnNpb24iOm51bGwsInJlcXVpcmVzX2JhY2t1cF9ub3RpY2UiOmZhbHNlLCJub3Rlc19pMThuIjp7ImVuIjoiQ3Jvc3MtbGFuZ3VhZ2UgQ0xJIHZlY3RvciJ9LCJyZWxlYXNlX3VybCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9taW51dG9naXQvaHVtYW4tbW9uZXktYXBwL3JlbGVhc2VzL3RhZy92MS4wLjAiLCJhcnRpZmFjdHMiOnsibGludXgteDg2XzY0LWFwcGltYWdlIjp7InVybCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9taW51dG9naXQvaHVtYW4tbW9uZXktYXBwL3JlbGVhc2VzL2Rvd25sb2FkL3YxLjAuMC9IdW1hbi1Nb25leS1BcHBfMS4wLjBfYW1kNjQuQXBwSW1hZ2UiLCJzaGEyNTYiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiYnl0ZXMiOjEyMzQ1NiwiZmlsZW5hbWUiOiJIdW1hbi1Nb25leS1BcHBfMS4wLjBfYW1kNjQuQXBwSW1hZ2UifX19LCJzeW5jIjp7ImxhdGVzdF92ZXJzaW9uIjoiMC4xLjYiLCJtaW5fcHJvdG9jb2xfdmVyc2lvbiI6MSwic2VjdXJpdHkiOmZhbHNlLCJwaHBfemlwX3VybCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9taW51dG9naXQvaHVtb2NvLXN5bmMvcmVsZWFzZXMvZG93bmxvYWQvdjAuMS42L2h1bW9jby1zeW5jLXBocC0wLjEuNi56aXAiLCJwaHBfemlwX3NoYTI1NiI6ImJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmIiLCJyZWxlYXNlX3VybCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9taW51dG9naXQvaHVtb2NvLXN5bmMvcmVsZWFzZXMvdGFnL3YwLjEuNiJ9fQ==","key_id":"release-v1","sig":"cad0d01e353f6aec687eee9eded584e9166f8a0454c01a955c20152a8197d82d2591807859f69eccb302032b8907f1c370130e021ce7867ceded6c87b8350502"}"#;
         let verified = parse_and_verify_manifest_envelope(
             cli_envelope.as_bytes(),
-            ACTIVE_RELEASE_PUBKEY_HEX,
-            BACKUP_RELEASE_PUBKEY_HEX,
+            PLACEHOLDER_ACTIVE_RELEASE_PUBKEY_HEX,
+            PLACEHOLDER_BACKUP_RELEASE_PUBKEY_HEX,
         )
         .unwrap();
         assert_eq!(verified.manifest_seq, 9);
@@ -1484,8 +1487,8 @@ mod tests {
         tampered_env.sig.push(last_ch);
         let err = parse_and_verify_manifest_envelope(
             &serde_json::to_vec(&tampered_env).unwrap(),
-            ACTIVE_RELEASE_PUBKEY_HEX,
-            BACKUP_RELEASE_PUBKEY_HEX,
+            PLACEHOLDER_ACTIVE_RELEASE_PUBKEY_HEX,
+            PLACEHOLDER_BACKUP_RELEASE_PUBKEY_HEX,
         )
         .unwrap_err();
         assert_eq!(err.code, "error.update.invalidSignature");
@@ -1548,8 +1551,8 @@ mod tests {
             let raw = sign_envelope_bytes(&p, ACTIVE_RELEASE_KEY_ID, 0x51);
             let err = parse_and_verify_manifest_envelope(
                 &raw,
-                ACTIVE_RELEASE_PUBKEY_HEX,
-                BACKUP_RELEASE_PUBKEY_HEX,
+                PLACEHOLDER_ACTIVE_RELEASE_PUBKEY_HEX,
+                PLACEHOLDER_BACKUP_RELEASE_PUBKEY_HEX,
             )
             .unwrap_err();
             assert_eq!(err.code, "error.update.invalidManifest");
@@ -1559,8 +1562,8 @@ mod tests {
         let oversized = vec![b' '; MAX_MANIFEST_BYTES + 1];
         let err = parse_and_verify_manifest_envelope(
             &oversized,
-            ACTIVE_RELEASE_PUBKEY_HEX,
-            BACKUP_RELEASE_PUBKEY_HEX,
+            PLACEHOLDER_ACTIVE_RELEASE_PUBKEY_HEX,
+            PLACEHOLDER_BACKUP_RELEASE_PUBKEY_HEX,
         )
         .unwrap_err();
         assert_eq!(err.code, "error.update.invalidManifest");
