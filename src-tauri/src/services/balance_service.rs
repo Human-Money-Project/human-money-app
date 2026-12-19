@@ -384,6 +384,9 @@ pub fn get_voucher_summaries_impl(
     let summaries = service
         .with_wallet_and_identity(|w, id| {
             let raw_summaries = w.list_vouchers(id, None, None, test_filter);
+            let now_ms = human_money_core::services::utils::now_utc()
+                .timestamp_millis()
+                .max(0) as u64;
             let mut enriched = Vec::with_capacity(raw_summaries.len());
             for s in raw_summaries {
                 let mut summary: crate::models::FrontendVoucherSummary = s.into();
@@ -400,6 +403,17 @@ pub fn get_voucher_summaries_impl(
                         human_money_core::wallet::coin_selection::BundleL2BackendKind::Hmnn => "hmnn",
                     }
                     .to_string();
+                    let manifest_opt = instance
+                        .voucher
+                        .layer2_anchor
+                        .and_then(|aid| w.profile.l2_anchor_manifests.get(&hex::encode(aid)));
+                    summary.past_l2_retention =
+                        human_money_core::services::l2_gateway::is_past_l2_retention_ms(
+                            &instance.voucher,
+                            manifest_opt,
+                            now_ms,
+                        )
+                        .unwrap_or(true);
                     summary.description = instance
                         .voucher
                         .nominal_value
@@ -2853,5 +2867,86 @@ mod tests {
         let det_hmnn = get_voucher_details_impl(lid_hmnn, &state).unwrap();
         assert_eq!(det_hmnn.l2_backend_kind, "hmnn");
         assert_eq!(det_hmnn.protection_service_host, None);
+    }
+
+    #[test]
+    fn get_voucher_summaries_sets_past_l2_retention_matching_details() {
+        let dir = TempDirGuard(crate::test_support::temp_test_dir(
+            "bal_summary_past_retention",
+        ));
+        let pw = "pw-bal-sum-ret";
+        let (mut svc, _) =
+            test_utils::setup_service_with_profile(&dir.0, &test_utils::ACTORS.alice, "Alice", pw);
+        svc.unlock_session(pw, 600).unwrap();
+        let uid = svc.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        let ft_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+
+        let create_real = |svc: &mut human_money_core::app_service::AppService| {
+            let v = svc
+                .create_new_voucher(
+                    &ft_toml,
+                    human_money_core::NewVoucherData {
+                        nominal_value: human_money_core::ValueDefinition {
+                            amount: "10.00".into(),
+                            ..Default::default()
+                        },
+                        creator_profile: human_money_core::models::profile::PublicProfile {
+                            id: Some(uid.clone()),
+                            ..Default::default()
+                        },
+                        non_redeemable_test_voucher: false,
+                        ..Default::default()
+                    },
+                    Some(pw),
+                )
+                .unwrap();
+            let lid =
+                human_money_core::wallet::Wallet::calculate_local_instance_id(&v, &uid).unwrap();
+            (v, lid)
+        };
+
+        let (mut v_expired_ret, lid_expired_ret) = create_real(&mut svc);
+        v_expired_ret.layer2_anchor = Some([0x31u8; 32]);
+        v_expired_ret.transactions[0].deletable_at = Some("2020-01-01T00:00:00Z".into());
+
+        let (mut v_active_ret, lid_active_ret) = create_real(&mut svc);
+        v_active_ret.layer2_anchor = Some([0x32u8; 32]);
+        v_active_ret.transactions[0].deletable_at = Some("2099-01-01T00:00:00Z".into());
+
+        let (_v_offline, lid_offline) = create_real(&mut svc);
+
+        {
+            let (w, _) = svc.get_unlocked_mut_for_test();
+            w.voucher_store
+                .vouchers
+                .get_mut(&lid_expired_ret)
+                .unwrap()
+                .voucher = v_expired_ret;
+            w.voucher_store
+                .vouchers
+                .get_mut(&lid_active_ret)
+                .unwrap()
+                .voucher = v_active_ret;
+        }
+
+        let state = AppState::new(svc);
+        let summaries = get_voucher_summaries_impl(None, &state).unwrap();
+
+        let sum_expired = summaries
+            .iter()
+            .find(|s| s.local_instance_id == lid_expired_ret)
+            .unwrap();
+        let sum_active = summaries
+            .iter()
+            .find(|s| s.local_instance_id == lid_active_ret)
+            .unwrap();
+        let sum_offline = summaries
+            .iter()
+            .find(|s| s.local_instance_id == lid_offline)
+            .unwrap();
+
+        assert!(sum_expired.past_l2_retention);
+        assert!(!sum_active.past_l2_retention);
+        assert!(!sum_offline.past_l2_retention);
     }
 }

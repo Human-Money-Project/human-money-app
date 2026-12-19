@@ -549,8 +549,16 @@ export function VoucherDetailsView() {
                                                 <div className="space-y-0.5">
                                                     {protectionKind === 'online_postbox' && (
                                                         <>
-                                                            <p className="font-bold text-emerald-700">
-                                                                {t('voucher.details.protectionOnlineActive')}
+                                                            <p
+                                                                className={`font-bold ${
+                                                                    statusInfo.id === 'archived'
+                                                                        ? 'text-theme-secondary'
+                                                                        : 'text-emerald-700'
+                                                                }`}
+                                                            >
+                                                                {statusInfo.id === 'archived'
+                                                                    ? t('voucher.details.protectionOnlineArchived')
+                                                                    : t('voucher.details.protectionOnlineActive')}
                                                             </p>
                                                             {details.protectionServiceHost && (
                                                                 <p
@@ -565,8 +573,16 @@ export function VoucherDetailsView() {
                                                         </>
                                                     )}
                                                     {protectionKind === 'notary_cell' && (
-                                                        <p className="font-bold text-indigo-700">
-                                                            {t('voucher.details.protectionNotaryActive')}
+                                                        <p
+                                                            className={`font-bold ${
+                                                                statusInfo.id === 'archived'
+                                                                    ? 'text-theme-secondary'
+                                                                    : 'text-indigo-700'
+                                                            }`}
+                                                        >
+                                                            {statusInfo.id === 'archived'
+                                                                ? t('voucher.details.protectionNotaryArchived')
+                                                                : t('voucher.details.protectionNotaryActive')}
                                                         </p>
                                                     )}
                                                     {protectionKind === 'protection_expired' && (

@@ -98,6 +98,7 @@ export function useVoucherCreation() {
 
     const [isLoading, setIsLoading] = useState(true);
     const [isParsingStandard, setIsParsingStandard] = useState(false);
+    const [isLoadingLockOverview, setIsLoadingLockOverview] = useState(true);
     const [errors, setErrors] = useState<Record<string, boolean>>({});
     const [lockOverview, setLockOverview] = useState<LockProtectionOverviewDto | null>(null);
     const isMountedRef = useRef(true);
@@ -113,16 +114,26 @@ export function useVoucherCreation() {
     }, []);
 
     const refreshLockOverview = useCallback(async () => {
-        if (typeof settingsService?.getLockProtectionOverview !== 'function') return null;
+        if (typeof settingsService?.getLockProtectionOverview !== 'function') {
+            if (isMountedRef.current) setIsLoadingLockOverview(false);
+            return null;
+        }
         const seq = ++overviewSeqRef.current;
         try {
             const res = await settingsService.getLockProtectionOverview();
-            if (!isMountedRef.current || seq !== overviewSeqRef.current || !res) return null;
-            setLockOverview(res);
-            return res;
+            if (!isMountedRef.current || seq !== overviewSeqRef.current) return null;
+            if (res) {
+                setLockOverview(res);
+                return res;
+            }
+            return null;
         } catch {
             // Keep offline-only default if unavailable
             return null;
+        } finally {
+            if (isMountedRef.current && seq === overviewSeqRef.current) {
+                setIsLoadingLockOverview(false);
+            }
         }
     }, []);
 
@@ -412,6 +423,7 @@ export function useVoucherCreation() {
         identity,
         collateral,
         isLoading,
+        isLoadingLockOverview,
         errors,
         lockOverview,
         refreshLockOverview,

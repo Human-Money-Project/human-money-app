@@ -60,6 +60,7 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
         selectedLockPub,
         identity,
         isLoading,
+        isLoadingLockOverview,
         errors,
         lockOverview,
         setAmount,
@@ -269,6 +270,7 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                         onManageStandards={navigation ? () => navigation.navigateToSettingsSection('standards') : undefined}
                         onSetupPostbox={navigation ? () => navigation.navigateToSettingsSection('sync') : undefined}
                         lockOverview={lockOverview}
+                        isLoadingLockOverview={isLoadingLockOverview}
                         requiredSignatures={requiredSignatures}
                         onRequiredSignaturesChange={setRequiredSignatures}
                         selectedLockPub={selectedLockPub}

@@ -27302,6 +27302,16 @@
       "it": "ai-translated"
     }
   },
+  "voucher.basics.checkPostboxBtn": {
+    "source_text": "Check postbox",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "voucher.basics.cosignerOwnServerOnlyWarning": {
     "source_text": "You selected your own private protection service. For guaranteed vouchers, a neutral regional or club service is recommended so guarantors can trust it independently.",
     "status": {
@@ -27403,6 +27413,26 @@
       "it": "ai-translated"
     }
   },
+  "voucher.basics.l2AnchorUnreachableSimple": {
+    "source_text": "Your connected postbox is currently unreachable. You can try again later — or knowingly create a permanent offline voucher without automatic online checks (fine for trusted contacts, often limited with strangers or shops).",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.basics.l2AnchorUnreachableTitle": {
+    "source_text": "Connected postbox currently unreachable",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "voucher.basics.l2AutoProtectedCached": {
     "source_text": "Automatic online double-spend protection will use your pre-warmed protection set.",
     "status": {
@@ -27423,6 +27453,16 @@
       "it": "ai-translated"
     },
     "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
+  },
+  "voucher.basics.l2CheckingProtection": {
+    "source_text": "Checking protection…",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
   },
   "voucher.basics.l2ConfirmOfflineOnly": {
     "source_text": "I understand and want to issue this voucher offline-only (without live online protection).",
@@ -28635,6 +28675,16 @@
       "it": "ai-translated"
     }
   },
+  "voucher.details.protectionNotaryArchived": {
+    "source_text": "Created with notary protection",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "voucher.details.protectionOfflineOnly": {
     "source_text": "Offline voucher (no online protection)",
     "status": {
@@ -28657,6 +28707,16 @@
   },
   "voucher.details.protectionOnlineActive": {
     "source_text": "Online protection active",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.details.protectionOnlineArchived": {
+    "source_text": "Created with online protection",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",

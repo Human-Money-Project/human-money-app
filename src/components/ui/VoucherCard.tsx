@@ -165,6 +165,7 @@ export const VoucherCard = React.memo(({
                                     isTestVoucher={voucher.isTestVoucher}
                                     hasLayer2Anchor={voucher.hasLayer2Anchor}
                                     l2BackendKind={voucher.l2BackendKind}
+                                    pastL2Retention={voucher.pastL2Retention}
                                     voucherStatus={statusName}
                                     hideWhenQuarantined
                                     size="sm"

@@ -143,6 +143,8 @@ pub struct FrontendVoucherSummary {
     #[serde(default)]
     pub l2_backend_kind: String,
     #[serde(default)]
+    pub past_l2_retention: bool,
+    #[serde(default)]
     pub trust: super::wot::FrontendVoucherTrustDto,
 }
 
@@ -182,6 +184,7 @@ impl From<human_money_core::wallet::types::VoucherSummary> for FrontendVoucherSu
             allow_partial_transfers: true,
             has_layer2_anchor: false,
             l2_backend_kind: "none".to_string(),
+            past_l2_retention: false,
             trust: super::wot::FrontendVoucherTrustDto::default(),
         }
     }

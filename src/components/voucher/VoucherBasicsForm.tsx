@@ -45,6 +45,7 @@ interface VoucherBasicsFormProps {
     onManageStandards?: () => void;
     onSetupPostbox?: () => void;
     lockOverview?: LockProtectionOverviewDto | null;
+    isLoadingLockOverview?: boolean;
     requiredSignatures?: Record<string, number>;
     onRequiredSignaturesChange?: (val: Record<string, number>) => void;
     selectedLockPub?: string | null;
@@ -75,6 +76,7 @@ export function VoucherBasicsForm({
     onManageStandards,
     onSetupPostbox,
     lockOverview = null,
+    isLoadingLockOverview = false,
     requiredSignatures = {},
     onRequiredSignaturesChange,
     selectedLockPub = null,
@@ -146,6 +148,7 @@ export function VoucherBasicsForm({
 
     const hasLiveOnline = (lockOverview?.readyTrustedCount ?? 0) > 0;
     const hasOfflineCached = Boolean(lockOverview?.hasOfflineCachedAnchor);
+    const hasConfiguredTrustedPostbox = (lockOverview?.servers ?? []).some((s) => s.trusted);
     const readyTrustedServers: LockServerItemDto[] = (lockOverview?.servers ?? []).filter(
         (s) => s.trusted && s.status === 'ok' && Boolean(s.lockPub?.trim())
     );
@@ -409,88 +412,106 @@ export function VoucherBasicsForm({
             <div className="space-y-2 p-4 rounded-3xl border border-theme-subtle bg-white/70">
                 <div className="flex items-center justify-between gap-2">
                     <span className="text-[10px] font-black text-theme-light uppercase tracking-widest">
-                        {t('voucher.basics.l2AnchorLabel', 'Online protection')}
+                        {t('voucher.basics.l2AnchorLabel', 'Protection')}
                     </span>
                     <HelpIcon topic="l2Protection" size={14} />
                 </div>
-                <div
-                    data-testid="voucher-offline-only-notice"
-                    className={`text-[11px] rounded-xl p-3 space-y-2.5 border transition-all ${
-                        errors.offlineOnlyConfirm
-                            ? 'text-rose-900 bg-rose-50 border-rose-500 ring-2 ring-rose-500/20'
-                            : 'text-amber-900 bg-amber-50 border-amber-200'
-                    }`}
-                >
-                    <div className="flex items-start gap-2">
-                        <WifiOff
-                            size={15}
-                            className={`shrink-0 mt-0.5 ${
-                                errors.offlineOnlyConfirm ? 'text-rose-600' : 'text-amber-600'
-                            }`}
-                        />
-                        <div className="space-y-1 min-w-0">
-                            <p className="font-bold leading-snug">
-                                {t('voucher.basics.l2AnchorOfflineOnlyTitle')}
-                            </p>
-                            <Advanced
-                                fallback={
-                                    <p className="font-medium leading-relaxed">
-                                        {t('voucher.basics.l2AnchorOfflineOnlySimple')}
-                                    </p>
-                                }
-                            >
-                                <p className="font-medium leading-relaxed">
-                                    {t('voucher.basics.l2AnchorOfflineOnlyWarning')}
-                                </p>
-                            </Advanced>
-                            {requiresCosignatures && (
-                                <p
-                                    data-testid="voucher-l2-offline-cosigner-hint"
-                                    className="font-semibold leading-snug pt-0.5"
-                                >
-                                    {t('voucher.basics.l2OfflineCosignerHint')}
-                                </p>
-                            )}
-                            {onSetupPostbox && (
-                                <div className="pt-1">
-                                    <button
-                                        type="button"
-                                        data-testid="voucher-setup-postbox-btn"
-                                        disabled={isLoading}
-                                        onClick={onSetupPostbox}
-                                        className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100/60 border border-amber-300 text-[11px] font-bold text-amber-950 transition-colors cursor-pointer disabled:opacity-50"
-                                    >
-                                        {t('voucher.basics.setupPostboxBtn')}
-                                    </button>
-                                </div>
-                            )}
-                        </div>
+                {isLoadingLockOverview && lockOverview === null ? (
+                    <div
+                        data-testid="voucher-lock-overview-loading"
+                        className="rounded-xl p-2.5 border border-theme-subtle/70 bg-slate-50/70 text-[11px] font-medium text-theme-secondary flex items-center gap-2"
+                    >
+                        <Clock size={14} className="animate-spin text-theme-light shrink-0" />
+                        <span>{t('voucher.basics.l2CheckingProtection')}</span>
                     </div>
-                    {onAllowOfflineOnlyChange && (
-                        <label className="flex items-start gap-2 pt-2 border-t border-amber-200/70 cursor-pointer select-none">
-                            <input
-                                ref={offlineOnlyConfirmRef}
-                                type="checkbox"
-                                data-testid="voucher-confirm-offline-only"
-                                checked={allowOfflineOnly}
-                                disabled={isLoading}
-                                onChange={(e) => onAllowOfflineOnlyChange(e.target.checked)}
-                                className="mt-0.5 rounded border-amber-400 text-theme-primary focus:ring-theme-primary"
+                ) : (
+                    <div
+                        data-testid="voucher-offline-only-notice"
+                        className={`text-[11px] rounded-xl p-3 space-y-2.5 border transition-all ${
+                            errors.offlineOnlyConfirm
+                                ? 'text-rose-900 bg-rose-50 border-rose-500 ring-2 ring-rose-500/20'
+                                : 'text-amber-900 bg-amber-50 border-amber-200'
+                        }`}
+                    >
+                        <div className="flex items-start gap-2">
+                            <WifiOff
+                                size={15}
+                                className={`shrink-0 mt-0.5 ${
+                                    errors.offlineOnlyConfirm ? 'text-rose-600' : 'text-amber-600'
+                                }`}
                             />
-                            <Advanced
-                                fallback={
+                            <div className="space-y-1 min-w-0">
+                                <p className="font-bold leading-snug">
+                                    {hasConfiguredTrustedPostbox
+                                        ? t('voucher.basics.l2AnchorUnreachableTitle')
+                                        : t('voucher.basics.l2AnchorOfflineOnlyTitle')}
+                                </p>
+                                <Advanced
+                                    fallback={
+                                        <p className="font-medium leading-relaxed">
+                                            {hasConfiguredTrustedPostbox
+                                                ? t('voucher.basics.l2AnchorUnreachableSimple')
+                                                : t('voucher.basics.l2AnchorOfflineOnlySimple')}
+                                        </p>
+                                    }
+                                >
+                                    <p className="font-medium leading-relaxed">
+                                        {hasConfiguredTrustedPostbox
+                                            ? t('voucher.basics.l2AnchorUnreachableSimple')
+                                            : t('voucher.basics.l2AnchorOfflineOnlyWarning')}
+                                    </p>
+                                </Advanced>
+                                {requiresCosignatures && (
+                                    <p
+                                        data-testid="voucher-l2-offline-cosigner-hint"
+                                        className="font-semibold leading-snug pt-0.5"
+                                    >
+                                        {t('voucher.basics.l2OfflineCosignerHint')}
+                                    </p>
+                                )}
+                                {onSetupPostbox && (
+                                    <div className="pt-1">
+                                        <button
+                                            type="button"
+                                            data-testid="voucher-setup-postbox-btn"
+                                            disabled={isLoading}
+                                            onClick={onSetupPostbox}
+                                            className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100/60 border border-amber-300 text-[11px] font-bold text-amber-950 transition-colors cursor-pointer disabled:opacity-50"
+                                        >
+                                            {hasConfiguredTrustedPostbox
+                                                ? t('voucher.basics.checkPostboxBtn')
+                                                : t('voucher.basics.setupPostboxBtn')}
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                        {onAllowOfflineOnlyChange && (
+                            <label className="flex items-start gap-2 pt-2 border-t border-amber-200/70 cursor-pointer select-none">
+                                <input
+                                    ref={offlineOnlyConfirmRef}
+                                    type="checkbox"
+                                    data-testid="voucher-confirm-offline-only"
+                                    checked={allowOfflineOnly}
+                                    disabled={isLoading}
+                                    onChange={(e) => onAllowOfflineOnlyChange(e.target.checked)}
+                                    className="mt-0.5 rounded border-amber-400 text-theme-primary focus:ring-theme-primary"
+                                />
+                                <Advanced
+                                    fallback={
+                                        <span className="font-semibold leading-snug">
+                                            {t('voucher.basics.l2ConfirmOfflineOnlySimple')}
+                                        </span>
+                                    }
+                                >
                                     <span className="font-semibold leading-snug">
-                                        {t('voucher.basics.l2ConfirmOfflineOnlySimple')}
+                                        {t('voucher.basics.l2ConfirmOfflineOnly')}
                                     </span>
-                                }
-                            >
-                                <span className="font-semibold leading-snug">
-                                    {t('voucher.basics.l2ConfirmOfflineOnly')}
-                                </span>
-                            </Advanced>
-                        </label>
-                    )}
-                </div>
+                                </Advanced>
+                            </label>
+                        )}
+                    </div>
+                )}
             </div>
         )
     ) : null;

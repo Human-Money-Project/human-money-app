@@ -42,6 +42,7 @@ export interface VoucherSummary {
     allowPartialTransfers: boolean;
     hasLayer2Anchor?: boolean;
     l2BackendKind?: 'none' | 'sync_lock' | 'hmnn';
+    pastL2Retention?: boolean;
     trust?: VoucherTrustDto;
 }
 

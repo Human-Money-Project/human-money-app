@@ -651,4 +651,69 @@ describe('VoucherBasicsForm', () => {
         expect(screen.getByTestId('voucher-l2-simple-hint')).toBeInTheDocument();
         expect(screen.queryByTestId('voucher-l2-manual-offline-hint')).not.toBeInTheDocument();
     });
+
+    it('shows calm loading state while lock overview loads and distinguishes unreachable configured postbox from no postbox', () => {
+        const onSetupPostbox = vi.fn();
+        const { rerender } = renderForm({
+            lockOverview: null,
+            isLoadingLockOverview: true,
+            onSetupPostbox,
+            onAllowOfflineOnlyChange: vi.fn(),
+        });
+
+        expect(screen.getByTestId('voucher-lock-overview-loading')).toBeInTheDocument();
+        expect(screen.queryByTestId('voucher-offline-only-notice')).not.toBeInTheDocument();
+
+        rerender(
+            <UiModeProvider initialMode="simple">
+                <VoucherBasicsForm
+                    standards={mockStandardsWithNames}
+                    selectedStandardId=""
+                    onStandardChange={() => {}}
+                    amount=""
+                    onAmountChange={() => {}}
+                    validityValue={1}
+                    onValidityValueChange={() => {}}
+                    validityUnit="Y"
+                    onValidityUnitChange={() => {}}
+                    nonRedeemable={false}
+                    onNonRedeemableChange={() => {}}
+                    isLoading={false}
+                    errors={{}}
+                    standardRef={{ current: null }}
+                    amountRef={{ current: null }}
+                    onSetupPostbox={onSetupPostbox}
+                    onAllowOfflineOnlyChange={vi.fn()}
+                    isLoadingLockOverview={false}
+                    lockOverview={{
+                        status: 'degraded',
+                        readyTrustedCount: 0,
+                        hasOfflineCachedAnchor: false,
+                        expectedSource: 'none',
+                        unresolvedIntentsCount: 0,
+                        pendingRestoreReconciliation: false,
+                        servers: [
+                            {
+                                lockPub: '11'.repeat(32),
+                                adminPub: '22'.repeat(32),
+                                writeUrl: 'https://postbox.example/sync.php',
+                                readUrl: 'https://postbox.example/d',
+                                source: 'public',
+                                trusted: true,
+                                status: 'unreachable',
+                                allowPowTickets: true,
+                                maxRetentionQuarter: 8200,
+                                probedAtSecs: 1_760_000_000,
+                            },
+                        ],
+                    }}
+                />
+            </UiModeProvider>,
+        );
+
+        const notice = screen.getByTestId('voucher-offline-only-notice');
+        expect(notice).toHaveTextContent(/Connected postbox currently unreachable|Verbundenes Online-Postfach derzeit nicht erreichbar/i);
+        expect(notice).not.toHaveTextContent(/not connected a postbox|noch kein Online-Postfach/i);
+        expect(screen.getByTestId('voucher-setup-postbox-btn')).toHaveTextContent(/Check postbox|Online-Postfach prüfen/i);
+    });
 });

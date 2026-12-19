@@ -1245,4 +1245,40 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
         expect(screen.queryByTestId('voucher-details-protection-badge')).not.toBeInTheDocument();
         expect(screen.queryByTestId('voucher-details-protection-row')).not.toBeInTheDocument();
     });
+
+    it('uses past-tense protection wording on archived vouchers instead of "active"', async () => {
+        vi.mocked(voucherService.getDetails).mockResolvedValueOnce({
+            ...mockAnchoredDetails,
+            status: 'archived',
+            currentAmount: '0',
+            l2BackendKind: 'sync_lock',
+            protectionServiceHost: 'postbox.example',
+            pastL2Retention: false,
+        });
+        const first = render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+        const rowOnline = await screen.findByTestId('voucher-details-protection-row');
+        expect(rowOnline).toHaveTextContent(/Created with online protection|Mit Online-Schutz erstellt/i);
+        expect(rowOnline).not.toHaveTextContent(/Online protection active|Online-Schutz aktiv/i);
+        first.unmount();
+
+        vi.mocked(voucherService.getDetails).mockResolvedValueOnce({
+            ...mockAnchoredDetails,
+            status: 'archived',
+            currentAmount: '0',
+            l2BackendKind: 'hmnn',
+            pastL2Retention: false,
+        });
+        render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+        const rowNotary = await screen.findByTestId('voucher-details-protection-row');
+        expect(rowNotary).toHaveTextContent(/Created with notary protection|Mit Notar-Schutz erstellt/i);
+        expect(rowNotary).not.toHaveTextContent(/Notary protection active|Notar-Schutz aktiv/i);
+    });
 });

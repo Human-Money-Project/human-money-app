@@ -106,5 +106,22 @@ describe('VoucherCard view-mode expand button', () => {
       </UiModeProvider>,
     );
     expect(screen.queryByTestId('voucher-card-l2-badge')).not.toBeInTheDocument();
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <VoucherCard
+          voucher={{
+            ...baseVoucher,
+            status: 'expired',
+            l2BackendKind: 'sync_lock',
+            hasLayer2Anchor: true,
+            pastL2Retention: true,
+          }}
+          mode="view"
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.getByTestId('voucher-card-l2-badge')).toHaveAttribute('data-protection-kind', 'protection_expired');
+    expect(screen.getByTestId('voucher-card-l2-badge')).toHaveTextContent(/Check window ended|Prüffenster abgelaufen/i);
   });
 });
