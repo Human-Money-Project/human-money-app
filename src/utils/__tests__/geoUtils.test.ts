@@ -8,6 +8,7 @@ import {
     geocodeAddress,
     getCurrentDeviceCoordinates,
     getCurrentLocation,
+    inferCoordinatePrecision,
     isValidCoordinateString,
     isValidGeoEntry,
     normalizeCoordinates,
@@ -313,6 +314,32 @@ describe("geoUtils", () => {
             expect(roundCoordinates("")).toBeNull();
             expect(roundCoordinates("invalid coords")).toBeNull();
             expect(roundCoordinates("100.0, 200.0")).toBeNull();
+        });
+    });
+
+    describe("inferCoordinatePrecision", () => {
+        it("infers precision 2, 3, and 4 from literal fractional digits including trailing zeros", () => {
+            expect(inferCoordinatePrecision("48.14, 11.58")).toBe(2);
+            expect(inferCoordinatePrecision("48.135, 11.582")).toBe(3);
+            expect(inferCoordinatePrecision("48.100, 11.580")).toBe(3);
+            expect(inferCoordinatePrecision("48.1351, 11.5820")).toBe(4);
+            expect(inferCoordinatePrecision("48.1000, 11.5800")).toBe(4);
+        });
+
+        it("clamps >4 decimals to 4 and uses max precision across lat/lon", () => {
+            expect(inferCoordinatePrecision("48.135123, 11.582011")).toBe(4);
+            expect(inferCoordinatePrecision("48.14, 11.582")).toBe(3);
+            expect(inferCoordinatePrecision("48.1400, 11.58")).toBe(4);
+        });
+
+        it("returns 2 for empty, null, invalid, URL, or integer inputs", () => {
+            expect(inferCoordinatePrecision("")).toBe(2);
+            expect(inferCoordinatePrecision("   ")).toBe(2);
+            expect(inferCoordinatePrecision(null)).toBe(2);
+            expect(inferCoordinatePrecision(undefined)).toBe(2);
+            expect(inferCoordinatePrecision("invalid coords")).toBe(2);
+            expect(inferCoordinatePrecision("48, 11")).toBe(2);
+            expect(inferCoordinatePrecision("https://www.google.com/maps/@48.135123,11.582011,14z")).toBe(2);
         });
     });
 

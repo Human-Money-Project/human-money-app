@@ -2,7 +2,7 @@ use log::{debug, info};
 
 use crate::{
     models::{FrontendError, FrontendStorageUsageDto, ReachPresetDto},
-    services::market_service::{get_own_card_max_hops_inner, prepare_own_card_max_hops_for_write},
+    services::market_service::{get_own_card_reach_state_inner, prepare_own_card_max_hops_for_write},
     settings::{
         AppConfigDto, SecurityPolicy, SecurityPolicyPatch, UiPreferences, UiPreferencesPatch,
     },
@@ -40,12 +40,13 @@ pub fn get_reach_preset_impl(
     let reg = state
         .get_or_load_wot_register(&mut service, pw)
         .map_err(FrontendError::from)?;
-    let card_max_hops = get_own_card_max_hops_inner(state, &mut service, pw)?;
+    let (card_max_hops, card_published) = get_own_card_reach_state_inner(state, &mut service, pw)?;
     let own_list_max_hops = reg.policy.own_list_max_hops.clamp(1, 3);
 
     Ok(ReachPresetDto {
         own_list_max_hops,
         card_max_hops,
+        card_published,
         share_min_level,
         media_auto_load_max_hops,
         wot_share_via_sync,
@@ -87,6 +88,7 @@ pub fn apply_reach_preset_impl(
         pw,
     )?;
 
+    let card_published = stored.published;
     let mut batch = crate::state::ProfileBatchCommit::new();
     batch
         .wot(reg.clone())
@@ -101,6 +103,7 @@ pub fn apply_reach_preset_impl(
     Ok(ReachPresetDto {
         own_list_max_hops,
         card_max_hops,
+        card_published,
         share_min_level,
         media_auto_load_max_hops,
         wot_share_via_sync,

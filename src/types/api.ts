@@ -191,6 +191,7 @@ export type ReachPresetId = 'near' | 'medium' | 'far';
 export interface ReachPresetDto {
     ownListMaxHops: number;
     cardMaxHops: number;
+    cardPublished?: boolean;
     shareMinLevel: number;
     mediaAutoLoadMaxHops: number;
     wotShareViaSync: boolean;

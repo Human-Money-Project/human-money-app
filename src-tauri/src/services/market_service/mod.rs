@@ -19,7 +19,7 @@ pub use media::*;
 pub use notices::*;
 pub use profile::*;
 pub(crate) use storage::{
-    get_own_card_max_hops_inner, load_drops_from_settings, load_own_market_profile_state,
+    get_own_card_reach_state_inner, load_drops_from_settings, load_own_market_profile_state,
     save_own_market_profile_state,
 };
 #[cfg(test)]

@@ -1,19 +1,24 @@
 // src/components/marketplace/ProfileCardContactSection.tsx
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Mail, MapPin, Search } from 'lucide-react';
+import { Mail, MapPin, Search, Info } from 'lucide-react';
 import { CardFieldVisibility, FrontendUserProfile } from '../../types';
 import { Advanced } from '../ui/Advanced';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { CoordinatePrecision } from '../../utils/geoUtils';
 import { GeoRegionEditor } from '../geo/GeoRegionEditor';
-import { VisibilityCycleButton } from './ProfileCardVisibilitySection';
+import { FieldVisibilityIndicator } from './ProfileCardVisibilitySection';
+import type { CoordNotice } from './useProfileCardEditor';
+import type { ReachHops } from '../settings/ReachChainSelector';
 
 export interface ProfileCardContactSectionProps {
     profile: FrontendUserProfile;
     visibility: CardFieldVisibility;
+    published: boolean;
+    maxHops: ReachHops;
     coordPrecision: CoordinatePrecision;
+    coordNotice?: CoordNotice | null;
     isLocating: boolean;
     geoError: string | null;
     onProfileChange: React.Dispatch<React.SetStateAction<FrontendUserProfile>>;
@@ -32,7 +37,10 @@ export interface ProfileCardContactSectionProps {
 export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps> = ({
     profile,
     visibility,
+    published,
+    maxHops,
     coordPrecision,
+    coordNotice = null,
     isLocating,
     geoError,
     onProfileChange,
@@ -67,7 +75,7 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
                         <label className="text-[11px] font-bold text-theme-secondary">
                             {t('profile.city', 'Ort & PLZ')}
                         </label>
-                        <VisibilityCycleButton field="city" visibility={visibility} onCycle={onCycleVisibility} />
+                        <FieldVisibilityIndicator field="city" visibility={visibility} published={published} maxHops={maxHops} onCycle={onCycleVisibility} />
                     </div>
                     <div className="grid grid-cols-3 gap-2">
                         <Input
@@ -112,7 +120,7 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
                         <label className="text-[11px] font-bold text-theme-secondary">
                             {t('profile.street', 'Straße & Hausnummer')}
                         </label>
-                        <VisibilityCycleButton field="street" visibility={visibility} onCycle={onCycleVisibility} />
+                        <FieldVisibilityIndicator field="street" visibility={visibility} published={published} maxHops={maxHops} onCycle={onCycleVisibility} />
                     </div>
                     <div className="grid grid-cols-3 gap-2">
                         <div className="col-span-2">
@@ -166,7 +174,7 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
                             <label className="text-[11px] font-bold text-theme-secondary">
                                 {t('profile.coordinates', 'GPS-Koordinaten')}
                             </label>
-                            <VisibilityCycleButton field="coordinates" visibility={visibility} onCycle={onCycleVisibility} />
+                            <FieldVisibilityIndicator field="coordinates" visibility={visibility} published={published} maxHops={maxHops} onCycle={onCycleVisibility} />
                         </div>
 
                         <div className="flex flex-col sm:flex-row gap-2">
@@ -194,14 +202,34 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
                                 title={t('profile.coordPrecisionTooltip', 'Genauigkeit der Koordinaten')}
                             >
                                 <option value={2}>{t('profile.coordPrecision2', 'Ungefähr (~1 km, empfohlen)')}</option>
-                                <option value={3} disabled={visibility.coordinates !== 'contacts'}>
-                                    {t('profile.coordPrecision3', 'Mittel – Nachbarschaft (~100 m)')}
+                                <option value={3}>
+                                    {t('profile.coordPrecision3Direct', 'Mittel (~100 m) – nur direkt')}
                                 </option>
-                                <option value={4} disabled={visibility.coordinates !== 'contacts'}>
-                                    {t('profile.coordPrecision4', 'Exakt – Adresse (~10 m)')}
+                                <option value={4}>
+                                    {t('profile.coordPrecision4Direct', 'Exakt (~10 m) – nur direkt')}
                                 </option>
                             </select>
                         </div>
+
+                        {coordNotice && (
+                            <div
+                                className="p-2.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-xs leading-relaxed flex items-start gap-2"
+                                data-testid="coord-auto-switch-notice"
+                            >
+                                <Info size={14} className="shrink-0 mt-0.5 text-sky-600" />
+                                <span>
+                                    {coordNotice === 'autoSwitchedToDirect'
+                                        ? t(
+                                              'profile.coordAutoSwitchedToDirectNotice',
+                                              'Zum Schutz deines Standorts automatisch auf „Nur direkt“ umgestellt (wird nicht weitergereicht).',
+                                          )
+                                        : t(
+                                              'profile.coordPresetResetToCoarseNotice',
+                                              'Durch die Vorlage wieder auf ~1 km (Alle) zurückgesetzt.',
+                                          )}
+                                </span>
+                            </div>
+                        )}
 
                         <div className="flex flex-wrap items-center gap-2">
                             <Button
@@ -307,7 +335,7 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
                         <label className="text-[11px] font-bold text-theme-secondary">
                             {t('profile.email', 'E-Mail')}
                         </label>
-                        <VisibilityCycleButton field="email" visibility={visibility} onCycle={onCycleVisibility} />
+                        <FieldVisibilityIndicator field="email" visibility={visibility} published={published} maxHops={maxHops} onCycle={onCycleVisibility} />
                     </div>
                     <Input
                         type="email"
@@ -323,7 +351,7 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
                         <label className="text-[11px] font-bold text-theme-secondary">
                             {t('profile.phone', 'Telefon')}
                         </label>
-                        <VisibilityCycleButton field="phone" visibility={visibility} onCycle={onCycleVisibility} />
+                        <FieldVisibilityIndicator field="phone" visibility={visibility} published={published} maxHops={maxHops} onCycle={onCycleVisibility} />
                     </div>
                     <Input
                         type="tel"
@@ -339,7 +367,7 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
                         <label className="text-[11px] font-bold text-theme-secondary">
                             {t('profile.url', 'Webseite')}
                         </label>
-                        <VisibilityCycleButton field="url" visibility={visibility} onCycle={onCycleVisibility} />
+                        <FieldVisibilityIndicator field="url" visibility={visibility} published={published} maxHops={maxHops} onCycle={onCycleVisibility} />
                     </div>
                     <Input
                         placeholder="https://..."

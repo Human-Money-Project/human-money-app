@@ -6860,6 +6860,72 @@
     },
     "ai_hint": "Instruction under the quick contact QR code"
   },
+  "contacts.reachStep1Desc": {
+    "source_text": "Only your direct contacts in the address book ({{step1}}) – no forwarding.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (contacts.reachStep1Desc)."
+  },
+  "contacts.reachStep1Tooltip": {
+    "source_text": "Level 1 ({{self}} → {{step1}}): Only your direct address-book contacts ({{step1}}) – no forwarding.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (contacts.reachStep1Tooltip)."
+  },
+  "contacts.reachStep2Desc": {
+    "source_text": "Your contacts ({{step1}}) and their contacts ({{step2}}) – ideal for everyday local use.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (contacts.reachStep2Desc)."
+  },
+  "contacts.reachStep2Tooltip": {
+    "source_text": "Level 2 ({{self}} → {{step1}} → {{step2}}, default): Your contacts ({{step1}}) and their contacts ({{step2}}).",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (contacts.reachStep2Tooltip)."
+  },
+  "contacts.reachStep3Desc": {
+    "source_text": "Extended network one step further ({{step3}}) – broadest benefit in the web of trust.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (contacts.reachStep3Desc)."
+  },
+  "contacts.reachStep3Tooltip": {
+    "source_text": "Level 3 ({{self}} → {{step1}} → {{step2}} → {{step3}}): Extended network one step further ({{step3}}).",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (contacts.reachStep3Tooltip)."
+  },
   "contacts.refreshSyncBtn": {
     "source_text": "Refresh",
     "status": {
@@ -7980,6 +8046,17 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "contacts.wotReachChainQuestion": {
+    "source_text": "How far should your trust ratings travel?",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (contacts.wotReachChainQuestion)."
   },
   "contacts.wotReachSubtitle": {
     "source_text": "Your trust ratings help others see whom they can trust in the network—this shared trust is what powers the community. No real names are ever transmitted, and \"Verified as human\" always stays private.",
@@ -10945,24 +11022,26 @@
     }
   },
   "help.cardVisibility.long": {
-    "source_text": "**What is this?**\nYou stay in full control of your personal data. For each field (such as phone, address, photo), choose its visibility:\n\n• **Everyone:** Visible to anyone who receives your card.\n• **My Contacts Only:** Given only to direct contacts and stripped automatically upon forwarding.\n• **Nobody:** Remains private on your device.\n\n**Honest boundary:**\n\"My Contacts Only\" ensures compliant apps do not pass the field along. There is no technical barrier against a contact manually writing down details.",
+    "source_text": "**What is this?**\nYou stay in full control of your personal data. Each field (such as phone, email, street, photo) uses one of three levels:\n\n• **Everyone:** Visible to anyone – including when your card is forwarded further.\n• **Direct only (not forwarded):** Visible to anyone who receives your card directly from you (QR code, link, file, or payment) – including strangers. Automatically stripped when forwarded.\n• **Local:** Stays exclusively on this device (default for street & house number).\n\n**Honest boundary:**\n\"Direct only\" ensures the app does not pass the field along. There is no technical barrier against someone manually copying details or sharing a screenshot.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Contact card visibility & reach UX string (help.cardVisibility.long)."
   },
   "help.cardVisibility.short": {
-    "source_text": "Decide for every field on your card: Everyone, My Contacts Only, or Nobody.",
+    "source_text": "Choose per field on your card: Everyone, Direct only (not forwarded), or Local.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Contact card visibility & reach UX string (help.cardVisibility.short)."
   },
   "help.cardVisibility.title": {
     "source_text": "Field Visibility",
@@ -12119,24 +12198,26 @@
     }
   },
   "help.visibilityReach.long": {
-    "source_text": "**Separately configurable:**\nYou decide independently for **Business Card & Ads** (in Marketplace) and **Trust Ratings** (in Contacts) how far they travel through your contacts:\n• **Near:** Direct contacts only.\n• **Medium (Recommended):** Direct contacts and friends of friends.\n• **Far:** Your extended community network.\n\n**Fair exchange & privacy:**\nIn the trust network, you receive broader signals in step with what you share. Contacts marked \"Verified as human\", real names, and private notes always stay strictly private on your device.",
+    "source_text": "**How far do your details travel? (Example chain)**\n• **1 · Direct (You → Sam):** No forwarding. *Important for your business card:* \"Direct\" means anyone you hand your card to yourself (QR code, link, file, or payment) – including strangers. For trust ratings it means only your address-book contacts.\n• **2 · Medium (You → Sam → Mia, default):** Recipients (Sam) can pass it on to their contacts (Mia) – ideal for everyday local use.\n• **3 · Far (You → Sam → Mia → Leo):** Travels one hop further to their contacts (Leo) – ideal for regional marketplaces.\n\n**Separately configurable & protected:**\nCard reach and trust-network reach are independent. Street & house number stay on your device by default; public coordinates are always coarsened to ~1 km. In the trust network, real names, private notes, and \"Verified as human\" always stay strictly private.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Contact card visibility & reach UX string (help.visibilityReach.long)."
   },
   "help.visibilityReach.short": {
-    "source_text": "Use Near, Medium, or Far to control separately how widely your business card (with ads) and your trust ratings travel through your network.",
+    "source_text": "Choose level 1 (Direct), 2 (Medium), or 3 (Far) to control how many steps your card and trust ratings travel.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Contact card visibility & reach UX string (help.visibilityReach.short)."
   },
   "help.visibilityReach.title": {
     "source_text": "Visibility & Network Reach",
@@ -12229,14 +12310,15 @@
     }
   },
   "help.voucherDisclosure.long": {
-    "source_text": "**Why do these details matter?**\nA voucher lives on trust and credibility. Nobody likes accepting an anonymous promise to pay. When recipients immediately see **who** stands behind it, **where** it can be redeemed, and **what** is offered, they are far more willing to accept it even across multiple hops.\n\n**A conscious trade-off (you decide):**\n• **For businesses, shops & regular issuers (full details recommended):** Name, company, ZIP/city, short offer — plus business address, phone, or website. Every circulating voucher acts like free word-of-mouth advertising and maximizes acceptance.\n• **For private individuals & guarantors (balanced middle ground):** Name and ZIP/city (plus a short offer for issuers) establish strong credibility without permanently baking your home street or private mobile number into every voucher copy.\n• **For high privacy needs:** You can leave fields blank or clear them at any time. The honest consequence: fewer details protect your privacy, but reduce acceptance outside your immediate circle of trust.\n\n**Difference from your contact card:**\nDetails **inside a voucher** are permanently frozen and work **100% offline** across many hands. Your **contact card**, by contrast, can be updated anytime and filtered by audience (*Everyone* / *Contacts only*) — ideal for private contact info or changing offers.",
+    "source_text": "**Why do these details matter?**\nA voucher lives on trust and credibility. Nobody likes accepting an anonymous promise to pay. When recipients immediately see **who** stands behind it, **where** it can be redeemed, and **what** is offered, they are far more willing to accept it even across multiple hops.\n\n**A conscious trade-off (you decide):**\n• **For businesses, shops & regular issuers (full details recommended):** Name, company, ZIP/city, short offer — plus business address, phone, or website. Every circulating voucher acts like free word-of-mouth advertising and maximizes acceptance.\n• **For private individuals & guarantors (balanced middle ground):** Name and ZIP/city (plus a short offer for issuers) establish strong credibility without permanently baking your home street or private mobile number into every voucher copy.\n• **For high privacy needs:** You can leave fields blank or clear them at any time. The honest consequence: fewer details protect your privacy, but reduce acceptance outside your immediate circle of trust.\n\n**Difference from your contact card:**\nDetails **inside a voucher** are permanently frozen and work **100% offline** across many hands. Your **contact card**, by contrast, can be updated anytime and filtered by audience (*Everyone* / *Direct only* / *Local*) — ideal for private contact info or changing offers.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Contact card visibility & reach UX string (help.voucherDisclosure.long)."
   },
   "help.voucherDisclosure.short": {
     "source_text": "Greater clarity is rewarded with higher acceptance — while details embedded in a voucher remain permanently visible in plaintext.",
@@ -14103,6 +14185,17 @@
       "it": "ai-translated"
     }
   },
+  "marketplace.avatarLabelShort": {
+    "source_text": "Picture",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.avatarLabelShort)."
+  },
   "marketplace.avatarRemove": {
     "source_text": "Remove",
     "status": {
@@ -14163,65 +14256,16 @@
       "it": "ai-translated"
     }
   },
-  "marketplace.cardPresetBusinessDesc": {
-    "source_text": "Contact details visible to everyone; street address shared with contacts only.",
+  "marketplace.cardLocalOnlyBarTitle": {
+    "source_text": "Stays on this device only",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
-  },
-  "marketplace.cardPresetBusinessTitle": {
-    "source_text": "Business",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "marketplace.cardPresetLocalDesc": {
-    "source_text": "Name, offers, picture & city public – phone, email & street for contacts only.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "marketplace.cardPresetLocalTitle": {
-    "source_text": "Offer locally",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "marketplace.cardPresetPrivateDesc": {
-    "source_text": "Only name & city public, contact details shared with your contacts only.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "marketplace.cardPresetPrivateTitle": {
-    "source_text": "Private",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.cardLocalOnlyBarTitle)."
   },
   "marketplace.cardShortBtn": {
     "source_text": "Card",
@@ -14782,6 +14826,50 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "marketplace.fieldBadgeLocal": {
+    "source_text": "stays on this device",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.fieldBadgeLocal)."
+  },
+  "marketplace.fieldBadgeNotForwarded": {
+    "source_text": "not forwarded",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.fieldBadgeNotForwarded)."
+  },
+  "marketplace.fieldLocalTooltip": {
+    "source_text": "Not included on your card and stays on this device.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.fieldLocalTooltip)."
+  },
+  "marketplace.fieldNotForwardedTooltip": {
+    "source_text": "Visible to anyone who receives your card directly from you (QR code, link, file, or payment) – stripped automatically when forwarded.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.fieldNotForwardedTooltip)."
   },
   "marketplace.filterAll": {
     "source_text": "All",
@@ -15533,6 +15621,61 @@
       "it": "ai-translated"
     }
   },
+  "marketplace.overHopsCustom": {
+    "source_text": "Custom selection",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.overHopsCustom)."
+  },
+  "marketplace.overHopsNameCityOnly": {
+    "source_text": "Name & city only",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.overHopsNameCityOnly)."
+  },
+  "marketplace.overHopsProtectContacts": {
+    "source_text": "Protect contact details",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.overHopsProtectContacts)."
+  },
+  "marketplace.overHopsQuestion": {
+    "source_text": "What do people see indirectly (from {{step2}})?",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.overHopsQuestion)."
+  },
+  "marketplace.overHopsShowContact": {
+    "source_text": "Also show phone & email",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.overHopsShowContact)."
+  },
   "marketplace.pasteCardPayloadHint": {
     "source_text": "Accepts humoco://card links and business card JSON envelopes.",
     "status": {
@@ -15613,25 +15756,71 @@
       "it": "ai-translated"
     }
   },
-  "marketplace.previewContact": {
-    "source_text": "For contacts",
+  "marketplace.previewDirectOnlyTitle": {
+    "source_text": "How direct recipients see your card",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.previewDirectOnlyTitle)."
   },
-  "marketplace.previewForwarded": {
-    "source_text": "Forwarded",
+  "marketplace.previewDirectTab": {
+    "source_text": "Direct ({{step1}})",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.previewDirectTab)."
+  },
+  "marketplace.previewForwardedTab": {
+    "source_text": "Indirect (from {{step2}})",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.previewForwardedTab)."
+  },
+  "marketplace.previewHiddenOverHopsSummary": {
+    "source_text": "Hidden when forwarded: {{fields}}.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.previewHiddenOverHopsSummary)."
+  },
+  "marketplace.previewLocalOnlyBanner": {
+    "source_text": "Currently stored on this device only (e.g. as a template for vouchers).",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.previewLocalOnlyBanner)."
+  },
+  "marketplace.previewLocalTitle": {
+    "source_text": "Preview – not shared",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.previewLocalTitle)."
   },
   "marketplace.previewNoName": {
     "source_text": "No name (visibility restricted)",
@@ -15755,16 +15944,6 @@
   },
   "marketplace.publishCardSwitchHint": {
     "source_text": "Off: Stored locally on this device only. · On: Signed, shareable, and discoverable per your visibility settings.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "marketplace.publishCardSwitchLabel": {
-    "source_text": "Publish & share business card",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -15943,6 +16122,83 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "marketplace.reachChainQuestion": {
+    "source_text": "Who sees your card?",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.reachChainQuestion)."
+  },
+  "marketplace.reachStep1Desc": {
+    "source_text": "Only anyone who gets your card directly from you (QR code, link, file, or payment) – not forwarded.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.reachStep1Desc)."
+  },
+  "marketplace.reachStep1Tooltip": {
+    "source_text": "Level 1 ({{self}} → {{step1}}): Only anyone who receives your card directly from you (QR code, link, file, or payment) – no forwarding.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.reachStep1Tooltip)."
+  },
+  "marketplace.reachStep2Desc": {
+    "source_text": "Recipients ({{step1}}) can share your card with their contacts ({{step2}}).",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.reachStep2Desc)."
+  },
+  "marketplace.reachStep2Tooltip": {
+    "source_text": "Level 2 ({{self}} → {{step1}} → {{step2}}, default): Recipients ({{step1}}) can pass your card on to their contacts ({{step2}}).",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.reachStep2Tooltip)."
+  },
+  "marketplace.reachStep3Desc": {
+    "source_text": "Reaches one step further to their contacts ({{step3}}) – ideal for regional marketplaces.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.reachStep3Desc)."
+  },
+  "marketplace.reachStep3Tooltip": {
+    "source_text": "Level 3 ({{self}} → {{step1}} → {{step2}} → {{step3}}): Reaches one step further to their contacts ({{step3}}) – for regional marketplaces.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.reachStep3Tooltip)."
   },
   "marketplace.reachSubtitle": {
     "source_text": "Choose how far your business card, skills, and ads are forwarded through your contacts. Your street address and exact location always stay private.",
@@ -16244,6 +16500,17 @@
       "it": "ai-translated"
     }
   },
+  "marketplace.shareCardToggleLabel": {
+    "source_text": "Share card",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.shareCardToggleLabel)."
+  },
   "marketplace.shareOwnCardSubtitle": {
     "source_text": "Share your business card via QR code, file, or direct link",
     "status": {
@@ -16263,6 +16530,28 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "marketplace.sharingSummaryDirect": {
+    "source_text": "Shared: {{step}}",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.sharingSummaryDirect)."
+  },
+  "marketplace.sharingSummaryWithPreset": {
+    "source_text": "Shared: {{step}} · {{preset}}",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.sharingSummaryWithPreset)."
   },
   "marketplace.skillIsRemoteLabel": {
     "source_text": "Location-independent / Online possible (nationwide/global)",
@@ -16564,6 +16853,28 @@
       "it": "ai-translated"
     }
   },
+  "marketplace.unpublishActiveAdsWarning": {
+    "source_text": "Note: Your {{count}} active listings will also no longer be visible to others.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.unpublishActiveAdsWarning)."
+  },
+  "marketplace.unpublishHonestNotice": {
+    "source_text": "No longer shared. Online postboxes withdraw your card; pure offline copies expire only when their validity ends.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.unpublishHonestNotice)."
+  },
   "marketplace.unpublishedCardHint": {
     "source_text": "Enable \"Business card visible to network\" so your business card gets signed, can be shared, and synced to the network.",
     "status": {
@@ -16654,35 +16965,38 @@
       "it": "ai-translated"
     }
   },
-  "marketplace.visibilityContacts": {
-    "source_text": "Contacts only",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "marketplace.visibilityCycleStreetTooltip": {
-    "source_text": "Click to switch: Contacts only -> Nobody",
+    "source_text": "Click to cycle: Direct only (not forwarded) ➔ Local",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.visibilityCycleStreetTooltip)."
   },
   "marketplace.visibilityCycleTooltip": {
-    "source_text": "Click to toggle: Everyone → Contacts only → Nobody",
+    "source_text": "Click to cycle: Everyone ➔ Direct only (not forwarded) ➔ Local",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.visibilityCycleTooltip)."
+  },
+  "marketplace.visibilityDirect": {
+    "source_text": "Direct only",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.visibilityDirect)."
   },
   "marketplace.visibilityEveryone": {
     "source_text": "Everyone",
@@ -16694,15 +17008,16 @@
       "it": "ai-translated"
     }
   },
-  "marketplace.visibilityNobody": {
-    "source_text": "Nobody",
+  "marketplace.visibilityLocal": {
+    "source_text": "Local",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Contact card visibility & reach UX string (marketplace.visibilityLocal)."
   },
   "messages.adStatusActive": {
     "source_text": "Active",
@@ -17603,6 +17918,17 @@
     },
     "ai_hint": "Button label to confirm the seed phrase verification."
   },
+  "profile.coordAutoSwitchedToDirectNotice": {
+    "source_text": "Automatically switched to \"Direct only\" to protect your location (not forwarded).",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (profile.coordAutoSwitchedToDirectNotice)."
+  },
   "profile.coordPrecision2": {
     "source_text": "Approximate (~1 km, recommended)",
     "status": {
@@ -17613,25 +17939,27 @@
       "it": "ai-translated"
     }
   },
-  "profile.coordPrecision3": {
-    "source_text": "Medium – Neighborhood (~100 m)",
+  "profile.coordPrecision3Direct": {
+    "source_text": "Medium (~100 m) – direct only",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Contact card visibility & reach UX string (profile.coordPrecision3Direct)."
   },
-  "profile.coordPrecision4": {
-    "source_text": "Exact – Address (~10 m)",
+  "profile.coordPrecision4Direct": {
+    "source_text": "Exact (~10 m) – direct only",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Contact card visibility & reach UX string (profile.coordPrecision4Direct)."
   },
   "profile.coordPrecisionTooltip": {
     "source_text": "Coordinate precision",
@@ -17642,6 +17970,17 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "profile.coordPresetResetToCoarseNotice": {
+    "source_text": "Reset to ~1 km (Everyone) by the selected preset.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (profile.coordPresetResetToCoarseNotice)."
   },
   "profile.coordinates": {
     "source_text": "Map Coordinates (Lat, Long)",
@@ -19551,6 +19890,39 @@
       "it": "ai-translated"
     }
   },
+  "settings.cardStatusLocalOnly": {
+    "source_text": "Currently stored on this device only.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (settings.cardStatusLocalOnly)."
+  },
+  "settings.cardStatusSetupBtn": {
+    "source_text": "Set up",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (settings.cardStatusSetupBtn)."
+  },
+  "settings.cardStatusTitle": {
+    "source_text": "My Business Card",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (settings.cardStatusTitle)."
+  },
   "settings.changeFolder": {
     "source_text": "Change folder",
     "status": {
@@ -20740,6 +21112,50 @@
       "it": "ai-translated"
     }
   },
+  "settings.reachChainSelf": {
+    "source_text": "You",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (settings.reachChainSelf)."
+  },
+  "settings.reachChainStep1Name": {
+    "source_text": "Sam",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (settings.reachChainStep1Name)."
+  },
+  "settings.reachChainStep2Name": {
+    "source_text": "Mia",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (settings.reachChainStep2Name)."
+  },
+  "settings.reachChainStep3Name": {
+    "source_text": "Leo",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (settings.reachChainStep3Name)."
+  },
   "settings.reachCustomMediaLabel": {
     "source_text": "Auto-load images",
     "status": {
@@ -20760,98 +21176,8 @@
       "it": "ai-translated"
     }
   },
-  "settings.reachFarDesc": {
-    "source_text": "Your extended network across several degrees — greatest usefulness.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "settings.reachFarFit": {
-    "source_text": "Great for: Active traders, providers, regional markets",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "settings.reachFarPrivacyHint": {
     "source_text": "Your business card can be found by people you do not know. Your street address and exact location still stay private.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "settings.reachFarTitle": {
-    "source_text": "Far",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "settings.reachMediumDesc": {
-    "source_text": "Your contacts and their contacts.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "settings.reachMediumFit": {
-    "source_text": "Great for: Everyday life locally and in the community",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "settings.reachMediumTitle": {
-    "source_text": "Medium (Default)",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "settings.reachNearDesc": {
-    "source_text": "Only people you know directly.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "settings.reachNearFit": {
-    "source_text": "Great for: Maximum privacy",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "settings.reachNearTitle": {
-    "source_text": "Near",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -20869,6 +21195,39 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "settings.reachStep1Label": {
+    "source_text": "1 · Direct",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (settings.reachStep1Label)."
+  },
+  "settings.reachStep2Label": {
+    "source_text": "2 · Medium",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (settings.reachStep2Label)."
+  },
+  "settings.reachStep3Label": {
+    "source_text": "3 · Far",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Contact card visibility & reach UX string (settings.reachStep3Label)."
   },
   "settings.retrievingId": {
     "source_text": "Retrieving ID...",

@@ -4086,3 +4086,13 @@ fn test_save_my_market_profile_enforces_iso_5218_gender() {
         );
     }
 }
+
+#[test]
+fn test_card_field_visibility_default_keeps_street_local() {
+    let vis = CardFieldVisibility::default();
+    assert_eq!(vis.street, FieldAudience::Nobody);
+    assert_eq!(vis.email, FieldAudience::Contacts);
+    assert_eq!(vis.phone, FieldAudience::Contacts);
+    assert_eq!(vis.coordinates, FieldAudience::Everyone);
+    assert_eq!(vis.gender, FieldAudience::Nobody);
+}

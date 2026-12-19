@@ -13,6 +13,7 @@ import {
     CoordinatePrecision,
     geocodeAddress,
     getCurrentLocation,
+    inferCoordinatePrecision,
     normalizeGeoList,
     parseGeoCircle,
     roundCoordinates,
@@ -20,8 +21,10 @@ import {
 import { compressAvatarToWebpDataUri } from '../../utils/imageCompression';
 import { isSpecifiedIsoGender, normalizeProfileGender } from '../../utils/gender';
 import { translateError } from '../../utils/errorHelper';
+import { ReachHops, normalizeReachHops } from '../settings/ReachChainSelector';
 
 export type CardPresetId = 'private' | 'local' | 'business';
+export type CoordNotice = 'autoSwitchedToDirect' | 'presetResetToCoarse';
 
 export const CARD_VISIBILITY_PRESETS: Record<CardPresetId, CardFieldVisibility> = {
     private: {
@@ -45,7 +48,7 @@ export const CARD_VISIBILITY_PRESETS: Record<CardPresetId, CardFieldVisibility> 
         picture: 'everyone',
         url: 'everyone',
         coordinates: 'everyone',
-        street: 'contacts',
+        street: 'nobody',
         email: 'contacts',
         phone: 'contacts',
         gender: 'nobody',
@@ -60,7 +63,7 @@ export const CARD_VISIBILITY_PRESETS: Record<CardPresetId, CardFieldVisibility> 
         email: 'everyone',
         phone: 'everyone',
         coordinates: 'everyone',
-        street: 'contacts',
+        street: 'nobody',
         gender: 'nobody',
     },
 };
@@ -177,16 +180,21 @@ export function useProfileCardEditor({
     );
     const [skills, setSkills] = useState<Skill[]>(myProfile.skills || []);
     const [published, setPublished] = useState<boolean>(myProfile.published);
+    const [wasOriginallyPublished, setWasOriginallyPublished] = useState<boolean>(myProfile.published);
+    const [maxHops, setMaxHops] = useState<ReachHops>(() => normalizeReachHops(myProfile.maxHops));
+    const [validityYears, setValidityYears] = useState<number>(myProfile.validityYears ?? 2);
     const [previewPerspective, setPreviewPerspective] = useState<'contact' | 'forwarded'>('contact');
     const [isSaving, setIsSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [coordPrecision, setCoordPrecision] = useState<CoordinatePrecision>(2);
+    const [coordNotice, setCoordNotice] = useState<CoordNotice | null>(null);
     const [isLocating, setIsLocating] = useState(false);
     const [geoError, setGeoError] = useState<string | null>(null);
     const wasOpenRef = useRef(false);
     const loadedDidRef = useRef<string | null>(null);
     const coordsManuallyEditedRef = useRef(false);
     const coordsAutoSyncedFromGeoRef = useRef(false);
+    const rawCoordinatesRef = useRef<string>('');
     const isSavingRef = useRef(false);
 
     // Synchronize initial state only on open transition or DID switch so background syncs do not wipe edits.
@@ -212,37 +220,61 @@ export function useProfileCardEditor({
         );
         const initialCoords = initialProfile.coordinates?.trim() || '';
         const initialGeoCenter = formatGeoCircleCenterCoords(initialProfile.geo?.[0]);
+        const initialPrecision: CoordinatePrecision =
+            clampedVis.coordinates === 'everyone'
+                ? 2
+                : inferCoordinatePrecision(initialProfile.coordinates);
         coordsManuallyEditedRef.current = false;
         coordsAutoSyncedFromGeoRef.current =
             !initialCoords || (Boolean(initialGeoCenter) && initialCoords === initialGeoCenter);
+        rawCoordinatesRef.current = initialProfile.coordinates?.trim() || '';
         setProfile(initialProfile);
         setVisibility(clampedVis);
         setSkills(myProfile.skills || []);
         setPublished(myProfile.published);
+        setWasOriginallyPublished(myProfile.published);
+        setMaxHops(normalizeReachHops(myProfile.maxHops));
+        setValidityYears(myProfile.validityYears ?? 2);
         setPreviewPerspective('contact');
-        if (clampedVis.coordinates !== 'contacts') {
-            setCoordPrecision(2);
-        }
+        setCoordPrecision(initialPrecision);
+        setCoordNotice(null);
         setGeoError(null);
         setError(null);
     }, [myProfile, isOpen]);
 
     const applyPreset = (presetId: CardPresetId) => {
         const nextVis = { ...CARD_VISIBILITY_PRESETS[presetId] };
+        const hadFinerPrecision = coordPrecision > 2;
         setVisibility(nextVis);
         if (nextVis.coordinates === 'everyone') {
             setCoordPrecision(2);
-            setProfile((prev) => roundProfileCoordinatesIfPublic(prev, 'everyone'));
+            setCoordNotice(hadFinerPrecision && (rawCoordinatesRef.current || profile.coordinates?.trim()) ? 'presetResetToCoarse' : null);
+            setProfile((prev) => {
+                const source = rawCoordinatesRef.current || prev.coordinates || '';
+                if (!source.trim()) return prev;
+                const rounded = roundCoordinates(source, 2);
+                return rounded ? { ...prev, coordinates: rounded } : prev;
+            });
+        } else {
+            setCoordNotice(null);
         }
     };
 
     const updateVisibility = (key: keyof CardFieldVisibility, val: FieldAudience) => {
         const sanitizedVal: FieldAudience = key === 'street' && val === 'everyone' ? 'contacts' : val;
         setVisibility((prev) => ({ ...prev, [key]: sanitizedVal }));
-        if (key === 'coordinates' && sanitizedVal !== 'contacts') {
-            setCoordPrecision(2);
+        if (key === 'coordinates') {
             if (sanitizedVal === 'everyone') {
-                setProfile((prev) => roundProfileCoordinatesIfPublic(prev, 'everyone'));
+                setCoordPrecision(2);
+                setCoordNotice((prev) => (prev === 'autoSwitchedToDirect' ? null : prev));
+                setProfile((prev) => {
+                    const source = rawCoordinatesRef.current || prev.coordinates || '';
+                    if (!source.trim()) return prev;
+                    const rounded = roundCoordinates(source, 2);
+                    return rounded ? { ...prev, coordinates: rounded } : prev;
+                });
+            } else {
+                setCoordNotice((prev) => (prev === 'presetResetToCoarse' ? null : prev));
             }
         }
     };
@@ -257,11 +289,16 @@ export function useProfileCardEditor({
     };
 
     const handlePrecisionChange = (newPrecision: CoordinatePrecision) => {
-        const effectivePrecision: CoordinatePrecision =
-            visibility.coordinates === 'contacts' ? newPrecision : 2;
-        setCoordPrecision(effectivePrecision);
-        if (profile.coordinates?.trim()) {
-            const rounded = roundCoordinates(profile.coordinates, effectivePrecision);
+        if (newPrecision > 2 && visibility.coordinates === 'everyone') {
+            setVisibility((prev) => ({ ...prev, coordinates: 'contacts' }));
+            setCoordNotice('autoSwitchedToDirect');
+        } else {
+            setCoordNotice(null);
+        }
+        setCoordPrecision(newPrecision);
+        const source = rawCoordinatesRef.current || profile.coordinates || '';
+        if (source.trim()) {
+            const rounded = roundCoordinates(source, newPrecision);
             if (rounded) {
                 setProfile((prev) => ({ ...prev, coordinates: rounded }));
             }
@@ -271,18 +308,17 @@ export function useProfileCardEditor({
     const resolveCoordinatesWith = async (fetcher: () => Promise<string>) => {
         setIsLocating(true);
         setGeoError(null);
-        const targetVisibility: FieldAudience =
-            visibility.coordinates === 'contacts' ? 'contacts' : 'everyone';
+        const targetVisibility: FieldAudience = visibility.coordinates;
         const effectivePrecision: CoordinatePrecision =
-            targetVisibility === 'contacts' ? coordPrecision : 2;
+            targetVisibility === 'everyone' ? 2 : coordPrecision;
         try {
             const rawCoords = await fetcher();
             coordsManuallyEditedRef.current = true;
             coordsAutoSyncedFromGeoRef.current = false;
+            rawCoordinatesRef.current = rawCoords;
             const rounded = roundCoordinates(rawCoords, effectivePrecision) || rawCoords;
             setProfile((prev) => ({ ...prev, coordinates: rounded }));
-            setVisibility((prev) => ({ ...prev, coordinates: targetVisibility }));
-            if (targetVisibility !== 'contacts') {
+            if (targetVisibility === 'everyone') {
                 setCoordPrecision(2);
             }
         } catch (err) {
@@ -302,6 +338,7 @@ export function useProfileCardEditor({
                 (coordsAutoSyncedFromGeoRef.current || !prev.coordinates?.trim())
             ) {
                 nextCoords = normalized.length > 0 ? (formatGeoCircleCenterCoords(normalized[0]) ?? prev.coordinates) : undefined;
+                rawCoordinatesRef.current = nextCoords || '';
                 coordsAutoSyncedFromGeoRef.current = true;
             }
             return { ...prev, geo: normalized, coordinates: nextCoords };
@@ -311,6 +348,8 @@ export function useProfileCardEditor({
     const handleCoordinatesChange = (nextCoords: string) => {
         coordsManuallyEditedRef.current = true;
         coordsAutoSyncedFromGeoRef.current = false;
+        rawCoordinatesRef.current = nextCoords;
+        setCoordNotice(null);
         setProfile((prev) => ({ ...prev, coordinates: nextCoords }));
     };
 
@@ -320,7 +359,7 @@ export function useProfileCardEditor({
 
     const handleGeocodeAddress = () => {
         const effectivePrecision: CoordinatePrecision =
-            visibility.coordinates === 'contacts' ? coordPrecision : 2;
+            visibility.coordinates === 'everyone' ? 2 : coordPrecision;
         const addr = profile.address || {};
         if (effectivePrecision <= 2) {
             return resolveCoordinatesWith(() =>
@@ -437,8 +476,8 @@ export function useProfileCardEditor({
                     pricing: s.pricing?.trim() || undefined,
                     isRemote: s.isRemote ?? false,
                 })),
-                maxHops: myProfile.maxHops,
-                validityYears: myProfile.validityYears ?? 2,
+                maxHops,
+                validityYears,
                 allowInquiries: myProfile.allowInquiries,
                 published,
             });
@@ -458,11 +497,17 @@ export function useProfileCardEditor({
         skills,
         published,
         setPublished,
+        wasOriginallyPublished,
+        maxHops,
+        setMaxHops,
+        validityYears,
+        setValidityYears,
         previewPerspective,
         setPreviewPerspective,
         isSaving,
         error,
         coordPrecision,
+        coordNotice,
         isLocating,
         geoError,
         applyPreset,

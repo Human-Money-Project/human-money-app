@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 pub struct ReachPresetDto {
     pub own_list_max_hops: u8,
     pub card_max_hops: u8,
+    #[serde(default)]
+    pub card_published: bool,
     pub share_min_level: u8,
     pub media_auto_load_max_hops: u8,
     pub wot_share_via_sync: bool,

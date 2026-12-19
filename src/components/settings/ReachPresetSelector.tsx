@@ -1,13 +1,15 @@
 // src/components/settings/ReachPresetSelector.tsx
-import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Home, Building2, Mountain, Info, AlertCircle } from 'lucide-react';
-import { ReachPresetDto, ReachPresetId } from '../../types';
+import { Info, AlertCircle } from 'lucide-react';
+import { FrontendMyMarketProfile, ReachPresetDto } from '../../types';
 import { settingsService } from '../../services/settingsService';
 import { wotService } from '../../services/wotService';
 import { marketService } from '../../services/marketService';
+import { MY_PROFILE_UPDATED_EVENT } from '../../utils/syncEvents';
 import { Advanced } from '../ui/Advanced';
 import { HelpIcon } from '../ui/HelpIcon';
+import { ReachChainSelector, ReachHops, normalizeReachHops } from './ReachChainSelector';
 import { translateError, stringifyError } from '../../utils/errorHelper';
 import { logger } from '../../utils/log';
 import type { ProtectActionOptions } from '../../context/SessionContext';
@@ -37,44 +39,6 @@ export interface ReachPresetSelectorProps {
     className?: string;
 }
 
-interface TierOption {
-    id: ReachPresetId;
-    hops: 1 | 2 | 3;
-    icon: ReactNode;
-    titleKey: string;
-    descKey: string;
-    fitKey: string;
-    recommended?: boolean;
-}
-
-const TIER_OPTIONS: TierOption[] = [
-    {
-        id: 'near',
-        hops: 1,
-        icon: <Home size={16} className="text-theme-primary" />,
-        titleKey: 'settings.reachNearTitle',
-        descKey: 'settings.reachNearDesc',
-        fitKey: 'settings.reachNearFit',
-    },
-    {
-        id: 'medium',
-        hops: 2,
-        icon: <Building2 size={16} className="text-theme-primary" />,
-        titleKey: 'settings.reachMediumTitle',
-        descKey: 'settings.reachMediumDesc',
-        fitKey: 'settings.reachMediumFit',
-        recommended: true,
-    },
-    {
-        id: 'far',
-        hops: 3,
-        icon: <Mountain size={16} className="text-theme-primary" />,
-        titleKey: 'settings.reachFarTitle',
-        descKey: 'settings.reachFarDesc',
-        fitKey: 'settings.reachFarFit',
-    },
-];
-
 function isValidReachDto(res: unknown): res is ReachPresetDto {
     return Boolean(
         res &&
@@ -103,6 +67,7 @@ export function ReachPresetSelector({
     const [dto, setDto] = useState<ReachPresetDto>(() => ({
         ownListMaxHops: initialOwnListMaxHops,
         cardMaxHops: initialCardMaxHops,
+        cardPublished: true,
         shareMinLevel: 1,
         mediaAutoLoadMaxHops: 2,
         wotShareViaSync: true,
@@ -162,7 +127,29 @@ export function ReachPresetSelector({
             });
     }, [refreshTrigger]);
 
-    const activeHops = scope === 'marketplace' ? dto.cardMaxHops : dto.ownListMaxHops;
+    useEffect(() => {
+        const handleProfileUpdated = (ev: Event) => {
+            const custom = ev as CustomEvent<FrontendMyMarketProfile | undefined>;
+            if (custom.detail?.profile) {
+                fetchSeqRef.current += 1;
+                setDto((prev) => ({
+                    ...prev,
+                    cardMaxHops: normalizeReachHops(custom.detail!.maxHops),
+                    cardPublished: Boolean(custom.detail!.published),
+                }));
+            } else {
+                void refreshFromBackend();
+            }
+        };
+        window.addEventListener(MY_PROFILE_UPDATED_EVENT, handleProfileUpdated);
+        return () => {
+            window.removeEventListener(MY_PROFILE_UPDATED_EVENT, handleProfileUpdated);
+        };
+    }, [refreshFromBackend]);
+
+    const activeHops: ReachHops = normalizeReachHops(
+        scope === 'marketplace' ? dto.cardMaxHops : dto.ownListMaxHops
+    );
 
     const handleSelectHops = async (hops: 1 | 2 | 3) => {
         if (disabled || isUpdating || hops === activeHops) return;
@@ -248,8 +235,10 @@ export function ReachPresetSelector({
         dto.cardMaxHops === 3 &&
         (dto.ownListMaxHops < 2 || !dto.wotShareViaSync);
 
+    const isCardPublished = dto.cardPublished ?? true;
+
     const showWotMarketplaceMismatch =
-        scope === 'wot' && dto.ownListMaxHops === 1 && dto.cardMaxHops === 3;
+        scope === 'wot' && isCardPublished && dto.ownListMaxHops === 1 && dto.cardMaxHops === 3;
 
     return (
         <div
@@ -285,46 +274,13 @@ export function ReachPresetSelector({
                     </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    {TIER_OPTIONS.map((tier) => {
-                        const isSelected = activeHops === tier.hops;
-                        return (
-                            <button
-                                key={tier.id}
-                                type="button"
-                                disabled={disabled || isUpdating}
-                                onClick={() => handleSelectHops(tier.hops)}
-                                aria-pressed={isSelected}
-                                data-testid={`preset-option-${tier.id}`}
-                                className={`text-left p-4 rounded-2xl border transition-all cursor-pointer disabled:opacity-50 flex flex-col gap-1.5 ${
-                                    isSelected
-                                        ? 'bg-theme-primary/10 border-theme-primary shadow-sm ring-2 ring-theme-primary/20'
-                                        : 'bg-white border-theme-subtle hover:border-theme-primary/40 hover:bg-bg-app/50'
-                                }`}
-                            >
-                                <div className="flex flex-wrap items-center justify-between gap-1.5 w-full">
-                                    <div className="flex items-center gap-2 min-w-0">
-                                        <span className="shrink-0">{tier.icon}</span>
-                                        <span className="font-bold text-sm text-theme-secondary leading-snug">
-                                            {t(tier.titleKey)}
-                                        </span>
-                                    </div>
-                                    {tier.recommended && (
-                                        <span className="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-700 border border-emerald-500/20">
-                                            {t('common.recommended')}
-                                        </span>
-                                    )}
-                                </div>
-                                <p className="text-xs text-theme-light leading-relaxed">
-                                    <span className="block">{t(tier.descKey)}</span>
-                                    <span className="block text-[11px] font-medium text-theme-secondary/80 mt-1">
-                                        {t(tier.fitKey)}
-                                    </span>
-                                </p>
-                            </button>
-                        );
-                    })}
-                </div>
+                <ReachChainSelector
+                    scope={scope}
+                    value={activeHops}
+                    onChange={(hops) => void handleSelectHops(hops)}
+                    disabled={disabled || isUpdating}
+                    showHeader={false}
+                />
 
                 <div className="space-y-2">
                     {scope === 'wot' && (

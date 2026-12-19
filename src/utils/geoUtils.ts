@@ -116,6 +116,27 @@ export function roundCoordinates(input: string, decimals: CoordinatePrecision = 
 }
 
 /**
+ * Infers the coordinate precision (2, 3, or 4 decimal places) from the literal
+ * fractional digits of a coordinate string (preserving trailing zeros).
+ * Returns 2 for empty, invalid, or URL inputs.
+ */
+export function inferCoordinatePrecision(input?: string | null): CoordinatePrecision {
+    if (!input || !input.trim()) return 2;
+    if (!normalizeCoordinates(input)) return 2;
+    if (input.includes("http://") || input.includes("https://") || input.includes("www.") || input.includes("maps")) {
+        return 2;
+    }
+    const parts = input.replace(/[,;]/g, " ").trim().split(/\s+/);
+    if (parts.length < 2) return 2;
+    const latDec = parts[0].split(".")[1]?.length ?? 0;
+    const lonDec = parts[1].split(".")[1]?.length ?? 0;
+    const maxDec = Math.max(latDec, lonDec);
+    if (maxDec >= 4) return 4;
+    if (maxDec === 3) return 3;
+    return 2;
+}
+
+/**
  * Antimeridian-safe Haversine distance in kilometers between two `(lat, lon)` points.
  */
 export function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {

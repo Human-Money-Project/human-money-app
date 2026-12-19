@@ -11,6 +11,7 @@ import { stringifyError } from "../../utils/errorHelper";
 export const GlobalProfileEditorModal: React.FC = () => {
     const { isAuthenticated, protectAction } = useSession();
     const [isOpen, setIsOpen] = useState(false);
+    const [initialExpandSharing, setInitialExpandSharing] = useState(false);
     const [myProfile, setMyProfile] = useState<FrontendMyMarketProfile | null>(null);
 
     const openEditor = useCallback(async () => {
@@ -37,7 +38,9 @@ export const GlobalProfileEditorModal: React.FC = () => {
     }, [isAuthenticated, protectAction]);
 
     useEffect(() => {
-        const handler = () => {
+        const handler = (ev: Event) => {
+            const detail = (ev as CustomEvent<{ expandSharing?: boolean } | undefined>).detail;
+            setInitialExpandSharing(Boolean(detail?.expandSharing));
             void openEditor();
         };
         window.addEventListener(OPEN_PROFILE_EDITOR_EVENT, handler);
@@ -67,9 +70,13 @@ export const GlobalProfileEditorModal: React.FC = () => {
     return (
         <ProfileCardEditor
             isOpen={isOpen}
-            onClose={() => setIsOpen(false)}
+            onClose={() => {
+                setIsOpen(false);
+                setInitialExpandSharing(false);
+            }}
             myProfile={myProfile}
             onSave={handleSave}
+            initialExpandSharing={initialExpandSharing}
         />
     );
 };

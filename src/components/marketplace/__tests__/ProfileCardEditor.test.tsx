@@ -92,11 +92,20 @@ describe('ProfileCardEditor Component', () => {
     expect(screen.getByDisplayValue('Mustermann Holz')).toBeInTheDocument();
     expect(screen.getByDisplayValue('Möbelbau')).toBeInTheDocument();
 
-    // Simple mode shows PresetOrCustom options instead of 11 individual visibility buttons
-    expect(screen.getByTestId('preset-option-private')).toBeInTheDocument();
+    // Simple mode starts collapsed to a 1-line summary bar for an already-published card
+    expect(screen.queryByTestId('card-sharing-options-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('card-sharing-summary-text')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('toggle-sharing-options-btn'));
+
+    // Simple mode shows the 2 clear over-hops options (no 'private' button) and quiet read-only badges
+    expect(screen.queryByTestId('preset-option-private')).not.toBeInTheDocument();
     expect(screen.getByTestId('preset-option-local')).toBeInTheDocument();
     expect(screen.getByTestId('preset-option-business')).toBeInTheDocument();
     expect(screen.queryByTestId('visibility-btn-name')).not.toBeInTheDocument();
+    expect(screen.getByTestId('field-badge-email')).toHaveTextContent(/nicht weitergereicht|not forwarded/i);
+    expect(screen.getByTestId('field-badge-phone')).toHaveTextContent(/nicht weitergereicht|not forwarded/i);
+    // Existing street: 'contacts' is preserved honestly (not silently overwritten to 'nobody')
+    expect(screen.getByTestId('field-badge-street')).toHaveTextContent(/nicht weitergereicht|not forwarded/i);
 
     // Check live preview has Max Mustermann
     expect(screen.getByText('Max Mustermann')).toBeInTheDocument();
@@ -125,7 +134,7 @@ describe('ProfileCardEditor Component', () => {
     });
   });
 
-  it('applies business preset via PresetOrCustom and keeps street off everyone', async () => {
+  it('applies business preset and keeps street local (nobody) by default', async () => {
     const onSave = vi.fn();
 
     render(
@@ -152,6 +161,7 @@ describe('ProfileCardEditor Component', () => {
       />
     );
 
+    fireEvent.click(screen.getByTestId('toggle-sharing-options-btn'));
     const presetBtn = screen.getByTestId('preset-option-business');
     fireEvent.click(presetBtn);
 
@@ -166,7 +176,7 @@ describe('ProfileCardEditor Component', () => {
           email: 'everyone',
           phone: 'everyone',
           url: 'everyone',
-          street: 'contacts',
+          street: 'nobody',
           gender: 'nobody',
         }),
       }));
@@ -218,33 +228,39 @@ describe('ProfileCardEditor Component', () => {
     // Recommended hint should be shown when coordinates are empty
     expect(screen.getByTestId('coordinates-recommended-hint')).toBeInTheDocument();
 
-    // Click GPS button -> coordinates populated rounded to 2 decimals (~1 km), visibility becomes 'everyone'
+    // Options 3 and 4 (~100 m / ~10 m) are NOT disabled (Option B)
+    const precisionSelect = screen.getByTestId('coord-precision-select') as HTMLSelectElement;
+    expect(precisionSelect.querySelector('option[value="3"]')).not.toBeDisabled();
+    expect(precisionSelect.querySelector('option[value="4"]')).not.toBeDisabled();
+
+    // Clicking GPS when visibility is 'nobody' MUST preserve 'nobody' (never flip silently to 'everyone')
     const gpsBtn = screen.getByTestId('fetch-gps-btn');
     fireEvent.click(gpsBtn);
 
     await screen.findByDisplayValue('52.52, 13.40');
+    expect(screen.getByTestId('visibility-btn-coordinates')).toHaveTextContent(/Lokal|Local/i);
+    // Recommended hint stays shown while coordinates are local ('nobody')
+    expect(screen.getByTestId('coordinates-recommended-hint')).toBeInTheDocument();
 
-    // Options 3 and 4 (~100 m / ~10 m) must be disabled while coordinates visibility is 'everyone'
-    const precisionSelect = screen.getByTestId('coord-precision-select') as HTMLSelectElement;
-    expect(precisionSelect.querySelector('option[value="3"]')).toBeDisabled();
-    expect(precisionSelect.querySelector('option[value="4"]')).toBeDisabled();
-
-    // Recommended hint disappears when coordinates are present and visibility is everyone
+    // Switching coordinate visibility from 'nobody' -> 'everyone' keeps coords coarse; hint disappears
+    fireEvent.click(screen.getByTestId('visibility-btn-coordinates'));
+    expect(screen.getByTestId('visibility-btn-coordinates')).toHaveTextContent(/Alle|Everyone/i);
     expect(screen.queryByTestId('coordinates-recommended-hint')).not.toBeInTheDocument();
 
-    // Switching coordinate visibility from 'everyone' to 'contacts' enables precision 3
-    fireEvent.click(screen.getByTestId('visibility-btn-coordinates'));
-    expect(precisionSelect.querySelector('option[value="3"]')).not.toBeDisabled();
+    // Option B: Choosing precision 3 while 'everyone' auto-switches visibility to 'contacts' ('Nur direkt') and shows notice
     fireEvent.change(precisionSelect, { target: { value: '3' } });
-    expect(screen.getByDisplayValue('52.520, 13.400')).toBeInTheDocument();
+    expect(screen.getByTestId('visibility-btn-coordinates')).toHaveTextContent(/Nur direkt|Direct only/i);
+    expect(screen.getByTestId('coord-auto-switch-notice')).toBeInTheDocument();
+    // Preserves raw GPS digits (52.520008, 13.404954 -> 52.520, 13.405) instead of re-rounding from 52.52, 13.40
+    expect(screen.getByDisplayValue('52.520, 13.405')).toBeInTheDocument();
 
-    // Street visibility button cycles only contacts <-> nobody (never everyone)
+    // Street visibility button cycles only direct <-> local (never everyone)
     const streetBtn = screen.getByTestId('visibility-btn-street');
-    expect(streetBtn).toHaveTextContent(/Nur Kontakte|Contacts only/i);
+    expect(streetBtn).toHaveTextContent(/Nur direkt|Direct only/i);
     fireEvent.click(streetBtn);
-    expect(streetBtn).toHaveTextContent(/Niemand|Nobody/i);
+    expect(streetBtn).toHaveTextContent(/Lokal|Local/i);
     fireEvent.click(streetBtn);
-    expect(streetBtn).toHaveTextContent(/Nur Kontakte|Contacts only/i);
+    expect(streetBtn).toHaveTextContent(/Nur direkt|Direct only/i);
   });
 
   it('supports toggling isRemote on skills', async () => {
@@ -610,12 +626,13 @@ describe('ProfileCardEditor Component', () => {
     expect(screen.getByText('Waldweg 1')).toBeInTheDocument();
 
     // Forwarded perspective hides contacts-only fields while preserving everyone fields
-    fireEvent.click(screen.getByRole('tab', { name: /Über Empfehlung|Via recommendation|Forwarded/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Über Ecken|Indirect/i }));
     expect(screen.queryByText('max@holz.de')).not.toBeInTheDocument();
     expect(screen.queryByText('+49170123456')).not.toBeInTheDocument();
     expect(screen.queryByText('Waldweg 1')).not.toBeInTheDocument();
     expect(screen.getByText('Max Mustermann')).toBeInTheDocument();
     expect(screen.getByText('Mustermann Holz')).toBeInTheDocument();
+    expect(screen.getByTestId('preview-hidden-fields-summary')).toBeInTheDocument();
   });
 
   it('surfaces onSave, GPS lookup, and avatar compression errors without closing modal', async () => {
@@ -660,8 +677,13 @@ describe('ProfileCardEditor Component', () => {
     expect(detectCardPreset({
       name: 'everyone', organization: 'everyone', community: 'everyone',
       city: 'everyone', picture: 'everyone', url: 'everyone', coordinates: 'everyone',
-      street: 'contacts', email: 'contacts', phone: 'contacts', gender: 'nobody',
+      street: 'nobody', email: 'contacts', phone: 'contacts', gender: 'nobody',
     })).toBe('local');
+    expect(detectCardPreset({
+      name: 'everyone', organization: 'everyone', community: 'everyone',
+      city: 'everyone', picture: 'everyone', url: 'everyone', coordinates: 'everyone',
+      street: 'nobody', email: 'everyone', phone: 'everyone', gender: 'nobody',
+    })).toBe('business');
     expect(detectCardPreset(mockMyProfile.visibility)).toBe('custom');
 
     const onSave = vi.fn().mockResolvedValue(undefined);
@@ -813,10 +835,10 @@ describe('ProfileCardEditor Component', () => {
     );
     expect(screen.getByTestId('profile-preview-geo')).toHaveTextContent(/Berlin/i);
     // Switch preview perspective to forwarded -> contacts-only coordinates must disappear
-    fireEvent.click(screen.getByRole('tab', { name: /Über Empfehlung|Forwarded/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Über Ecken|Indirect/i }));
     expect(screen.queryByTestId('profile-preview-geo')).not.toBeInTheDocument();
     // Switch back to direct contact and cycle coordinates visibility from contacts -> nobody -> must also hide
-    fireEvent.click(screen.getByRole('tab', { name: /Direkter Kontakt|For contacts/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Direkt\b|^Direct\b/i }));
     expect(screen.getByTestId('profile-preview-geo')).toHaveTextContent(/Berlin/i);
     fireEvent.click(screen.getByTestId('visibility-btn-coordinates'));
     expect(screen.queryByTestId('profile-preview-geo')).not.toBeInTheDocument();
@@ -1125,5 +1147,170 @@ describe('ProfileCardEditor Component', () => {
       });
       unmount();
     }
+  });
+
+  it('hides sharing options when unpublished and shows honest unpublish + active-ads notice on published->unpublished toggle', () => {
+    const { unmount } = render(
+      <UiModeProvider initialMode="simple">
+        <ProfileCardEditor
+          isOpen={true}
+          onClose={vi.fn()}
+          myProfile={{ ...mockMyProfile, published: false, ads: [] }}
+          onSave={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    expect(screen.queryByTestId('card-sharing-options-panel')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('toggle-sharing-options-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('preview-local-only-banner')).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /Über Ecken|Indirect/i })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('field-badge-email')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('unpublish-honest-notice')).not.toBeInTheDocument();
+    unmount();
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <ProfileCardEditor
+          isOpen={true}
+          onClose={vi.fn()}
+          myProfile={{
+            ...mockMyProfile,
+            published: true,
+            ads: [
+              {
+                id: 'ad-1',
+                kind: 'offer',
+                title: 'Stuhlreparatur',
+                publishedAt: 1700000000,
+                expiresAt: 1800000000,
+                allowInquiries: true,
+                status: 'active',
+                daysLeft: 30,
+                published: true,
+              },
+            ],
+          }}
+          onSave={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId('editor-publish-checkbox'));
+    expect(screen.getByTestId('unpublish-honest-notice')).toBeInTheDocument();
+    expect(screen.getByTestId('unpublish-active-ads-warning')).toHaveTextContent(/1/);
+  });
+
+  it('auto-expands on publish off->on, hides over-hops row & preview switcher on hop 1, shows both on hop 2/3 in Simple mode, and saves edited maxHops', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(
+      <UiModeProvider initialMode="simple">
+        <ProfileCardEditor
+          isOpen={true}
+          onClose={vi.fn()}
+          myProfile={{ ...mockMyProfile, published: false, maxHops: 2 }}
+          onSave={onSave}
+        />
+      </UiModeProvider>,
+    );
+
+    // Off -> On auto-expands the sharing options panel
+    fireEvent.click(screen.getByTestId('editor-publish-checkbox'));
+    expect(screen.getByTestId('card-sharing-options-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('over-hops-visibility-row')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Über Ecken|Indirect/i })).toBeInTheDocument();
+
+    // Selecting a preset switches preview to Indirect (Über Ecken) live
+    fireEvent.click(screen.getByTestId('preset-option-local'));
+    expect(screen.getByRole('tab', { name: /Über Ecken|Indirect/i })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('preview-hidden-fields-summary')).toBeInTheDocument();
+
+    // Switching to hop 1 (Direct) hides over-hops row & preview switcher
+    fireEvent.click(screen.getByTestId('preset-option-near'));
+    expect(screen.queryByTestId('over-hops-visibility-row')).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /Über Ecken|Indirect/i })).not.toBeInTheDocument();
+
+    // Switch to hop 3 (Far) and save -> persists maxHops: 3
+    fireEvent.click(screen.getByTestId('preset-option-far'));
+    expect(screen.getByTestId('over-hops-visibility-row')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('save-profile-card-button'));
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ maxHops: 3, published: true }));
+    });
+  });
+
+  it('restores saved GPS precision on reopen and preserves raw digits across 4->2->4 toggles before save', () => {
+    const { unmount } = render(
+      <UiModeProvider initialMode="expert">
+        <ProfileCardEditor
+          isOpen={true}
+          onClose={vi.fn()}
+          myProfile={{
+            ...mockMyProfile,
+            profile: { ...mockMyProfile.profile, coordinates: '48.1351, 11.5820' },
+            visibility: { ...mockMyProfile.visibility, coordinates: 'contacts' },
+          }}
+          onSave={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    const precisionSelect = screen.getByTestId('coord-precision-select') as HTMLSelectElement;
+    expect(precisionSelect.value).toBe('4');
+
+    // Toggling 4 -> 2 -> 4 preserves original unrounded digits in editor session
+    fireEvent.change(precisionSelect, { target: { value: '2' } });
+    expect(screen.getByDisplayValue('48.14, 11.58')).toBeInTheDocument();
+    fireEvent.change(precisionSelect, { target: { value: '4' } });
+    expect(screen.getByDisplayValue('48.1351, 11.5820')).toBeInTheDocument();
+    unmount();
+
+    // Also restores precision 3 when coordinates are stored with visibility 'nobody'
+    render(
+      <UiModeProvider initialMode="expert">
+        <ProfileCardEditor
+          isOpen={true}
+          onClose={vi.fn()}
+          myProfile={{
+            ...mockMyProfile,
+            profile: { ...mockMyProfile.profile, coordinates: '48.100, 11.580' },
+            visibility: { ...mockMyProfile.visibility, coordinates: 'nobody' },
+          }}
+          onSave={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    expect((screen.getByTestId('coord-precision-select') as HTMLSelectElement).value).toBe('3');
+  });
+
+  it('opens sharing options panel expanded immediately when initialExpandSharing is true on a published card', () => {
+    const { unmount } = render(
+      <UiModeProvider initialMode="simple">
+        <ProfileCardEditor
+          isOpen={true}
+          onClose={vi.fn()}
+          myProfile={{ ...mockMyProfile, published: true }}
+          initialExpandSharing={true}
+          onSave={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.getByTestId('card-sharing-options-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('toggle-sharing-options-btn')).toHaveAttribute('aria-expanded', 'true');
+    unmount();
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <ProfileCardEditor
+          isOpen={true}
+          onClose={vi.fn()}
+          myProfile={{ ...mockMyProfile, published: true }}
+          onSave={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.queryByTestId('card-sharing-options-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('toggle-sharing-options-btn')).toHaveAttribute('aria-expanded', 'false');
   });
 });

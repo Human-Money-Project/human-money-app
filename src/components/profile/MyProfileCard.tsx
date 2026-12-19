@@ -9,6 +9,7 @@ import { MY_PROFILE_UPDATED_EVENT, openOwnProfileEditor } from "../../utils/sync
 import { Button } from "../ui/Button";
 import { UserAvatar } from "../ui/UserAvatar";
 import { hasPublicCardContent } from "../marketplace/useProfileCardEditor";
+import { formatReachStepLabel } from "../settings/CardVisibilityStatusRow";
 import { normalizeGeoList } from "../../utils/geoUtils";
 import { formatGeoChipLabel } from "../../utils/offlineGeoMap";
 import { translateError } from "../../utils/errorHelper";
@@ -252,7 +253,9 @@ export const MyProfileCard: React.FC<MyProfileCardProps> = ({
                             {effectiveProfile.published ? (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                                    <span>{t("marketplace.publishedBadge", "Veröffentlicht")}</span>
+                                    <span>
+                                        {`${t("marketplace.publishedBadge", "Veröffentlicht")} · ${formatReachStepLabel(effectiveProfile.maxHops, t)}`}
+                                    </span>
                                 </span>
                             ) : (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">

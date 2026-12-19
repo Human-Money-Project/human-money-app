@@ -7,6 +7,7 @@ import { ProtectActionFn } from '../../utils/fileIo';
 import { AutoSyncSummaryCard } from './AutoSyncSummaryCard';
 import { SyncServiceSettingsCard } from './SyncServiceSettingsCard';
 import { ReachPresetSelector, ReachSyncExpertControls } from './ReachPresetSelector';
+import { CardVisibilityStatusRow } from './CardVisibilityStatusRow';
 import { AllowInquiriesToggle } from './AllowInquiriesToggle';
 import { Advanced } from '../ui/Advanced';
 import { Card } from '../ui/Card';
@@ -58,13 +59,7 @@ export const ConnectionTab: React.FC<ConnectionTabProps> = ({
                         </div>
                     }
                 >
-                    <ReachPresetSelector
-                        scope="marketplace"
-                        protectAction={protectAction}
-                        showExpertExtras={false}
-                        refreshTrigger={reachRefreshToken}
-                        onChanged={() => setReachRefreshKey((k) => k + 1)}
-                    />
+                    <CardVisibilityStatusRow />
                     <div className="border-t border-theme-subtle/50 pt-4 mt-4">
                         <ReachPresetSelector
                             scope="wot"

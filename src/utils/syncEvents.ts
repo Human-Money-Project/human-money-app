@@ -33,9 +33,9 @@ export function notifyMyProfileUpdated(detail?: FrontendMyMarketProfile): void {
     }
 }
 
-export function openOwnProfileEditor(): void {
+export function openOwnProfileEditor(options?: { expandSharing?: boolean }): void {
     if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent(OPEN_PROFILE_EDITOR_EVENT));
+        window.dispatchEvent(new CustomEvent(OPEN_PROFILE_EDITOR_EVENT, { detail: options }));
     }
 }
 

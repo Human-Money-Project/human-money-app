@@ -6,6 +6,7 @@ import { PageOptionsPanel } from '../ui/PageOptionsPanel';
 import { Advanced } from '../ui/Advanced';
 import { Button } from '../ui/Button';
 import { ReachPresetSelector } from '../settings/ReachPresetSelector';
+import { CardVisibilityStatusRow } from '../settings/CardVisibilityStatusRow';
 import { AllowInquiriesToggle } from '../settings/AllowInquiriesToggle';
 import { FrontendMutedMarketPerson, FrontendMyMarketProfile } from '../../types';
 import { settingsService } from '../../services/settingsService';
@@ -155,15 +156,19 @@ export function MarketplaceOptionsPanel({
                             </h5>
                         </div>
 
-                        {/* Scoped 3-tier Marketplace Reach Selector */}
-                        <ReachPresetSelector
-                            scope="marketplace"
-                            initialCardMaxHops={myProfile.maxHops || 2}
-                            disabled={isSaving || isUpdatingProfile}
-                            protectAction={protectAction}
-                            onNavigateToSyncSettings={onNavigateToSyncSettings}
-                            onChanged={() => onSettingsChanged?.()}
-                        />
+                        {/* Show honest local-only status row when card is unpublished, or reach chain when published */}
+                        {myProfile.published ? (
+                            <ReachPresetSelector
+                                scope="marketplace"
+                                initialCardMaxHops={myProfile.maxHops || 2}
+                                disabled={isSaving || isUpdatingProfile}
+                                protectAction={protectAction}
+                                onNavigateToSyncSettings={onNavigateToSyncSettings}
+                                onChanged={() => onSettingsChanged?.()}
+                            />
+                        ) : (
+                            <CardVisibilityStatusRow myProfile={myProfile} />
+                        )}
 
                         {/* Validity of own business card (Expert only) */}
                         <Advanced>

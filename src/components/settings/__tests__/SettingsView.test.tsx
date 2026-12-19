@@ -45,8 +45,9 @@ vi.mock('react-i18next', async () => {
   const enMod = await import('../../../locales/en.json');
   const enTranslations = enMod.default as Record<string, string>;
 
-  const stableT = (key: string, options?: Record<string, unknown>) => {
-    let val = enTranslations[key] || key;
+  const stableT = (key: string, defaultOrOptions?: string | Record<string, unknown>, maybeOptions?: Record<string, unknown>) => {
+    const options = typeof defaultOrOptions === 'object' && defaultOrOptions !== null ? defaultOrOptions : maybeOptions;
+    let val = enTranslations[key] || (typeof defaultOrOptions === 'string' ? defaultOrOptions : key);
     if (options && typeof options === 'object') {
       for (const [k, v] of Object.entries(options)) {
         val = val.replace(new RegExp(`\\{\\{\\s*${k}\\s*\\}\\}`, 'g'), String(v));
@@ -807,47 +808,82 @@ describe('SettingsView Component', () => {
     }
   });
 
-  it('renders independent marketplace and WoT reach selectors in Settings and clears mismatch hint live when WoT rises to Medium', async () => {
-    let dto = {
-      ownListMaxHops: 1,
-      cardMaxHops: 3,
-      shareMinLevel: 1,
-      mediaAutoLoadMaxHops: 2,
-      wotShareViaSync: true,
-    };
+  it('shows card-visibility-status-row (no duplicate marketplace reach selector) alongside WoT reach chain in Settings and updates status live', async () => {
     const getReachSpy = vi
       .spyOn(settingsService, 'getReachPreset')
-      .mockImplementation(async () => ({ ...dto }));
+      .mockResolvedValue({
+        ownListMaxHops: 1,
+        cardMaxHops: 3,
+        shareMinLevel: 1,
+        mediaAutoLoadMaxHops: 2,
+        wotShareViaSync: true,
+      });
     const { wotService } = await import('../../../services/wotService');
     const setWotSpy = vi
       .spyOn(wotService, 'setMaxHops')
-      .mockImplementation(async (hops: number) => {
-        dto = { ...dto, ownListMaxHops: hops };
-        return {
-          ratedContactsCount: 0,
-          verifiedHumansCount: 0,
-          closeConfidantsCount: 0,
-          importedPeerListsCount: 0,
-          ownListVersion: 2,
-          ownListMaxHops: hops,
-        };
-      });
+      .mockImplementation(async (hops: number) => ({
+        ratedContactsCount: 0,
+        verifiedHumansCount: 0,
+        closeConfidantsCount: 0,
+        importedPeerListsCount: 0,
+        ownListVersion: 2,
+        ownListMaxHops: hops,
+      }));
 
     try {
       renderSettingsView('simple');
 
-      const mktSelector = await screen.findByTestId('reach-selector-marketplace');
+      const statusRow = await screen.findByTestId('card-visibility-status-row');
+      expect(statusRow).toBeInTheDocument();
+      expect(screen.queryByTestId('reach-selector-marketplace')).not.toBeInTheDocument();
+
       const wotSelector = await screen.findByTestId('reach-selector-wot');
+      expect(await within(wotSelector).findByTestId('reach-wot-marketplace-hint')).toBeInTheDocument();
 
-      expect(within(mktSelector).getByTestId('reach-marketplace-wot-hint')).toBeInTheDocument();
-      expect(within(wotSelector).getByTestId('reach-wot-marketplace-hint')).toBeInTheDocument();
-
+      // WoT reaches Medium -> clears mismatch hint
+      getReachSpy.mockResolvedValue({
+        ownListMaxHops: 2,
+        cardMaxHops: 3,
+        shareMinLevel: 1,
+        mediaAutoLoadMaxHops: 2,
+        wotShareViaSync: true,
+      });
       fireEvent.click(within(wotSelector).getByTestId('preset-option-medium'));
 
       await waitFor(() => {
         expect(setWotSpy).toHaveBeenCalledWith(2, 'test-password');
-        expect(within(mktSelector).queryByTestId('reach-marketplace-wot-hint')).not.toBeInTheDocument();
         expect(within(wotSelector).queryByTestId('reach-wot-marketplace-hint')).not.toBeInTheDocument();
+      });
+
+      // Live profile event updates CardVisibilityStatusRow from local-only to published summary
+      const { notifyMyProfileUpdated } = await import('../../../utils/syncEvents');
+      notifyMyProfileUpdated({
+        profile: { id: 'did:key:z6MkStatus', firstName: 'Anna' },
+        visibility: {
+          name: 'everyone',
+          organization: 'everyone',
+          community: 'everyone',
+          city: 'everyone',
+          url: 'everyone',
+          picture: 'everyone',
+          street: 'nobody',
+          email: 'contacts',
+          phone: 'contacts',
+          coordinates: 'everyone',
+          gender: 'nobody',
+        },
+        skills: [],
+        ads: [],
+        maxHops: 2,
+        validityYears: 2,
+        allowInquiries: true,
+        published: true,
+        qrIsPartial: false,
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('card-visibility-status-row')).toHaveAttribute('data-published', 'true');
+        expect(screen.getByTestId('card-visibility-status-text')).toHaveTextContent(/2 · /);
       });
     } finally {
       getReachSpy.mockRestore();
@@ -855,44 +891,67 @@ describe('SettingsView Component', () => {
     }
   });
 
-  it('live-refreshes marketplace mismatch hint in Settings when wotShareViaSync is toggled off via Auto-Sync', async () => {
-    let wotSyncEnabled = true;
+  it('renders card-visibility-status-row (no marketplace reach selector) in Expert ConnectionTab', async () => {
+    const user = userEvent.setup();
+    renderSettingsView('expert');
+
+    await user.click(await screen.findByText('Sync & Visibility'));
+    expect(await screen.findByTestId('card-visibility-status-row')).toBeInTheDocument();
+    expect(screen.queryByTestId('reach-selector-marketplace')).not.toBeInTheDocument();
+    expect(screen.getByTestId('reach-selector-wot')).toBeInTheDocument();
+  });
+
+  it('suppresses WoT-vs-card mismatch hint while card is unpublished and shows it live once card is published with maxHops 3', async () => {
     const getReachSpy = vi
       .spyOn(settingsService, 'getReachPreset')
-      .mockImplementation(async () => ({
-        ownListMaxHops: 2,
+      .mockResolvedValue({
+        ownListMaxHops: 1,
         cardMaxHops: 3,
+        cardPublished: false,
         shareMinLevel: 1,
         mediaAutoLoadMaxHops: 2,
-        wotShareViaSync: wotSyncEnabled,
-      }));
-    const patchUiSpy = vi
-      .spyOn(settingsService, 'patchUiPreferences')
-      .mockImplementation(async (patch) => {
-        if (typeof patch.wotShareViaSync === 'boolean') {
-          wotSyncEnabled = patch.wotShareViaSync;
-        }
-        return {
-          ...currentConfig.uiPreferences,
-          ...patch,
-        };
+        wotShareViaSync: true,
       });
 
     try {
-      const user = userEvent.setup();
       renderSettingsView('simple');
 
-      const mktSelector = await screen.findByTestId('reach-selector-marketplace');
-      expect(await within(mktSelector).findByTestId('reach-far-privacy-hint')).toBeInTheDocument();
-      expect(within(mktSelector).queryByTestId('reach-marketplace-wot-hint')).not.toBeInTheDocument();
+      const wotSelector = await screen.findByTestId('reach-selector-wot');
+      // Wait for getReachPreset to resolve and confirm mismatch hint is suppressed while cardPublished is false
+      await waitFor(() => {
+        expect(getReachSpy).toHaveBeenCalled();
+      });
+      expect(within(wotSelector).queryByTestId('reach-wot-marketplace-hint')).not.toBeInTheDocument();
 
-      await user.click(screen.getByTestId('auto-sync-master-toggle'));
+      // Publish card with maxHops: 3 -> mismatch hint appears live
+      const { notifyMyProfileUpdated } = await import('../../../utils/syncEvents');
+      notifyMyProfileUpdated({
+        profile: { id: 'did:key:z6MkPub3', firstName: 'Anna' },
+        visibility: {
+          name: 'everyone',
+          organization: 'everyone',
+          community: 'everyone',
+          city: 'everyone',
+          url: 'everyone',
+          picture: 'everyone',
+          street: 'nobody',
+          email: 'contacts',
+          phone: 'contacts',
+          coordinates: 'everyone',
+          gender: 'nobody',
+        },
+        skills: [],
+        ads: [],
+        maxHops: 3,
+        validityYears: 2,
+        allowInquiries: true,
+        published: true,
+        qrIsPartial: false,
+      });
 
-      const hint = await within(mktSelector).findByTestId('reach-marketplace-wot-hint');
-      expect(hint).toHaveTextContent(/Sync-Einstellungen deaktiviert|turned off in your sync settings/i);
+      expect(await within(wotSelector).findByTestId('reach-wot-marketplace-hint')).toBeInTheDocument();
     } finally {
       getReachSpy.mockRestore();
-      patchUiSpy.mockRestore();
     }
   });
 

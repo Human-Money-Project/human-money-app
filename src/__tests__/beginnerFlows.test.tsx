@@ -368,8 +368,11 @@ describe('Beginner User Tasks (Integration Flows)', () => {
             />
         );
 
-        // Verify Simple mode shows visibility presets instead of 11 individual badges
+        // Verify Simple mode starts collapsed to 1-line summary, and expanding shows over-hops presets (not 11 individual badges)
+        expect(screen.queryByTestId('card-sharing-options-panel')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('toggle-sharing-options-btn'));
         expect(screen.getByTestId('preset-option-local')).toBeInTheDocument();
+        expect(screen.getByTestId('preset-option-business')).toBeInTheDocument();
         expect(screen.queryByTestId('visibility-btn-name')).not.toBeInTheDocument();
 
         // Expand collapsed Skills section when starting with 0 skills, then click "Fähigkeit hinzufügen"

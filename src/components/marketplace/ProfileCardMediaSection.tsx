@@ -7,11 +7,14 @@ import { normalizeProfileGender } from '../../utils/gender';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { isSafeAvatarDataUri } from '../ui/UserAvatar';
-import { VisibilityCycleButton } from './ProfileCardVisibilitySection';
+import { FieldVisibilityIndicator } from './ProfileCardVisibilitySection';
+import type { ReachHops } from '../settings/ReachChainSelector';
 
 export interface ProfileCardMediaSectionProps {
     profile: FrontendUserProfile;
     visibility: CardFieldVisibility;
+    published: boolean;
+    maxHops: ReachHops;
     onProfileChange: React.Dispatch<React.SetStateAction<FrontendUserProfile>>;
     onCycleVisibility: (key: keyof CardFieldVisibility) => void;
     onAvatarFile: (file: File) => Promise<void>;
@@ -23,6 +26,8 @@ export interface ProfileCardMediaSectionProps {
 export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = ({
     profile,
     visibility,
+    published,
+    maxHops,
     onProfileChange,
     onCycleVisibility,
     onAvatarFile,
@@ -55,7 +60,7 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
                     <label className="text-[11px] font-bold text-theme-secondary">
                         {t('profile.name', 'Name')}
                     </label>
-                    <VisibilityCycleButton field="name" visibility={visibility} onCycle={onCycleVisibility} />
+                    <FieldVisibilityIndicator field="name" visibility={visibility} published={published} maxHops={maxHops} onCycle={onCycleVisibility} />
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                     <Input
@@ -78,7 +83,7 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
                     <label className="text-[11px] font-bold text-theme-secondary">
                         {t('profile.organization', 'Organisation / Betrieb')}
                     </label>
-                    <VisibilityCycleButton field="organization" visibility={visibility} onCycle={onCycleVisibility} />
+                    <FieldVisibilityIndicator field="organization" visibility={visibility} published={published} maxHops={maxHops} onCycle={onCycleVisibility} />
                 </div>
                 <Input
                     placeholder={t('profile.organizationPlaceholder', 'z. B. Naturwerkstatt')}
@@ -93,7 +98,7 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
                     <label className="text-[11px] font-bold text-theme-secondary">
                         {t('profile.community', 'Gemeinschaft')}
                     </label>
-                    <VisibilityCycleButton field="community" visibility={visibility} onCycle={onCycleVisibility} />
+                    <FieldVisibilityIndicator field="community" visibility={visibility} published={published} maxHops={maxHops} onCycle={onCycleVisibility} />
                 </div>
                 <Input
                     placeholder={t('profile.communityPlaceholder', 'z. B. Tauschring Alztal')}
@@ -108,7 +113,7 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
                     <label className="text-[11px] font-bold text-theme-secondary">
                         {t('marketplace.avatarLabel', 'Profilbild / Logo')}
                     </label>
-                    <VisibilityCycleButton field="picture" visibility={visibility} onCycle={onCycleVisibility} />
+                    <FieldVisibilityIndicator field="picture" visibility={visibility} published={published} maxHops={maxHops} onCycle={onCycleVisibility} />
                 </div>
                 <div className="flex items-center gap-4">
                     <div className="w-24 h-24 rounded-full overflow-hidden border border-theme-subtle bg-theme-primary/10 text-theme-primary flex items-center justify-center shrink-0 shadow-xs">
@@ -169,7 +174,7 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
                     >
                         {t('profile.gender', 'Geschlecht')}
                     </label>
-                    <VisibilityCycleButton field="gender" visibility={visibility} onCycle={onCycleVisibility} />
+                    <FieldVisibilityIndicator field="gender" visibility={visibility} published={published} maxHops={maxHops} onCycle={onCycleVisibility} />
                 </div>
                 <select
                     id="profile-gender"

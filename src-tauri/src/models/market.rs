@@ -33,7 +33,7 @@ impl Default for CardFieldVisibility {
             city: FieldAudience::Everyone,
             url: FieldAudience::Everyone,
             picture: FieldAudience::Everyone,
-            street: FieldAudience::Contacts,
+            street: FieldAudience::Nobody,
             email: FieldAudience::Contacts,
             phone: FieldAudience::Contacts,
             coordinates: FieldAudience::Everyone,

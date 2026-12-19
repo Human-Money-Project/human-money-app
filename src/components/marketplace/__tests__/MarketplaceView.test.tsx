@@ -1156,6 +1156,51 @@ describe('MarketplaceView Component', () => {
     expect(invoke).not.toHaveBeenCalledWith('set_wot_max_hops', expect.anything());
   });
 
+  it('MarketplaceOptionsPanel shows CardVisibilityStatusRow instead of active reach selector when card is unpublished', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation()!;
+    (invoke as Mock).mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === 'get_my_market_profile') {
+        return Promise.resolve({
+          profile: { id: 'did:key:z6MkUnpub', firstName: 'Anna' },
+          visibility: {
+            name: 'everyone',
+            organization: 'everyone',
+            community: 'everyone',
+            city: 'everyone',
+            url: 'everyone',
+            picture: 'everyone',
+            street: 'nobody',
+            email: 'contacts',
+            phone: 'contacts',
+            coordinates: 'everyone',
+            gender: 'nobody',
+          },
+          skills: [],
+          ads: [],
+          maxHops: 2,
+          validityYears: 2,
+          allowInquiries: true,
+          published: false,
+          qrIsPartial: false,
+        });
+      }
+      return baseImpl(cmd, args);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <MarketplaceView />
+      </UiModeProvider>
+    );
+
+    fireEvent.click(await screen.findByTestId('page-header-more-actions'));
+    fireEvent.click(await screen.findByTestId('toggle-marketplace-options-button'));
+
+    const statusRow = await screen.findByTestId('card-visibility-status-row');
+    expect(statusRow).toHaveAttribute('data-published', 'false');
+    expect(screen.queryByTestId('reach-selector-marketplace')).not.toBeInTheDocument();
+  });
+
   it('surfaces marketShowUnknown in simple mode and supports muting and unmuting a person', async () => {
     const baseImpl = (invoke as Mock).getMockImplementation()!;
     let currentMutedDids: string[] = [];

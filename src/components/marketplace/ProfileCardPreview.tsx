@@ -1,18 +1,20 @@
 // src/components/marketplace/ProfileCardPreview.tsx
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eye, Globe, Mail, MapPin, Phone, User } from 'lucide-react';
+import { Eye, Globe, Lock, Mail, MapPin, Phone, User } from 'lucide-react';
 import { CardFieldVisibility, FrontendUserProfile, Skill } from '../../types';
 import { normalizeCoordinates } from '../../utils/geoUtils';
 import { findNearestOfflineCity } from '../../utils/offlineGeoMap';
-import { Advanced } from '../ui/Advanced';
 import { SegmentedTabs } from '../ui/SegmentedTabs';
 import { isSafeAvatarDataUri } from '../ui/UserAvatar';
+import type { ReachHops } from '../settings/ReachChainSelector';
 
 export interface ProfileCardPreviewProps {
     profile: FrontendUserProfile;
     visibility: CardFieldVisibility;
     skills: Skill[];
+    published: boolean;
+    maxHops: ReachHops;
     previewPerspective: 'contact' | 'forwarded';
     onPerspectiveChange: (perspective: 'contact' | 'forwarded') => void;
 }
@@ -24,17 +26,67 @@ export const ProfileCardPreview: React.FC<ProfileCardPreviewProps> = ({
     profile,
     visibility,
     skills,
+    published,
+    maxHops,
     previewPerspective,
     onPerspectiveChange,
 }) => {
     const { t } = useTranslation();
 
+    const showPerspectiveTabs = published && maxHops >= 2;
+    const effectivePerspective: 'contact' | 'forwarded' = showPerspectiveTabs
+        ? previewPerspective
+        : 'contact';
+
     const isVisibleInPreview = (key: keyof CardFieldVisibility): boolean => {
+        if (!published) {
+            return true;
+        }
         const aud = visibility[key];
         if (aud === 'nobody') return false;
-        if (previewPerspective === 'forwarded' && aud === 'contacts') return false;
+        if (effectivePerspective === 'forwarded' && aud === 'contacts') return false;
         return true;
     };
+
+    const hiddenOverHopsLabels: string[] = [];
+    if (showPerspectiveTabs && effectivePerspective === 'forwarded') {
+        const hasStreet = Boolean(profile.address?.street?.trim() || profile.address?.houseNumber?.trim());
+        const hasEmail = Boolean(profile.email?.trim());
+        const hasPhone = Boolean(profile.phone?.trim());
+        const hasOrg = Boolean(profile.organization?.trim());
+        const hasCommunity = Boolean(profile.community?.trim());
+        const hasUrl = Boolean(profile.url?.trim());
+        const hasPicture = Boolean(profile.pictureUrl?.trim());
+        const hasCity = Boolean(profile.address?.city?.trim() || profile.address?.zipCode?.trim());
+
+        if (hasPhone && !isVisibleInPreview('phone')) {
+            hiddenOverHopsLabels.push(t('profile.phone', 'Telefon'));
+        }
+        if (hasEmail && !isVisibleInPreview('email')) {
+            hiddenOverHopsLabels.push(t('profile.email', 'E-Mail'));
+        }
+        if (hasStreet && !isVisibleInPreview('street')) {
+            hiddenOverHopsLabels.push(t('profile.street', 'Straße'));
+        }
+        if (hasOrg && !isVisibleInPreview('organization')) {
+            hiddenOverHopsLabels.push(t('profile.organization', 'Organisation'));
+        }
+        if (hasCommunity && !isVisibleInPreview('community')) {
+            hiddenOverHopsLabels.push(t('profile.community', 'Gemeinschaft'));
+        }
+        if (hasUrl && !isVisibleInPreview('url')) {
+            hiddenOverHopsLabels.push(t('profile.url', 'Webseite'));
+        }
+        if (hasPicture && !isVisibleInPreview('picture')) {
+            hiddenOverHopsLabels.push(t('marketplace.avatarLabelShort', 'Profilbild'));
+        }
+        if (hasCity && !isVisibleInPreview('city')) {
+            hiddenOverHopsLabels.push(t('profile.city', 'Ort'));
+        }
+    }
+
+    const step1Name = t('settings.reachChainStep1Name', 'Hans');
+    const step2Name = t('settings.reachChainStep2Name', 'Biene');
 
     const previewName = [
         isVisibleInPreview('name') ? profile.firstName : null,
@@ -62,24 +114,52 @@ export const ProfileCardPreview: React.FC<ProfileCardPreviewProps> = ({
     return (
         <div className="lg:col-span-5 sticky top-2 space-y-4">
             <div className="p-4 rounded-2xl bg-bg-app border border-theme-subtle space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                     <h4 className="text-xs font-black uppercase tracking-wider text-theme-secondary flex items-center gap-1.5">
-                        <Eye size={14} className="text-theme-primary" />
-                        <span>{t('marketplace.livePreviewTitle', 'So sehen andere deine Visitenkarte')}</span>
+                        {published ? (
+                            <Eye size={14} className="text-theme-primary shrink-0" />
+                        ) : (
+                            <Lock size={14} className="text-theme-light shrink-0" />
+                        )}
+                        <span>
+                            {!published
+                                ? t('marketplace.previewLocalTitle', 'Vorschau – nicht geteilt')
+                                : maxHops === 1
+                                  ? t('marketplace.previewDirectOnlyTitle', 'So sehen direkte Empfänger deine Karte')
+                                  : t('marketplace.livePreviewTitle', 'So sehen andere deine Visitenkarte')}
+                        </span>
                     </h4>
                 </div>
 
-                <Advanced>
+                {!published && (
+                    <p
+                        data-testid="preview-local-only-banner"
+                        className="text-[11px] text-theme-light leading-relaxed"
+                    >
+                        {t(
+                            'marketplace.previewLocalOnlyBanner',
+                            'Aktuell nur auf diesem Gerät gespeichert (z. B. als Vorlage für Gutscheine).',
+                        )}
+                    </p>
+                )}
+
+                {showPerspectiveTabs && (
                     <SegmentedTabs<'contact' | 'forwarded'>
                         fullWidth
-                        activeTab={previewPerspective}
+                        activeTab={effectivePerspective}
                         onChange={onPerspectiveChange}
                         tabs={[
-                            { id: 'contact', label: t('marketplace.previewContact', 'Direkter Kontakt') },
-                            { id: 'forwarded', label: t('marketplace.previewForwarded', 'Über Empfehlung') },
+                            {
+                                id: 'contact',
+                                label: t('marketplace.previewDirectTab', 'Direkt ({{step1}})', { step1: step1Name }),
+                            },
+                            {
+                                id: 'forwarded',
+                                label: t('marketplace.previewForwardedTab', 'Über Ecken (ab {{step2}})', { step2: step2Name }),
+                            },
                         ]}
                     />
-                </Advanced>
+                )}
             </div>
 
             <div className="p-5 rounded-2xl bg-white border border-theme-subtle shadow-sm space-y-4">
@@ -184,6 +264,22 @@ export const ProfileCardPreview: React.FC<ProfileCardPreviewProps> = ({
                         </div>
                     )}
                 </div>
+
+                {hiddenOverHopsLabels.length > 0 && (
+                    <div
+                        data-testid="preview-hidden-fields-summary"
+                        className="pt-2.5 border-t border-theme-subtle/50 flex items-start gap-1.5 text-[11px] text-theme-light leading-relaxed"
+                    >
+                        <Lock size={12} className="shrink-0 mt-0.5 text-slate-500" />
+                        <span>
+                            {t(
+                                'marketplace.previewHiddenOverHopsSummary',
+                                'Über Ecken ausgeblendet: {{fields}}.',
+                                { fields: hiddenOverHopsLabels.join(', ') },
+                            )}
+                        </span>
+                    </div>
+                )}
             </div>
         </div>
     );

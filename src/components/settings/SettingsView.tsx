@@ -22,6 +22,7 @@ import { HelpIcon } from '../ui/HelpIcon';
 import { UiModeToggle } from '../ui/UiModeToggle';
 import { BackupSettingsCard } from './BackupSettingsCard';
 import { ReachPresetSelector } from './ReachPresetSelector';
+import { CardVisibilityStatusRow } from './CardVisibilityStatusRow';
 import { AllowInquiriesToggle } from './AllowInquiriesToggle';
 import { ProfileTab } from './ProfileTab';
 import { SecurityBackupTab } from './SecurityBackupTab';
@@ -404,13 +405,7 @@ export function SettingsView({ onBack }: SettingsViewProps) {
                             </div>
                         }
                     >
-                        <ReachPresetSelector
-                            scope="marketplace"
-                            protectAction={protectAction}
-                            showExpertExtras={false}
-                            refreshTrigger={reachRefreshToken}
-                            onChanged={() => setReachRefreshKey((k) => k + 1)}
-                        />
+                        <CardVisibilityStatusRow />
                         <div className="border-t border-theme-subtle/50 pt-4 mt-4">
                             <ReachPresetSelector
                                 scope="wot"

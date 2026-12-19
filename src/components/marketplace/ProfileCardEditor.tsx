@@ -29,6 +29,7 @@ export interface ProfileCardEditorProps {
     onClose: () => void;
     myProfile: FrontendMyMarketProfile;
     onSave: (req: FrontendSaveMyMarketProfileRequest) => Promise<void>;
+    initialExpandSharing?: boolean;
 }
 
 export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
@@ -36,6 +37,7 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
     onClose,
     myProfile,
     onSave,
+    initialExpandSharing = false,
 }) => {
     const { t } = useTranslation();
     const [showMobilePreview, setShowMobilePreview] = useState(false);
@@ -51,11 +53,17 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
         skills,
         published,
         setPublished,
+        wasOriginallyPublished,
+        maxHops,
+        setMaxHops,
+        validityYears,
+        setValidityYears,
         previewPerspective,
         setPreviewPerspective,
         isSaving,
         error,
         coordPrecision,
+        coordNotice,
         isLocating,
         geoError,
         applyPreset,
@@ -73,6 +81,24 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
         handleSkillChange,
         handleSubmit,
     } = useProfileCardEditor({ isOpen, myProfile, onSave, onClose });
+
+    const activePublishedAdsCount = (myProfile.ads || []).filter(
+        (a) => a.published && a.status === 'active',
+    ).length;
+
+    const handleApplyPresetWithPreview = (presetId: CardPresetId) => {
+        applyPreset(presetId);
+        if (maxHops >= 2) {
+            setPreviewPerspective('forwarded');
+        }
+    };
+
+    const handleMaxHopsChangeWithPreview = (hops: 1 | 2 | 3) => {
+        setMaxHops(hops);
+        if (hops === 1 && previewPerspective === 'forwarded') {
+            setPreviewPerspective('contact');
+        }
+    };
 
     return (
         <ModalShell
@@ -121,9 +147,16 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
 
                 <ProfileCardVisibilitySection
                     published={published}
-                    onPublishedChange={setPublished}
+                    wasOriginallyPublished={wasOriginallyPublished}
+                    activePublishedAdsCount={activePublishedAdsCount}
+                    maxHops={maxHops}
+                    validityYears={validityYears}
                     visibility={visibility}
-                    onApplyPreset={applyPreset}
+                    initialExpandSharing={initialExpandSharing}
+                    onPublishedChange={setPublished}
+                    onMaxHopsChange={handleMaxHopsChangeWithPreview}
+                    onValidityYearsChange={setValidityYears}
+                    onApplyPreset={handleApplyPresetWithPreview}
                 />
 
                 <div className="flex lg:hidden bg-bg-app p-1 rounded-xl border border-theme-subtle">
@@ -158,6 +191,8 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
                         <ProfileCardMediaSection
                             profile={profile}
                             visibility={visibility}
+                            published={published}
+                            maxHops={maxHops}
                             onProfileChange={setProfile}
                             onCycleVisibility={cycleVisibility}
                             onAvatarFile={handleAvatarFile}
@@ -166,7 +201,10 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
                         <ProfileCardContactSection
                             profile={profile}
                             visibility={visibility}
+                            published={published}
+                            maxHops={maxHops}
                             coordPrecision={coordPrecision}
+                            coordNotice={coordNotice}
                             isLocating={isLocating}
                             geoError={geoError}
                             onProfileChange={setProfile}
@@ -203,6 +241,8 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
                             profile={profile}
                             visibility={visibility}
                             skills={skills}
+                            published={published}
+                            maxHops={maxHops}
                             previewPerspective={previewPerspective}
                             onPerspectiveChange={setPreviewPerspective}
                         />

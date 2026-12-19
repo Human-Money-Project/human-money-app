@@ -101,12 +101,13 @@ pub(super) fn try_load_media_bytes(
     Ok(Some(media_bytes))
 }
 
-pub(crate) fn get_own_card_max_hops_inner(
+pub(crate) fn get_own_card_reach_state_inner(
     state: &AppState,
     service: &mut AppService,
     password: Option<&str>,
-) -> Result<u8, FrontendError> {
-    load_own_market_profile_state(state, service, password).map(|s| s.max_hops.clamp(1, 3))
+) -> Result<(u8, bool), FrontendError> {
+    load_own_market_profile_state(state, service, password)
+        .map(|s| (s.max_hops.clamp(1, 3), s.published))
 }
 
 pub(crate) fn update_shrink_window(
