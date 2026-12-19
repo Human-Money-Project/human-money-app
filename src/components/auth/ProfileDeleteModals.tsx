@@ -61,6 +61,7 @@ export const QuickDeleteProfileModal: React.FC<QuickDeleteProfileModalProps> = (
             >
                 <Input
                     type="password"
+                    showToggle
                     placeholder={t('auth.enterAccessPassword', 'Password')}
                     value={password}
                     onChange={(e) => {
@@ -101,6 +102,7 @@ export const QuickDeleteProfileModal: React.FC<QuickDeleteProfileModalProps> = (
 
 export interface LoginDeleteModalsProps {
     activeProfileName: string;
+    pinEnabled?: boolean;
     showPasswordPrompt: boolean;
     showConfirmModal: boolean;
     deletePassword: string;
@@ -123,6 +125,7 @@ export interface LoginDeleteModalsProps {
  */
 export const LoginDeleteModals: React.FC<LoginDeleteModalsProps> = ({
     activeProfileName,
+    pinEnabled = false,
     showPasswordPrompt,
     showConfirmModal,
     deletePassword,
@@ -181,6 +184,7 @@ export const LoginDeleteModals: React.FC<LoginDeleteModalsProps> = ({
                             <Input
                                 id="delete-password-input"
                                 type="password"
+                                showToggle
                                 value={deletePassword}
                                 onChange={(e) => {
                                     onPasswordChange(e.target.value);
@@ -189,6 +193,11 @@ export const LoginDeleteModals: React.FC<LoginDeleteModalsProps> = ({
                                 placeholder={t('common.required')}
                                 autoFocus
                             />
+                            {pinEnabled && (
+                                <p className="text-xs text-slate-500 leading-snug">
+                                    {t('auth.stepUpDesc')}
+                                </p>
+                            )}
                         </div>
 
                         {deleteError && (

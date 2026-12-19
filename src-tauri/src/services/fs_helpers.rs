@@ -16,6 +16,62 @@ const MAX_CUSTOM_STANDARD_TOML_BYTES: usize = 1024 * 1024;
 
 static PROFILE_METADATA_PROCESS_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(any(target_os = "ios", target_os = "macos", test))]
+pub(crate) const APPLE_BACKUP_EXCLUDE_ATTR: &str = "com.apple.metadata:com_apple_backup_excludeItem";
+/// Binary plist representation of `"com.apple.backupd"` used by macOS Time Machine and iOS iCloud/Finder backups.
+#[cfg(any(target_os = "ios", target_os = "macos", test))]
+pub(crate) const APPLE_BACKUP_EXCLUDE_PLIST: &[u8] = &[
+    98, 112, 108, 105, 115, 116, 48, 48, 95, 16, 17, 99, 111, 109, 46, 97, 112, 112, 108, 101,
+    46, 98, 97, 99, 107, 117, 112, 100, 8, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 28,
+];
+
+/// Marks `path` as excluded from Apple iCloud/Finder/Time Machine backups (best-effort, never fails startup).
+pub(crate) fn exclude_path_from_os_backup(path: &Path) {
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    {
+        use std::ffi::{c_char, c_int, c_void, CString};
+        use std::os::unix::ffi::OsStrExt;
+
+        extern "C" {
+            fn setxattr(
+                path: *const c_char,
+                name: *const c_char,
+                value: *const c_void,
+                size: usize,
+                position: u32,
+                options: c_int,
+            ) -> c_int;
+        }
+
+        let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+            warn!("Cannot exclude path with NUL byte from OS backup: {:?}", path);
+            return;
+        };
+        let Ok(c_name) = CString::new(APPLE_BACKUP_EXCLUDE_ATTR) else {
+            return;
+        };
+        let rc = unsafe {
+            setxattr(
+                c_path.as_ptr(),
+                c_name.as_ptr(),
+                APPLE_BACKUP_EXCLUDE_PLIST.as_ptr() as *const c_void,
+                APPLE_BACKUP_EXCLUDE_PLIST.len(),
+                0,
+                0,
+            )
+        };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            warn!("Failed to exclude {} from OS backup: {}", path.display(), err);
+        }
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+    {
+        let _ = path;
+    }
+}
+
 pub(crate) fn create_dir_all_restricted(path: &Path) -> Result<(), std::io::Error> {
     #[cfg(unix)]
     {
@@ -1157,5 +1213,17 @@ mod tests {
             ),
             Err(TryLockError::Error(ref e)) if e.kind() == ErrorKind::Unsupported
         ));
+    }
+
+    #[test]
+    fn test_apple_backup_exclude_plist_is_valid_binary_plist() {
+        assert!(APPLE_BACKUP_EXCLUDE_PLIST.starts_with(b"bplist00"));
+        assert!(APPLE_BACKUP_EXCLUDE_PLIST
+            .windows(b"com.apple.backupd".len())
+            .any(|w| w == b"com.apple.backupd"));
+        assert_eq!(
+            APPLE_BACKUP_EXCLUDE_ATTR,
+            "com.apple.metadata:com_apple_backup_excludeItem"
+        );
     }
 }

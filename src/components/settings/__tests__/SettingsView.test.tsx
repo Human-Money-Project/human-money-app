@@ -512,6 +512,11 @@ describe('SettingsView Component', () => {
   });
 
   it('opens confirmation modal and purges profile in Gefahrenzone', async () => {
+    (authService.listProfiles as Mock).mockResolvedValue([
+      { folderName: 'alice-folder', profileName: 'Alice', userId: 'did:key:z6MkuTestUserId', isEncrypted: true },
+    ]);
+    localStorage.setItem('humoco_first_steps_dismissed_did:key:z6MkuTestUserId', 'true');
+    localStorage.setItem('humoco_first_steps_dismissed_alice-folder', 'true');
     const user = userEvent.setup();
     renderSettingsView();
 
@@ -537,6 +542,12 @@ describe('SettingsView Component', () => {
       expect(authService.deleteProfile).toHaveBeenCalledWith({
         folderName: 'alice-folder',
         password: 'test-password',
+      });
+      expect(localStorage.getItem('humoco_first_steps_dismissed_did:key:z6MkuTestUserId')).toBeNull();
+      expect(localStorage.getItem('humoco_first_steps_dismissed_alice-folder')).toBeNull();
+      expect(mockNavigate).toHaveBeenCalledWith({
+        view: 'needs_login',
+        notice: 'Profile deleted successfully.',
       });
     });
   });

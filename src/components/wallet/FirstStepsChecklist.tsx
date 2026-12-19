@@ -154,6 +154,17 @@ export interface FirstStepsChecklistProps {
     onConnectStarterSync?: () => void;
 }
 
+const FIRST_STEPS_DISMISSED_PREFIX = "humoco_first_steps_dismissed_";
+
+export function clearFirstStepsDismissed(scope?: string | null): void {
+    if (!scope) return;
+    try {
+        localStorage.removeItem(`${FIRST_STEPS_DISMISSED_PREFIX}${scope}`);
+    } catch {
+        // ignore best-effort storage
+    }
+}
+
 export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
     hasBackup,
     hasContact,
@@ -176,7 +187,7 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
     const { navigate } = useNavigation();
 
     const scope = userId || profileScope;
-    const storageKey = scope ? `humoco_first_steps_dismissed_${scope}` : "humoco_first_steps_dismissed";
+    const storageKey = scope ? `${FIRST_STEPS_DISMISSED_PREFIX}${scope}` : "humoco_first_steps_dismissed";
 
     const [isDismissed, setIsDismissed] = useState<boolean>(() => {
         try {

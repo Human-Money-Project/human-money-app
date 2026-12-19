@@ -11,6 +11,7 @@ import { useOptionalNavigation } from '../../context/NavigationContext';
 import { authService } from '../../services/authService';
 import { profileService } from '../../services/profileService';
 import { translateError } from '../../utils/errorHelper';
+import { clearFirstStepsDismissed } from '../wallet/FirstStepsChecklist';
 
 export const DangerZoneCard: React.FC = () => {
     const { t } = useTranslation();
@@ -54,16 +55,13 @@ export const DangerZoneCard: React.FC = () => {
                 folderName: active.folderName,
                 password: deletePassword,
             });
+            clearFirstStepsDismissed(active.userId);
+            clearFirstStepsDismissed(active.folderName);
             setIsDeleteModalOpen(false);
             setDeletePassword('');
             clearLocks();
             notifyLogout();
-            const remaining = await authService.listProfiles().catch(() => []);
-            if (remaining.length > 0) {
-                nav?.navigate({ view: 'needs_login' });
-            } else {
-                nav?.navigate({ view: 'needs_profile' });
-            }
+            nav?.navigate({ view: 'needs_login', notice: t('profile.deletedSuccess') });
         } catch (err) {
             setDeleteError(translateError(err, t));
         } finally {

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi, Mock } from 'vitest';
 import { Login } from '../Login';
 import { invoke } from '@tauri-apps/api/core';
@@ -663,5 +663,146 @@ describe('Login Component', () => {
     // Escape closes the language dropdown
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('language-selector-menu')).not.toBeInTheDocument();
+  });
+
+  it('keeps user on full empty start page with success banner and PIN master-password hint when deleting the last profile', async () => {
+    let listCalls = 0;
+    let deleteCalls = 0;
+    let resolveDelete!: () => void;
+    let deleted = false;
+    localStorage.setItem('humoco_first_steps_dismissed_did:key:zSolo', 'true');
+    localStorage.setItem('humoco_first_steps_dismissed_solo_folder', 'true');
+
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'list_profiles') {
+        listCalls += 1;
+        return Promise.resolve(
+          deleted
+            ? []
+            : [{ profileName: 'Solo Alice', folderName: 'solo_folder', userId: 'did:key:zSolo' }]
+        );
+      }
+      if (cmd === 'get_profile_pin_status') {
+        return Promise.resolve({
+          enabled: true,
+          scope: 'dailyPay',
+          failedAttempts: 0,
+          maxAttempts: 5,
+          remainingAttempts: 5,
+        });
+      }
+      if (cmd === 'verify_profile_password') {
+        return Promise.resolve('did:key:zSolo');
+      }
+      if (cmd === 'delete_profile') {
+        deleteCalls += 1;
+        return new Promise<void>((resolve) => {
+          resolveDelete = () => {
+            deleted = true;
+            resolve();
+          };
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(
+      <Login
+        onLoginSuccess={mockOnLoginSuccess}
+        onSwitchToCreate={mockOnSwitchToCreate}
+        onSwitchToRestoreBackup={mockOnSwitchToRestoreBackup}
+        onSwitchToReset={mockOnSwitchToReset}
+      />
+    );
+
+    const trashButton = await screen.findByTitle(/Delete Profile/i);
+    await waitFor(() => {
+      expect(screen.getByTestId('login-pin-input')).toBeInTheDocument();
+    });
+    const listCallsBeforeDelete = listCalls;
+
+    fireEvent.click(trashButton);
+    expect(
+      await screen.findByText(/Your full master password is required once for this security-critical action\./i)
+    ).toBeInTheDocument();
+
+    const passwordInput = screen.getByLabelText(/(Profile|Wallet) Password/i);
+    fireEvent.change(passwordInput, { target: { value: 'MasterPass123!' } });
+    fireEvent.click(screen.getByRole('button', { name: /Verify/i }));
+
+    await screen.findByText('did:key:zSolo');
+    const confirmDeleteBtn = within(screen.getByRole('dialog')).getByRole('button', {
+      name: /^Delete Profile$/i,
+    });
+    // Rapid double click must issue only one delete_profile call
+    fireEvent.click(confirmDeleteBtn);
+    fireEvent.click(confirmDeleteBtn);
+    expect(deleteCalls).toBe(1);
+
+    resolveDelete();
+
+    await waitFor(() => {
+      expect(screen.getByText('Profile deleted successfully.')).toBeInTheDocument();
+      expect(screen.getByText('Create New Profile')).toBeInTheDocument();
+      expect(screen.getByText('Open / Restore Existing Profile')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Protocol Alert')).not.toBeInTheDocument();
+    expect(mockOnSwitchToCreate).not.toHaveBeenCalled();
+    expect(listCalls - listCallsBeforeDelete).toBe(1);
+    expect(localStorage.getItem('humoco_first_steps_dismissed_did:key:zSolo')).toBeNull();
+    expect(localStorage.getItem('humoco_first_steps_dismissed_solo_folder')).toBeNull();
+  });
+
+  it('selects remaining profile and shows success banner without protocol alert when deleting one of two profiles', async () => {
+    let deleted = false;
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'list_profiles') {
+        return Promise.resolve(
+          deleted
+            ? [{ profileName: 'Test Profile 2', folderName: 'profile2', userId: 'did:key:zTwo' }]
+            : [
+                { profileName: 'Test Profile 1', folderName: 'profile1', userId: 'did:key:zOne' },
+                { profileName: 'Test Profile 2', folderName: 'profile2', userId: 'did:key:zTwo' },
+              ]
+        );
+      }
+      if (cmd === 'verify_profile_password') {
+        return Promise.resolve('did:key:zOne');
+      }
+      if (cmd === 'delete_profile') {
+        deleted = true;
+        return Promise.resolve(undefined);
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(
+      <Login
+        onLoginSuccess={mockOnLoginSuccess}
+        onSwitchToCreate={mockOnSwitchToCreate}
+        onSwitchToRestoreBackup={mockOnSwitchToRestoreBackup}
+        onSwitchToReset={mockOnSwitchToReset}
+      />
+    );
+
+    const trashButton = await screen.findByTitle(/Delete Profile/i);
+    fireEvent.click(trashButton);
+
+    const passwordInput = await screen.findByLabelText(/(Profile|Wallet) Password/i);
+    fireEvent.change(passwordInput, { target: { value: 'Secret123!' } });
+    fireEvent.click(screen.getByRole('button', { name: /Verify/i }));
+
+    await screen.findByText('did:key:zOne');
+    const confirmDeleteBtn = within(screen.getByRole('dialog')).getByRole('button', {
+      name: /^Delete Profile$/i,
+    });
+    fireEvent.click(confirmDeleteBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('Profile deleted successfully.')).toBeInTheDocument();
+      expect(screen.getByLabelText(/Select Profile/i)).toHaveValue('profile2');
+    });
+    expect(screen.queryByText('Protocol Alert')).not.toBeInTheDocument();
+    expect(mockOnSwitchToCreate).not.toHaveBeenCalled();
   });
 });

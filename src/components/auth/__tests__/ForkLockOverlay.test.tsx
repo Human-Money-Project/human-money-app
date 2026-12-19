@@ -233,13 +233,17 @@ describe('ForkLockOverlay Component', () => {
     expect(mockNotifyLogin).not.toHaveBeenCalled();
   });
 
-  it('deletes local profile with password verification and navigates to needs_profile while keeping locks on failure', async () => {
+  it('deletes local profile with password verification and navigates to needs_login with notice while keeping locks on failure', async () => {
     let profileDeleted = false;
     let shouldFailDelete = true;
+    localStorage.setItem('humoco_first_steps_dismissed_alice_folder', 'true');
+    localStorage.setItem('humoco_first_steps_dismissed_did:key:zAlice', 'true');
     (invoke as Mock).mockImplementation((cmd: string) => {
       if (cmd === 'list_profiles') {
         return Promise.resolve(
-          profileDeleted ? [] : [{ profileName: 'Alice', folderName: 'alice_folder' }]
+          profileDeleted
+            ? []
+            : [{ profileName: 'Alice', folderName: 'alice_folder', userId: 'did:key:zAlice' }]
         );
       }
       if (cmd === 'get_local_instance_id') {
@@ -266,7 +270,7 @@ describe('ForkLockOverlay Component', () => {
 
     const passwordInput = screen.getByPlaceholderText(/Password/i);
 
-    // Negative baseline: wrong password displays error and leaves locks/navigation untouched
+    // Negative baseline: wrong password displays error and leaves locks/navigation/storage untouched
     fireEvent.change(passwordInput, { target: { value: 'wrong' } });
     fireEvent.click(confirmDeleteBtn);
 
@@ -274,8 +278,9 @@ describe('ForkLockOverlay Component', () => {
     expect(mockClearLocks).not.toHaveBeenCalled();
     expect(mockNotifyLogout).not.toHaveBeenCalled();
     expect(mockNavigate).not.toHaveBeenCalled();
+    expect(localStorage.getItem('humoco_first_steps_dismissed_did:key:zAlice')).toBe('true');
 
-    // Positive path: valid password deletes profile, clears locks, and opens onboarding when none remain
+    // Positive path: valid password deletes profile, clears locks & checklist marker, and returns to full start page
     shouldFailDelete = false;
     fireEvent.change(passwordInput, { target: { value: 'secret' } });
     fireEvent.click(confirmDeleteBtn);
@@ -287,7 +292,12 @@ describe('ForkLockOverlay Component', () => {
       });
       expect(mockClearLocks).toHaveBeenCalled();
       expect(mockNotifyLogout).toHaveBeenCalled();
-      expect(mockNavigate).toHaveBeenCalledWith({ view: 'needs_profile' });
+      expect(localStorage.getItem('humoco_first_steps_dismissed_did:key:zAlice')).toBeNull();
+      expect(localStorage.getItem('humoco_first_steps_dismissed_alice_folder')).toBeNull();
+      expect(mockNavigate).toHaveBeenCalledWith({
+        view: 'needs_login',
+        notice: 'Profile deleted successfully.',
+      });
     });
   });
 });

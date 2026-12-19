@@ -60,6 +60,7 @@ export const AppRouter: React.FC<AppRouterProps> = ({ onFinishLaunchItem }) => {
             />;
         case "needs_login":
             return <Login
+                initialNotice={appState.notice}
                 onLoginSuccess={(name, folder) => {
                     notifyLogin(name, folder);
                     navigate({ view: "logged_in" });
@@ -79,21 +80,12 @@ export const AppRouter: React.FC<AppRouterProps> = ({ onFinishLaunchItem }) => {
                     notifyLogin(outcome?.profileName, outcome?.folderName || undefined);
                     navigate({ view: "wallet" });
                 }}
-                onBack={async () => {
+                onBack={() => {
                     if (isAuthenticated) {
                         navigate({ view: "logged_in" });
                         return;
                     }
-                    try {
-                        const profiles = await authService.listProfiles();
-                        if (!profiles || profiles.length === 0) {
-                            navigate({ view: "needs_profile" });
-                        } else {
-                            navigate({ view: "needs_login" });
-                        }
-                    } catch {
-                        navigate({ view: "needs_login" });
-                    }
+                    navigate({ view: "needs_login" });
                 }}
             />;
         case "settings":

@@ -785,10 +785,11 @@ pub(crate) fn delete_profile_impl(
     let (was_active, deleted_user_id) = {
         let mut service = state.lock_service()?;
         let active = service.is_active_profile(folder_name);
-        let verified_uid = service
-            .get_profile_id_with_password(folder_name, password)
-            .ok()
-            .or(metadata_uid);
+        let verified_uid = metadata_uid.or_else(|| {
+            service
+                .get_profile_id_with_password(folder_name, password)
+                .ok()
+        });
         service
             .delete_profile(folder_name, password)
             .map_err(FrontendError::from)?;
@@ -836,6 +837,20 @@ pub(crate) fn delete_profile_impl(
                 if let Err(e) = std::fs::remove_dir_all(&archive_dir) {
                     log::warn!("Failed to remove deleted profile voucher archive: {}", e);
                 }
+            }
+        }
+    }
+
+    // 4. Remove paused social recovery session only if it explicitly targets this deleted folder.
+    if let Some(data_dir) = app_data_dir {
+        let session_path = data_dir
+            .join("tmp_restore")
+            .join("active_recovery_session.json");
+        if let Ok(Some(session)) =
+            crate::services::recovery_service::load_active_session_from_path(&session_path)
+        {
+            if session.target_folder_name.as_deref() == Some(folder_name) {
+                crate::services::recovery_service::delete_active_session_from_path(&session_path);
             }
         }
     }
@@ -2688,6 +2703,134 @@ mod tests {
         assert!(
             archive_dir.join("archive.bin").exists(),
             "voucher_archives/<hash> must be preserved when metadata_wallet_dir is None"
+        );
+    }
+
+    #[test]
+    fn test_delete_profile_cleans_matching_recovery_session_and_preserves_others() {
+        use crate::models::ActiveRecoverySessionFile;
+        use crate::services::recovery_service::save_active_session_to_path;
+
+        let dir_guard = TempDirGuard::new("delete_profile_recovery_cleanup");
+        let app_data_dir = dir_guard.path().to_path_buf();
+        let wallet_dir = app_data_dir.join("wallet_data");
+        let config_dir = app_data_dir.join("config");
+        let lock_dir = app_data_dir.join("session_locks");
+        let tmp_restore_dir = app_data_dir.join("tmp_restore");
+        let session_path = tmp_restore_dir.join("active_recovery_session.json");
+        std::fs::create_dir_all(&tmp_restore_dir).unwrap();
+        let pw = "StrongPassword123!";
+
+        let create_svc = |phrase: &str, name: &str| {
+            let mut svc = human_money_core::app_service::AppService::new(&wallet_dir).unwrap();
+            svc.create_profile(
+                name,
+                phrase,
+                None,
+                pw,
+                human_money_core::MnemonicLanguage::English,
+                format!("dev-rec-{name}"),
+                true,
+                human_money_core::ProfileCreationOrigin::Fresh,
+            )
+            .unwrap();
+            let folder = svc
+                .list_profiles()
+                .unwrap()
+                .into_iter()
+                .find(|p| p.profile_name == name)
+                .unwrap()
+                .folder_name;
+            svc.logout();
+            (svc, folder)
+        };
+
+        let make_session = |target: Option<String>| ActiveRecoverySessionFile {
+            sk_temp: [1u8; 32],
+            pk_temp: [2u8; 32],
+            sas_code: "123456".to_string(),
+            created_at: 1_700_000_000,
+            name_hint: Some("Alice".to_string()),
+            request_uri: "humoco://recovery-req?x=1".to_string(),
+            session_mode: "reset_local_password".to_string(),
+            target_folder_name: target,
+            replies: Vec::new(),
+        };
+
+        // 1. Foreign target_folder_name MUST be preserved.
+        let (svc1, folder_a) = create_svc(crate::test_support::ALICE_PHRASE, "AliceRec");
+        save_active_session_to_path(&session_path, &make_session(Some("other_folder".into())))
+            .unwrap();
+        let state1 = AppState::new(svc1).with_session_lock_dir(lock_dir.clone());
+        delete_profile_impl(
+            &folder_a,
+            pw,
+            &state1,
+            Some(&wallet_dir),
+            Some(&config_dir),
+            Some(&app_data_dir),
+        )
+        .unwrap();
+        assert!(
+            session_path.exists(),
+            "recovery session targeting another folder must be preserved"
+        );
+
+        // 2. target_folder_name == None MUST be preserved.
+        let (svc2, folder_b) = create_svc(crate::test_support::BOB_PHRASE, "BobRec");
+        save_active_session_to_path(&session_path, &make_session(None)).unwrap();
+        let state2 = AppState::new(svc2).with_session_lock_dir(lock_dir.clone());
+        delete_profile_impl(
+            &folder_b,
+            pw,
+            &state2,
+            Some(&wallet_dir),
+            Some(&config_dir),
+            Some(&app_data_dir),
+        )
+        .unwrap();
+        assert!(
+            session_path.exists(),
+            "recovery session without target_folder_name must be preserved"
+        );
+
+        // 3. Matching target_folder_name MUST be deleted along with PIN keystore entry.
+        let (svc3, folder_c) = create_svc(crate::test_support::ALICE_PHRASE, "AliceMatch");
+        let pin_secret = crate::pin_keystore::create_and_store_pepper(
+            &config_dir,
+            "dev-rec-match",
+            &folder_c,
+            "246810",
+            human_money_core::SecondaryScope::DailyPay,
+        )
+        .unwrap();
+        assert!(!pin_secret.is_empty());
+        assert!(
+            crate::pin_keystore::get_entry(&config_dir, &folder_c)
+                .unwrap()
+                .is_some(),
+            "PIN keystore entry must exist before profile deletion"
+        );
+        save_active_session_to_path(&session_path, &make_session(Some(folder_c.clone()))).unwrap();
+        let state3 = AppState::new(svc3).with_session_lock_dir(lock_dir);
+        delete_profile_impl(
+            &folder_c,
+            pw,
+            &state3,
+            Some(&wallet_dir),
+            Some(&config_dir),
+            Some(&app_data_dir),
+        )
+        .unwrap();
+        assert!(
+            !session_path.exists(),
+            "recovery session targeting the deleted folder must be removed"
+        );
+        assert!(
+            crate::pin_keystore::get_entry(&config_dir, &folder_c)
+                .unwrap()
+                .is_none(),
+            "PIN keystore entry for deleted profile must be removed"
         );
     }
 

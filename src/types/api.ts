@@ -246,7 +246,7 @@ export type IntegrityReport =
 export type AppState =
     | { view: "loading" }
     | { view: "needs_profile" }
-    | { view: "needs_login" }
+    | { view: "needs_login"; notice?: string }
     | { view: "logged_in" }
     | {
           view: "restore_backup";

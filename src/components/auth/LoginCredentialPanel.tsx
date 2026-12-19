@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import {
     ArrowRight,
     CheckCircle2,
+    Info,
     Key,
     KeyRound,
     Lock,
@@ -291,20 +292,24 @@ export const LoginCredentialPanel: React.FC<LoginCredentialPanelProps> = ({
                         className={`p-4 rounded-2xl border flex items-center gap-3 animate-in slide-in-from-top-2 ${
                             feedbackType === 'error'
                                 ? 'bg-rose-50 border-rose-200 text-rose-800'
-                                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                : feedbackType === 'info'
+                                  ? 'bg-blue-50 border-blue-200 text-blue-800'
+                                  : 'bg-emerald-50 border-emerald-200 text-emerald-800'
                         }`}
                     >
                         {feedbackType === 'error' ? (
                             <ShieldAlert size={20} className="text-rose-500 shrink-0" />
+                        ) : feedbackType === 'info' ? (
+                            <Info size={20} className="text-blue-600 shrink-0" />
                         ) : (
                             <CheckCircle2 size={20} className="text-emerald-500 shrink-0" />
                         )}
                         <div className="min-w-0">
-                            <h4 className="text-[10px] font-black uppercase tracking-widest mb-0.5">
-                                {feedbackType === 'error'
-                                    ? t('auth.loginErrorTitle', 'Anmeldung fehlgeschlagen')
-                                    : t('profile.protocolAlert')}
-                            </h4>
+                            {feedbackType === 'error' && (
+                                <h4 className="text-[10px] font-black uppercase tracking-widest mb-0.5">
+                                    {t('auth.loginErrorTitle', 'Anmeldung fehlgeschlagen')}
+                                </h4>
+                            )}
                             <p className="text-sm font-bold leading-snug break-words">{feedbackMsg}</p>
                         </div>
                     </div>

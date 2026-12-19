@@ -6,6 +6,7 @@ import logo from '../../assets/logo.png';
 import { useNavigation } from '../../context/NavigationContext';
 import { stringifyError } from '../../utils/errorHelper';
 import { logger } from '../../utils/log';
+import { AlertBanner } from '../ui/AlertBanner';
 import { AuthLayout } from './AuthLayout';
 import { DeviceLockoutModal, PostHandoverSuccessModal } from './DeviceLockoutModals';
 import { LoginCredentialPanel, LoginOnboardingCards } from './LoginCredentialPanel';
@@ -18,6 +19,7 @@ interface LoginProps {
     onSwitchToCreate: () => void;
     onSwitchToRestoreBackup: () => void;
     onSwitchToReset: () => void;
+    initialNotice?: string;
 }
 
 export function Login({
@@ -25,10 +27,11 @@ export function Login({
     onSwitchToCreate,
     onSwitchToRestoreBackup,
     onSwitchToReset,
+    initialNotice,
 }: LoginProps) {
     const { t } = useTranslation();
     const { navigate } = useNavigation();
-    const flow = useLoginFlow({ onLoginSuccess, onSwitchToCreate });
+    const flow = useLoginFlow({ onLoginSuccess, onSwitchToCreate, initialNotice });
 
     return (
         <AuthLayout maxWidth="max-w-2xl">
@@ -83,6 +86,7 @@ export function Login({
 
             <LoginDeleteModals
                 activeProfileName={flow.activeProfileName}
+                pinEnabled={Boolean(flow.pinStatus?.enabled)}
                 showPasswordPrompt={flow.showDeletePasswordPrompt}
                 showConfirmModal={flow.showDeleteConfirm}
                 deletePassword={flow.deletePassword}
@@ -233,6 +237,21 @@ export function Login({
                         />
                     ) : (
                         <div className="space-y-4 sm:space-y-6 pt-2 sm:pt-6">
+                            {flow.feedbackMsg && (
+                                <AlertBanner
+                                    variant={
+                                        flow.feedbackType === 'error'
+                                            ? 'error'
+                                            : flow.feedbackType === 'info'
+                                              ? 'info'
+                                              : 'success'
+                                    }
+                                    role={flow.feedbackType === 'error' ? 'alert' : 'status'}
+                                    onDismiss={() => flow.setFeedback('', null)}
+                                >
+                                    {flow.feedbackMsg}
+                                </AlertBanner>
+                            )}
                             <LoginOnboardingCards
                                 onSwitchToCreate={onSwitchToCreate}
                                 onSwitchToRestoreBackup={onSwitchToRestoreBackup}

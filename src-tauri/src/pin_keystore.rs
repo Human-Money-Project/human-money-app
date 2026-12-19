@@ -147,6 +147,7 @@ fn save_keystore_file(keystore_dir: &Path, store: &PinKeystoreFile) -> Result<()
     use std::io::Write;
     crate::services::fs_helpers::create_dir_all_restricted(keystore_dir)
         .map_err(|e| format!("Failed to create PIN keystore directory: {}", e))?;
+    crate::services::fs_helpers::exclude_path_from_os_backup(keystore_dir);
     let path = keystore_path(keystore_dir);
     let tmp = keystore_dir.join(format!(
         "{}.tmp.{}",

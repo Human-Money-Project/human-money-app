@@ -648,6 +648,13 @@ pub fn run() {
                 crate::services::fs_helpers::create_dir_all_restricted(&wallet_path)
                     .expect("Failed to create wallet data directory");
             }
+            crate::services::fs_helpers::exclude_path_from_os_backup(&data_dir);
+            crate::services::fs_helpers::exclude_path_from_os_backup(&wallet_path);
+            if let Ok(config_dir) = app.path().app_config_dir() {
+                if config_dir.exists() {
+                    crate::services::fs_helpers::exclude_path_from_os_backup(&config_dir);
+                }
+            }
             log::debug!("Wallet data directory initialized");
 
             let service = AppService::new(&wallet_path).expect("Failed to create AppService");

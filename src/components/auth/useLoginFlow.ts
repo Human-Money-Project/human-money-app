@@ -6,17 +6,23 @@ import { profileService } from '../../services/profileService';
 import { ActiveRecoverySessionDto, ProfileInfo } from '../../types';
 import { translateError, isBackendError, stringifyError } from '../../utils/errorHelper';
 import { logger } from '../../utils/log';
+import { clearFirstStepsDismissed } from '../wallet/FirstStepsChecklist';
 
 export interface UseLoginFlowParams {
     onLoginSuccess: (profileName: string, folderName?: string) => void;
     onSwitchToCreate: () => void;
+    initialNotice?: string;
 }
 
 /**
  * Manages profile loading, PIN vs master password login, device handover,
  * clone alerts, and two-step profile deletion state for the Login view.
  */
-export function useLoginFlow({ onLoginSuccess, onSwitchToCreate }: UseLoginFlowParams) {
+export function useLoginFlow({
+    onLoginSuccess,
+    onSwitchToCreate: _onSwitchToCreate,
+    initialNotice,
+}: UseLoginFlowParams) {
     const { t } = useTranslation();
 
     const [profiles, setProfiles] = useState<ProfileInfo[]>([]);
@@ -25,8 +31,10 @@ export function useLoginFlow({ onLoginSuccess, onSwitchToCreate }: UseLoginFlowP
     const [pinStatus, setPinStatus] = useState<ProfilePinStatusDto | null>(null);
     const [authMethod, setAuthMethod] = useState<'pin' | 'password'>('password');
     const [pin, setPin] = useState('');
-    const [feedbackMsg, setFeedbackMsg] = useState('');
-    const [feedbackType, setFeedbackType] = useState<'error' | 'success' | 'info' | null>(null);
+    const [feedbackMsg, setFeedbackMsg] = useState(initialNotice ?? '');
+    const [feedbackType, setFeedbackType] = useState<'error' | 'success' | 'info' | null>(
+        initialNotice ? 'success' : null
+    );
 
     const [isLoading, setIsLoading] = useState(false);
     const [isLoggingIn, setIsLoggingIn] = useState(false);
@@ -56,26 +64,19 @@ export function useLoginFlow({ onLoginSuccess, onSwitchToCreate }: UseLoginFlowP
 
     const passwordInputRef = useRef<HTMLInputElement>(null);
     const pinInputRef = useRef<HTMLInputElement>(null);
+    const isVerifyingDeleteRef = useRef(false);
+    const isDeletingRef = useRef(false);
 
     const setFeedback = useCallback((msg: string, type: 'error' | 'success' | 'info' | null) => {
         setFeedbackMsg(msg);
         setFeedbackType(type);
     }, []);
 
-    const refreshProfiles = useCallback(async () => {
-        setIsLoading(true);
-        try {
-            const availableProfiles = await authService.listProfiles();
-            setProfiles(availableProfiles);
-            if (availableProfiles.length > 0 && !selectedProfile) {
-                setSelectedProfile(availableProfiles[0].folderName);
-            }
-        } catch (e) {
-            setFeedback(`${t('profile.accessError')}: ${translateError(e, t)}`, 'error');
-        } finally {
-            setIsLoading(false);
+    useEffect(() => {
+        if (initialNotice) {
+            setFeedback(initialNotice, 'success');
         }
-    }, [selectedProfile, setFeedback, t]);
+    }, [initialNotice, setFeedback]);
 
     useEffect(() => {
         let active = true;
@@ -326,6 +327,8 @@ export function useLoginFlow({ onLoginSuccess, onSwitchToCreate }: UseLoginFlowP
     };
 
     const handleVerifyDeletePassword = async () => {
+        if (isVerifyingDeleteRef.current || !selectedProfile || !deletePassword) return;
+        isVerifyingDeleteRef.current = true;
         setIsVerifyingDelete(true);
         setDeleteError('');
         try {
@@ -339,34 +342,57 @@ export function useLoginFlow({ onLoginSuccess, onSwitchToCreate }: UseLoginFlowP
         } catch (e) {
             setDeleteError(`${t('profile.authenticationError')}: ${translateError(e, t)}`);
         } finally {
+            isVerifyingDeleteRef.current = false;
             setIsVerifyingDelete(false);
         }
     };
 
     const handleDeleteProfile = async () => {
+        if (isDeletingRef.current || !selectedProfile || !deletePassword) return;
+        isDeletingRef.current = true;
+        const targetFolder = selectedProfile;
+        const targetUserId =
+            deleteUserId || profiles.find((p) => p.folderName === targetFolder)?.userId;
         setIsDeleting(true);
         setDeleteError('');
         setFeedback(t('profile.deleting'), 'info');
         try {
             await authService.deleteProfile({
-                folderName: selectedProfile,
+                folderName: targetFolder,
                 password: deletePassword,
             });
-            setFeedback(t('profile.deletedSuccess'), 'success');
+            clearFirstStepsDismissed(targetUserId);
+            clearFirstStepsDismissed(targetFolder);
             setShowDeleteConfirm(false);
             setDeletePassword('');
-            await refreshProfiles();
-            const availableProfiles = await authService.listProfiles();
-            if (availableProfiles.length > 0) {
-                setSelectedProfile(availableProfiles[0].folderName);
-            } else {
-                onSwitchToCreate();
+            setDeleteUserId('');
+            setPassword('');
+            setPin('');
+            setPinStatus(null);
+            setAuthMethod('password');
+            setShowHandoverUI(false);
+            setShowSupersededUI(false);
+            setShowCloneUI(false);
+            setReclaimError('');
+            setFeedback(t('profile.deletedSuccess'), 'success');
+            try {
+                const availableProfiles = await authService.listProfiles();
+                setProfiles(availableProfiles);
+                setSelectedProfile(availableProfiles[0]?.folderName ?? '');
+            } catch (listErr) {
+                logger.warn(`Failed to refresh profiles after delete: ${stringifyError(listErr)}`);
+                setProfiles((prev) => {
+                    const remaining = prev.filter((p) => p.folderName !== targetFolder);
+                    setSelectedProfile(remaining[0]?.folderName ?? '');
+                    return remaining;
+                });
             }
         } catch (e) {
             const errorMsg = `${t('profile.purgeFailure')}: ${translateError(e, t)}`;
             setDeleteError(errorMsg);
             setFeedback(errorMsg, 'error');
         } finally {
+            isDeletingRef.current = false;
             setIsDeleting(false);
         }
     };
