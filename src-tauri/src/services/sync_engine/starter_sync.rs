@@ -7,16 +7,16 @@ use ed25519_dalek::Signer;
 use rand::seq::SliceRandom;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 use crate::models::{
     FrontendError, FrontendProbeSyncOrListResult, FrontendPublicSyncInfo,
-    FrontendSyncConnectProgressEvent,
+    FrontendSyncConnectCandidate, FrontendSyncConnectStatus,
 };
 use crate::services::common::{canonical_drop_pub_hex, normalize_sync_url, SyncIdentityContext};
 use crate::services::sync_engine::channel_reader::{
     probe_public_sync_impl, save_public_sync_with_metadata_for_generation_impl,
-    PublicSyncSaveMetadata,
+    usable_registration_gates, PublicSyncSaveMetadata,
 };
 use crate::services::update_service;
 use crate::state::AppState;
@@ -25,8 +25,9 @@ use crate::sync_client;
 pub const POW_DIRECT_MAX_BITS: u8 = 24;
 pub const POW_FALLBACK_MAX_BITS: u8 = 26;
 pub const POW_HARD_REJECT_BITS: u8 = 27;
-pub const POW_DIRECT_TIMEOUT_SECS: u64 = 90;
-pub const POW_HIGH_LOAD_TIMEOUT_SECS: u64 = 90;
+pub const POW_DIRECT_TIMEOUT_SECS: u64 = 150;
+pub const POW_HIGH_LOAD_TIMEOUT_SECS: u64 = 240;
+pub const POW_EXPIRY_SAFETY_MARGIN_SECS: u64 = 15;
 pub const STARTER_BACKUP_DEFAULT_TTL_DAYS: u32 = 90;
 const POW_CANCEL_CHECK_INTERVAL: u64 = 10_000;
 const MAX_LIST_TITLE_CHARS: usize = 120;
@@ -156,9 +157,40 @@ pub(crate) fn parse_sync_list_json_bytes_with_keys(
     })
 }
 
+fn format_u64_ascii(mut value: u64, buf: &mut [u8; 20]) -> &[u8] {
+    if value == 0 {
+        buf[19] = b'0';
+        return &buf[19..];
+    }
+    let mut pos = 20usize;
+    while value > 0 {
+        pos -= 1;
+        buf[pos] = b'0' + (value % 10) as u8;
+        value /= 10;
+    }
+    &buf[pos..]
+}
+
+fn current_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 pub fn solve_pow_challenge_blocking(
     challenge: &str,
     difficulty_bits: u8,
+    cancel: &AtomicBool,
+    timeout: Duration,
+) -> Result<String, FrontendError> {
+    solve_pow_challenge_blocking_with_expiry(challenge, difficulty_bits, None, cancel, timeout)
+}
+
+pub fn solve_pow_challenge_blocking_with_expiry(
+    challenge: &str,
+    difficulty_bits: u8,
+    expires_at: Option<u64>,
     cancel: &AtomicBool,
     timeout: Duration,
 ) -> Result<String, FrontendError> {
@@ -178,7 +210,12 @@ pub fn solve_pow_challenge_blocking(
             "Empty PoW challenge from server",
         ));
     }
+    let mut base_hasher = Sha256::new();
+    base_hasher.update(clean_challenge.as_bytes());
+    base_hasher.update(b":");
+
     let started = Instant::now();
+    let mut nonce_buf = [0u8; 20];
     for nonce in 0u64.. {
         if nonce % POW_CANCEL_CHECK_INTERVAL == 0 {
             if cancel.load(Ordering::Relaxed) {
@@ -193,15 +230,21 @@ pub fn solve_pow_challenge_blocking(
                     "PoW computation timed out",
                 ));
             }
+            if let Some(exp) = expires_at {
+                if current_unix_secs().saturating_add(POW_EXPIRY_SAFETY_MARGIN_SECS) >= exp {
+                    return Err(FrontendError::with_code(
+                        "error.sync.powChallengeExpired",
+                        "PoW challenge expired before completion",
+                    ));
+                }
+            }
         }
-        let nonce_str = nonce.to_string();
-        let mut hasher = Sha256::new();
-        hasher.update(clean_challenge.as_bytes());
-        hasher.update(b":");
-        hasher.update(nonce_str.as_bytes());
+        let nonce_bytes = format_u64_ascii(nonce, &mut nonce_buf);
+        let mut hasher = base_hasher.clone();
+        hasher.update(nonce_bytes);
         let digest = hasher.finalize();
         if leading_zero_bits(&digest) >= difficulty_bits {
-            return Ok(nonce_str);
+            return Ok(String::from_utf8(nonce_bytes.to_vec()).expect("ASCII digits"));
         }
     }
     unreachable!("u64 nonce loop exhausted")
@@ -224,34 +267,48 @@ pub(crate) fn classify_pow_difficulty(bits: u8) -> PowDifficultyTier {
     }
 }
 
+fn extract_host_lower(url: &str) -> Option<String> {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|p| p.host_str().map(|h| h.to_ascii_lowercase()))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_connect_progress(
+    state: &AppState,
     app: Option<&tauri::AppHandle>,
+    job_id: u64,
     phase: &str,
     server_url: Option<&str>,
+    register_url: Option<&str>,
+    registration_gates: &[String],
     difficulty_bits: Option<u8>,
     attempt: usize,
     total: usize,
     high_load_fallback: bool,
+    is_starter_sync: bool,
 ) {
-    let Some(app_handle) = app else {
-        return;
+    let status = FrontendSyncConnectStatus {
+        job_id,
+        phase: phase.to_string(),
+        server_host: server_url.and_then(extract_host_lower),
+        write_url: server_url.map(str::to_string),
+        register_url: register_url.map(str::to_string),
+        registration_gates: registration_gates.to_vec(),
+        difficulty_bits,
+        attempt,
+        total,
+        high_load_fallback,
+        is_starter_sync,
+        error_code: None,
+        error_message: None,
     };
-    let server_host = server_url.and_then(|u| {
-        reqwest::Url::parse(u)
-            .ok()
-            .and_then(|p| p.host_str().map(|h| h.to_ascii_lowercase()))
-    });
-    let _ = app_handle.emit(
-        "humoco://sync-connect-progress",
-        FrontendSyncConnectProgressEvent {
-            phase: phase.to_string(),
-            server_host,
-            difficulty_bits,
-            attempt,
-            total,
-            high_load_fallback,
-        },
-    );
+    if !state.update_sync_connect_status(job_id, status.clone()) {
+        return;
+    }
+    if let Some(app_handle) = app {
+        let _ = app_handle.emit("humoco://sync-connect-progress", status);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -260,6 +317,7 @@ struct HighLoadCandidate {
     read_url: String,
     drop_pub: String,
     register_url: String,
+    registration_gates: Vec<String>,
     difficulty_bits: u8,
 }
 
@@ -305,68 +363,339 @@ pub async fn probe_sync_or_list_impl(
     Ok(FrontendProbeSyncOrListResult::Server { probe })
 }
 
-pub fn cancel_sync_connect_impl(state: &AppState) -> Result<(), FrontendError> {
-    state.cancel_active_sync_connect();
+fn emit_sync_connect_status_event(
+    app: Option<&tauri::AppHandle>,
+    status: FrontendSyncConnectStatus,
+) {
+    if let Some(app_handle) = app {
+        let _ = app_handle.emit("humoco://sync-connect-progress", status);
+    }
+}
+
+pub fn cancel_sync_connect_impl(
+    state: &AppState,
+    app: Option<&tauri::AppHandle>,
+) -> Result<(), FrontendError> {
+    if let Some(cancelled) = state.cancel_active_sync_connect() {
+        emit_sync_connect_status_event(app, cancelled);
+    }
     Ok(())
 }
 
-pub async fn connect_starter_sync_impl(
-    password: Option<String>,
-    exclude_urls: Option<Vec<String>>,
-    state: &AppState,
-    app: tauri::AppHandle,
-) -> Result<FrontendPublicSyncInfo, FrontendError> {
-    // Authorization required BEFORE any network contact or PoW work.
-    let auth = state.authorize_session(crate::state::RequiredAccess::Full, password.as_deref())?;
-    let pw = auth.pw().map(str::to_string);
-    let raw_urls = update_service::fetch_verified_starter_sync_urls(&app).await;
-    let candidates = update_service::validate_sync_list_urls_for_client(&raw_urls);
-    connect_sync_candidates_impl(
-        candidates,
-        exclude_urls.unwrap_or_default(),
-        true,
-        pw,
-        state,
-        Some(&app),
-    )
-    .await
+pub fn get_sync_connect_status_impl(state: &AppState) -> FrontendSyncConnectStatus {
+    state.get_sync_connect_status()
 }
 
-pub async fn connect_sync_from_list_impl(
-    list_url: String,
+pub async fn probe_sync_connect_candidate_impl(
+    list_url: Option<String>,
+    exclude_urls: Option<Vec<String>>,
     password: Option<String>,
-    is_starter_sync: Option<bool>,
     state: &AppState,
-    app: tauri::AppHandle,
-) -> Result<FrontendPublicSyncInfo, FrontendError> {
-    let auth = state.authorize_session(crate::state::RequiredAccess::Full, password.as_deref())?;
+    app: &tauri::AppHandle,
+) -> Result<FrontendSyncConnectCandidate, FrontendError> {
+    let auth =
+        state.authorize_session(crate::state::RequiredAccess::Unlocked, password.as_deref())?;
     let pw = auth.pw().map(str::to_string);
-    let trimmed = list_url.trim();
-    if !update_service::is_json_list_url(trimmed) {
-        return Err(FrontendError::from(
-            "URL does not point to a .json sync list".to_string(),
+
+    let raw_urls = match list_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw_list_url) => {
+            if !update_service::is_json_list_url(raw_list_url) {
+                return Err(FrontendError::from(
+                    "URL does not point to a .json sync list".to_string(),
+                ));
+            }
+            let normalized_list_url = if !raw_list_url.contains("://") {
+                format!("https://{}", raw_list_url)
+            } else {
+                raw_list_url.to_string()
+            };
+            sync_client::validate_sync_url(&normalized_list_url).map_err(FrontendError::from)?;
+            let client = sync_client::create_sync_probe_client();
+            let bytes = sync_client::fetch_bounded_json_list_bytes(&client, &normalized_list_url)
+                .await
+                .map_err(FrontendError::from)?;
+            parse_sync_list_json_bytes(&bytes)?.servers
+        }
+        None => {
+            let raw = update_service::fetch_verified_starter_sync_urls(app).await;
+            update_service::validate_sync_list_urls_for_client(&raw)
+        }
+    };
+
+    let (id_ctx_opt, existing_excluded) = state.with_session_required(
+        &auth.token,
+        "Active wallet session changed before probing sync candidates",
+        |service| {
+            let id_ctx_opt = if pw.is_some() || service.is_session_active() {
+                Some(SyncIdentityContext::from_service(service, pw.as_deref())?)
+            } else {
+                None
+            };
+            let policy = state
+                .get_or_load_security_policy(service, pw.as_deref())
+                .map_err(FrontendError::from)?;
+            let mut excl: HashSet<String> = exclude_urls
+                .unwrap_or_default()
+                .iter()
+                .map(|u| {
+                    humoco_market::canonicalize_write_url(u)
+                        .map(|c| normalize_sync_url(&c))
+                        .unwrap_or_else(|_| normalize_sync_url(u))
+                })
+                .filter(|u| !u.is_empty())
+                .collect();
+            for ps in &policy.public_syncs {
+                if ps.enabled
+                    && !crate::services::sync_endpoints::is_endpoint_revoked(&ps.status)
+                    && !ps.authorized_channels.is_empty()
+                {
+                    let nw = normalize_sync_url(&ps.write_url);
+                    if !nw.is_empty() {
+                        excl.insert(nw);
+                    }
+                }
+            }
+            Ok((id_ctx_opt, excl))
+        },
+    )?;
+
+    let mut candidates = Vec::new();
+    for raw in raw_urls {
+        let Ok(canon) = humoco_market::canonicalize_write_url(&raw) else {
+            continue;
+        };
+        let norm = normalize_sync_url(&canon);
+        if norm.is_empty()
+            || existing_excluded.contains(&norm)
+            || candidates.contains(&canon)
+            || sync_client::validate_sync_url(&canon).is_err()
+        {
+            continue;
+        }
+        candidates.push(canon);
+    }
+    if candidates.is_empty() {
+        return Err(FrontendError::with_code(
+            "error.sync.noCandidates",
+            "No new sync servers available to connect",
         ));
     }
-    let normalized_list_url = if !trimmed.contains("://") {
-        format!("https://{}", trimmed)
-    } else {
-        trimmed.to_string()
-    };
-    sync_client::validate_sync_url(&normalized_list_url).map_err(FrontendError::from)?;
+
+    candidates.shuffle(&mut rand::rngs::OsRng);
+    let total_candidates = candidates.len();
     let client = sync_client::create_sync_probe_client();
-    let bytes = sync_client::fetch_bounded_json_list_bytes(&client, &normalized_list_url)
-        .await
-        .map_err(FrontendError::from)?;
-    let parsed = parse_sync_list_json_bytes(&bytes)?;
-    connect_sync_candidates_impl(
-        parsed.servers,
-        Vec::new(),
-        is_starter_sync.unwrap_or(false),
-        pw,
-        state,
-        Some(&app),
-    )
-    .await
+    let is_starter = list_url.as_deref().is_none_or(|s| s.trim().is_empty());
+
+    let mut last_error: Option<FrontendError> = None;
+    for (idx, canonical_url) in candidates.iter().enumerate() {
+        let info = match sync_client::fetch_sync_info(&client, canonical_url).await {
+            Ok(info) => info,
+            Err(e) => {
+                last_error = Some(FrontendError::from(e));
+                continue;
+            }
+        };
+        if info.revocation.is_some() {
+            continue;
+        }
+        let norm_read_url = normalize_sync_url(&info.read_url);
+        if sync_client::validate_sync_read_url(&norm_read_url).is_err() {
+            continue;
+        }
+        let Ok(clean_drop_pub) = canonical_drop_pub_hex(&info.drop_pub) else {
+            continue;
+        };
+
+        let (registration_gates, pow_difficulty_bits) = usable_registration_gates(&info);
+        let (access_pubkey, authorized_channels) = if let Some(ref id_ctx) = id_ctx_opt {
+            let (_sk, _vk, ap) =
+                humoco_market::derive_public_drop_keypair(&id_ctx.master_seed, &clean_drop_pub)
+                    .map_err(|e| FrontendError::from(e.to_string()))?;
+            let channels = sync_client::head_slot_capability(&client, canonical_url, &ap, "post")
+                .await
+                .ok()
+                .filter(|cap| cap.authorized)
+                .map(|_| vec!["post".to_string()])
+                .unwrap_or_default();
+            (ap, channels)
+        } else {
+            (String::new(), Vec::new())
+        };
+
+        let has_usable_reg = info.register_url.is_some()
+            && (!registration_gates.is_empty() || info.registration.is_none());
+        if authorized_channels.is_empty() && !has_usable_reg {
+            last_error = Some(FrontendError::with_code(
+                "error.sync.powDifficultyTooHigh",
+                "Server does not offer a usable registration method",
+            ));
+            continue;
+        }
+
+        let registration_mode = if registration_gates.iter().any(|g| g == "pow") {
+            Some("pow".to_string())
+        } else if registration_gates.iter().any(|g| g == "email") {
+            Some("email".to_string())
+        } else {
+            None
+        };
+
+        let primary = FrontendPublicSyncInfo {
+            write_url: canonical_url.clone(),
+            read_url: norm_read_url,
+            drop_pub: clean_drop_pub,
+            register_url: info.register_url,
+            access_pubkey,
+            authorized_channels,
+            is_starter_sync: is_starter,
+            registration_mode,
+            backup_ttl_days: is_starter.then_some(STARTER_BACKUP_DEFAULT_TTL_DAYS),
+            registration_gates,
+            pow_difficulty_bits,
+        };
+        let fallback_urls: Vec<String> = candidates[idx + 1..].to_vec();
+        return Ok(FrontendSyncConnectCandidate {
+            primary,
+            fallback_urls,
+            total_candidates,
+        });
+    }
+
+    Err(last_error.unwrap_or_else(|| {
+        FrontendError::with_code(
+            "error.sync.noReachableServer",
+            "Could not connect to any public sync server",
+        )
+    }))
+}
+
+pub async fn start_background_pow_connect_impl(
+    raw_urls: Vec<String>,
+    is_starter_sync: bool,
+    password: Option<String>,
+    state: &AppState,
+    app: tauri::AppHandle,
+) -> Result<FrontendSyncConnectStatus, FrontendError> {
+    let auth = state.authorize_session(crate::state::RequiredAccess::Full, password.as_deref())?;
+    let expected_generation = auth.generation();
+    let worker_pw = auth
+        .pw()
+        .map(|s| zeroize::Zeroizing::new(s.to_string()));
+    let id_ctx = state.with_session_required(
+        &auth.token,
+        "Active wallet session changed before background sync connection",
+        |service| SyncIdentityContext::from_service(service, auth.pw()),
+    )?;
+
+    let mut candidates = Vec::new();
+    for raw in raw_urls {
+        let Ok(canon) = humoco_market::canonicalize_write_url(&raw) else {
+            continue;
+        };
+        if !candidates.contains(&canon) && sync_client::validate_sync_url(&canon).is_ok() {
+            candidates.push(canon);
+        }
+    }
+    if candidates.is_empty() {
+        return Err(FrontendError::with_code(
+            "error.sync.noCandidates",
+            "No new sync servers available to connect",
+        ));
+    }
+
+    let first_url = candidates[0].clone();
+    let total = candidates.len();
+    let initial = FrontendSyncConnectStatus {
+        job_id: 0,
+        phase: "probing".to_string(),
+        server_host: extract_host_lower(&first_url),
+        write_url: Some(first_url),
+        register_url: None,
+        registration_gates: Vec::new(),
+        difficulty_bits: None,
+        attempt: 1,
+        total,
+        high_load_fallback: false,
+        is_starter_sync,
+        error_code: None,
+        error_message: None,
+    };
+    let (job_id, cancel_flag) = state.begin_sync_connect_job(initial);
+    let initial_snapshot = state.get_sync_connect_status();
+    let _ = app.emit("humoco://sync-connect-progress", initial_snapshot.clone());
+
+    tauri::async_runtime::spawn(async move {
+        let state_ref = app.state::<AppState>();
+        let pw_ref = worker_pw.as_deref().map(String::as_str);
+        let result = connect_sync_candidates_ordered(
+            candidates,
+            &id_ctx,
+            is_starter_sync,
+            pw_ref,
+            expected_generation,
+            job_id,
+            &cancel_flag,
+            &state_ref,
+            Some(&app),
+        )
+        .await;
+
+        let current_snap = state_ref.get_sync_connect_status();
+        let final_status = match result {
+            Ok(saved) => {
+                if state_ref.is_generation_current(expected_generation) {
+                    state_ref.wake_sync_coordinator(crate::state::SyncWakeRequest {
+                        market: true,
+                        post: true,
+                        sync_backup: true,
+                        ..Default::default()
+                    });
+                    let _ = app.emit("humoco://sync-status-updated", serde_json::Value::Null);
+                }
+                FrontendSyncConnectStatus {
+                    job_id,
+                    phase: "succeeded".to_string(),
+                    server_host: extract_host_lower(&saved.write_url),
+                    write_url: Some(saved.write_url),
+                    register_url: saved.register_url,
+                    registration_gates: saved.registration_gates,
+                    difficulty_bits: saved.pow_difficulty_bits,
+                    attempt: current_snap.attempt,
+                    total: current_snap.total,
+                    high_load_fallback: current_snap.high_load_fallback,
+                    is_starter_sync,
+                    error_code: None,
+                    error_message: None,
+                }
+            }
+            Err(e)
+                if e.code == "error.sync.cancelled"
+                    || cancel_flag.load(Ordering::Relaxed)
+                    || !state_ref.is_generation_current(expected_generation) =>
+            {
+                FrontendSyncConnectStatus {
+                    job_id,
+                    phase: "cancelled".to_string(),
+                    error_code: Some("error.sync.cancelled".to_string()),
+                    error_message: Some("Sync connection cancelled".to_string()),
+                    ..current_snap
+                }
+            }
+            Err(e) => FrontendSyncConnectStatus {
+                job_id,
+                phase: "failed".to_string(),
+                error_code: Some(e.code),
+                error_message: Some(e.message),
+                ..current_snap
+            },
+        };
+
+        if state_ref.finish_sync_connect_job(job_id, &cancel_flag, final_status.clone()) {
+            let _ = app.emit("humoco://sync-connect-progress", final_status);
+        }
+    });
+
+    Ok(initial_snapshot)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -376,6 +705,7 @@ async fn complete_pow_registration_on_server(
     norm_read_url: &str,
     clean_drop_pub: &str,
     register_url: &str,
+    registration_gates: &[String],
     master_seed: &[u8; 32],
     password: Option<&str>,
     is_starter_sync: bool,
@@ -383,6 +713,7 @@ async fn complete_pow_registration_on_server(
     high_load_fallback: bool,
     attempt: usize,
     total: usize,
+    job_id: u64,
     expected_generation: u64,
     cancel_flag: &Arc<AtomicBool>,
     state: &AppState,
@@ -407,81 +738,105 @@ async fn complete_pow_registration_on_server(
         backup_ttl_days: is_starter_sync.then_some(STARTER_BACKUP_DEFAULT_TTL_DAYS),
     };
 
-    let chal_res = sync_client::request_pow_challenge(client, register_url, &access_pubkey).await;
-    let chal = match chal_res {
-        Ok(c) => c,
-        Err(sync_client::SyncClientError::HttpStatus { status: 409, .. }) => {
-            // Key is already registered on this server; verify and reuse if authorized.
-            if let Ok(cap) =
-                sync_client::head_slot_capability(client, canonical_url, &access_pubkey, "post")
-                    .await
-            {
-                if cap.authorized {
-                    return save_public_sync_with_metadata_for_generation_impl(
-                        canonical_url.to_string(),
-                        norm_read_url.to_string(),
-                        clean_drop_pub.to_string(),
-                        Some(register_url.to_string()),
-                        true,
-                        Some(metadata),
-                        Some(expected_generation),
-                        password.map(str::to_string),
-                        state,
-                    )
-                    .await;
+    let mut expired_retries_left: u8 = 1;
+    let (chal, nonce) = loop {
+        let chal_res =
+            sync_client::request_pow_challenge(client, register_url, &access_pubkey).await;
+        let chal = match chal_res {
+            Ok(c) => c,
+            Err(sync_client::SyncClientError::HttpStatus { status: 409, .. }) => {
+                // Key is already registered on this server; verify and reuse if authorized.
+                if let Ok(cap) =
+                    sync_client::head_slot_capability(client, canonical_url, &access_pubkey, "post")
+                        .await
+                {
+                    if cap.authorized {
+                        return save_public_sync_with_metadata_for_generation_impl(
+                            canonical_url.to_string(),
+                            norm_read_url.to_string(),
+                            clean_drop_pub.to_string(),
+                            Some(register_url.to_string()),
+                            true,
+                            Some(metadata),
+                            Some(expected_generation),
+                            password.map(str::to_string),
+                            state,
+                        )
+                        .await;
+                    }
                 }
+                return Err(FrontendError::with_code(
+                    "error.sync.alreadyRegistered",
+                    "Server reported conflict on registration",
+                ));
             }
+            Err(e) => return Err(FrontendError::from(e)),
+        };
+
+        if chal.difficulty_bits >= POW_HARD_REJECT_BITS {
             return Err(FrontendError::with_code(
-                "error.sync.alreadyRegistered",
-                "Server reported conflict on registration",
+                "error.sync.powDifficultyTooHigh",
+                format!(
+                    "Server requested PoW difficulty {} bits (hard limit < {} bits)",
+                    chal.difficulty_bits, POW_HARD_REJECT_BITS
+                ),
             ));
         }
-        Err(e) => return Err(FrontendError::from(e)),
+        if chal.difficulty_bits > max_allowed_bits {
+            return Err(FrontendError::with_code(
+                "error.sync.powHighLoadDeferred",
+                format!(
+                    "Server PoW difficulty {} bits exceeds direct threshold {}",
+                    chal.difficulty_bits, max_allowed_bits
+                ),
+            ));
+        }
+
+        emit_connect_progress(
+            state,
+            app,
+            job_id,
+            "solving_pow",
+            Some(canonical_url),
+            Some(register_url),
+            registration_gates,
+            Some(chal.difficulty_bits),
+            attempt,
+            total,
+            high_load_fallback || chal.difficulty_bits > POW_DIRECT_MAX_BITS,
+            is_starter_sync,
+        );
+
+        let timeout = if high_load_fallback || chal.difficulty_bits > POW_DIRECT_MAX_BITS {
+            Duration::from_secs(POW_HIGH_LOAD_TIMEOUT_SECS)
+        } else {
+            Duration::from_secs(POW_DIRECT_TIMEOUT_SECS)
+        };
+        let cancel_worker = Arc::clone(cancel_flag);
+        let chal_str = chal.challenge.clone();
+        let diff = chal.difficulty_bits;
+        let exp = Some(chal.expires_at).filter(|&v| v > 0);
+
+        let solve_res = tokio::task::spawn_blocking(move || {
+            solve_pow_challenge_blocking_with_expiry(&chal_str, diff, exp, &cancel_worker, timeout)
+        })
+        .await
+        .map_err(|e| FrontendError::from(format!("PoW task join failed: {}", e)))?;
+
+        match solve_res {
+            Ok(nonce) => break (chal, nonce),
+            Err(e)
+                if e.code == "error.sync.powChallengeExpired"
+                    && expired_retries_left > 0
+                    && !cancel_flag.load(Ordering::Relaxed)
+                    && state.is_generation_current(expected_generation) =>
+            {
+                expired_retries_left -= 1;
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
     };
-
-    if chal.difficulty_bits >= POW_HARD_REJECT_BITS {
-        return Err(FrontendError::with_code(
-            "error.sync.powDifficultyTooHigh",
-            format!(
-                "Server requested PoW difficulty {} bits (hard limit < {} bits)",
-                chal.difficulty_bits, POW_HARD_REJECT_BITS
-            ),
-        ));
-    }
-    if chal.difficulty_bits > max_allowed_bits {
-        return Err(FrontendError::with_code(
-            "error.sync.powHighLoadDeferred",
-            format!(
-                "Server PoW difficulty {} bits exceeds direct threshold {}",
-                chal.difficulty_bits, max_allowed_bits
-            ),
-        ));
-    }
-
-    emit_connect_progress(
-        app,
-        "solving_pow",
-        Some(canonical_url),
-        Some(chal.difficulty_bits),
-        attempt,
-        total,
-        high_load_fallback || chal.difficulty_bits > POW_DIRECT_MAX_BITS,
-    );
-
-    let timeout = if high_load_fallback || chal.difficulty_bits > POW_DIRECT_MAX_BITS {
-        Duration::from_secs(POW_HIGH_LOAD_TIMEOUT_SECS)
-    } else {
-        Duration::from_secs(POW_DIRECT_TIMEOUT_SECS)
-    };
-    let cancel_worker = Arc::clone(cancel_flag);
-    let chal_str = chal.challenge.clone();
-    let diff = chal.difficulty_bits;
-
-    let nonce = tokio::task::spawn_blocking(move || {
-        solve_pow_challenge_blocking(&chal_str, diff, &cancel_worker, timeout)
-    })
-    .await
-    .map_err(|e| FrontendError::from(format!("PoW task join failed: {}", e)))??;
 
     if cancel_flag.load(Ordering::Relaxed) {
         return Err(FrontendError::with_code(
@@ -496,13 +851,18 @@ async fn complete_pow_registration_on_server(
     }
 
     emit_connect_progress(
+        state,
         app,
+        job_id,
         "registering",
         Some(canonical_url),
+        Some(register_url),
+        registration_gates,
         Some(chal.difficulty_bits),
         attempt,
         total,
         high_load_fallback || chal.difficulty_bits > POW_DIRECT_MAX_BITS,
+        is_starter_sync,
     );
 
     let msg =
@@ -538,17 +898,22 @@ async fn complete_pow_registration_on_server(
     .await
 }
 
+#[cfg(test)]
 struct SyncConnectAttemptGuard<'a> {
     state: &'a AppState,
+    job_id: u64,
     token: Arc<AtomicBool>,
 }
 
+#[cfg(test)]
 impl Drop for SyncConnectAttemptGuard<'_> {
     fn drop(&mut self) {
-        self.state.finish_sync_connect_attempt(&self.token);
+        let snap = self.state.get_sync_connect_status();
+        let _ = self.state.finish_sync_connect_job(self.job_id, &self.token, snap);
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn connect_sync_candidates_impl(
     raw_candidates: Vec<String>,
     exclude_urls: Vec<String>,
@@ -560,9 +925,11 @@ pub(crate) async fn connect_sync_candidates_impl(
     let auth = state.authorize_session(crate::state::RequiredAccess::Full, password.as_deref())?;
     let expected_generation = auth.generation();
     let pw = auth.pw().map(str::to_string);
-    let cancel_flag = state.begin_sync_connect_attempt();
+    let (job_id, cancel_flag) =
+        state.begin_sync_connect_job(FrontendSyncConnectStatus::default());
     let _attempt_guard = SyncConnectAttemptGuard {
         state,
+        job_id,
         token: Arc::clone(&cancel_flag),
     };
 
@@ -623,12 +990,38 @@ pub(crate) async fn connect_sync_candidates_impl(
     // Strict decentralized random selection (never compare or pick lowest PoW across servers).
     candidates.shuffle(&mut rand::rngs::OsRng);
 
+    connect_sync_candidates_ordered(
+        candidates,
+        &id_ctx,
+        is_starter_sync,
+        pw.as_deref(),
+        expected_generation,
+        job_id,
+        &cancel_flag,
+        state,
+        app,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn connect_sync_candidates_ordered(
+    candidates: Vec<String>,
+    id_ctx: &SyncIdentityContext,
+    is_starter_sync: bool,
+    password: Option<&str>,
+    expected_generation: u64,
+    job_id: u64,
+    cancel_flag: &Arc<AtomicBool>,
+    state: &AppState,
+    app: Option<&tauri::AppHandle>,
+) -> Result<FrontendPublicSyncInfo, FrontendError> {
     let client = sync_client::create_sync_probe_client();
     let total = candidates.len();
     let mut high_load_candidates: Vec<HighLoadCandidate> = Vec::new();
     let mut last_error: Option<FrontendError> = None;
 
-    // Pass 1: probe candidates in shuffled order, connecting only to <= POW_DIRECT_MAX_BITS (24).
+    // Pass 1: probe candidates in given order, connecting only to <= POW_DIRECT_MAX_BITS (24).
     for (idx, canonical_url) in candidates.iter().enumerate() {
         if cancel_flag.load(Ordering::Relaxed) {
             return Err(FrontendError::with_code(
@@ -641,13 +1034,18 @@ pub(crate) async fn connect_sync_candidates_impl(
         }
 
         emit_connect_progress(
+            state,
             app,
+            job_id,
             "probing",
             Some(canonical_url),
+            None,
+            &[],
             None,
             idx + 1,
             total,
             false,
+            is_starter_sync,
         );
 
         let info = match sync_client::fetch_sync_info(&client, canonical_url).await {
@@ -657,6 +1055,9 @@ pub(crate) async fn connect_sync_candidates_impl(
                 continue;
             }
         };
+        if info.revocation.is_some() {
+            continue;
+        }
         let norm_read_url = normalize_sync_url(&info.read_url);
         if sync_client::validate_sync_read_url(&norm_read_url).is_err() {
             continue;
@@ -667,6 +1068,7 @@ pub(crate) async fn connect_sync_candidates_impl(
         let Some(ref reg_url) = info.register_url else {
             continue;
         };
+        let (all_gates, _) = usable_registration_gates(&info);
         let supports_pow = info
             .registration
             .as_ref()
@@ -697,6 +1099,7 @@ pub(crate) async fn connect_sync_candidates_impl(
                     read_url: norm_read_url,
                     drop_pub: clean_drop_pub,
                     register_url: reg_url.clone(),
+                    registration_gates: all_gates,
                     difficulty_bits: info_bits,
                 });
                 continue;
@@ -710,15 +1113,17 @@ pub(crate) async fn connect_sync_candidates_impl(
             &norm_read_url,
             &clean_drop_pub,
             reg_url,
+            &all_gates,
             &id_ctx.master_seed,
-            pw.as_deref(),
+            password,
             is_starter_sync,
             POW_DIRECT_MAX_BITS,
             false,
             idx + 1,
             total,
+            job_id,
             expected_generation,
-            &cancel_flag,
+            cancel_flag,
             state,
             app,
         )
@@ -731,6 +1136,7 @@ pub(crate) async fn connect_sync_candidates_impl(
                     read_url: norm_read_url,
                     drop_pub: clean_drop_pub,
                     register_url: reg_url.clone(),
+                    registration_gates: all_gates,
                     difficulty_bits: POW_DIRECT_MAX_BITS + 1,
                 })
             }
@@ -770,13 +1176,18 @@ pub(crate) async fn connect_sync_candidates_impl(
             return Err(FrontendError::from("Wallet session locked".to_string()));
         }
         emit_connect_progress(
+            state,
             app,
+            job_id,
             "high_load_fallback",
             Some(&cand.canonical_url),
+            Some(&cand.register_url),
+            &cand.registration_gates,
             Some(cand.difficulty_bits),
             idx + 1,
             fb_total,
             true,
+            is_starter_sync,
         );
         match complete_pow_registration_on_server(
             &client,
@@ -784,15 +1195,17 @@ pub(crate) async fn connect_sync_candidates_impl(
             &cand.read_url,
             &cand.drop_pub,
             &cand.register_url,
+            &cand.registration_gates,
             &id_ctx.master_seed,
-            pw.as_deref(),
+            password,
             is_starter_sync,
             POW_FALLBACK_MAX_BITS,
             true,
             idx + 1,
             fb_total,
+            job_id,
             expected_generation,
-            &cancel_flag,
+            cancel_flag,
             state,
             app,
         )
@@ -1328,7 +1741,8 @@ mod tests {
         );
         svc2.unlock_session(pw, 600).unwrap();
         let state2 = crate::test_support::create_test_state(svc2);
-        let cancel_tok = state2.begin_sync_connect_attempt();
+        let (job_id, cancel_tok) =
+            state2.begin_sync_connect_job(FrontendSyncConnectStatus::default());
         // Bump generation while simulating mid-PoW session switch before save_public_sync_with_metadata_for_generation_impl
         let stale_gen = state2.current_session_generation();
         state2.session_generation.fetch_add(1, Ordering::SeqCst);
@@ -1338,6 +1752,7 @@ mod tests {
             "https://unused.example.org/d",
             &"aa".repeat(32),
             "https://unused.example.org/register",
+            &[],
             &[0x11; 32],
             Some(pw),
             true,
@@ -1345,6 +1760,7 @@ mod tests {
             false,
             1,
             1,
+            job_id,
             stale_gen,
             &cancel_tok,
             &state2,
@@ -1352,7 +1768,11 @@ mod tests {
         )
         .await
         .unwrap_err();
-        state2.finish_sync_connect_attempt(&cancel_tok);
+        assert!(state2.finish_sync_connect_job(
+            job_id,
+            &cancel_tok,
+            FrontendSyncConnectStatus::default(),
+        ));
         assert!(
             err.message.contains("locked"),
             "Expected session lock/change error, got: {err:?}"
@@ -1364,5 +1784,100 @@ mod tests {
             policy.public_syncs.is_empty(),
             "No public sync may be written after session switch"
         );
+    }
+
+    #[test]
+    fn solve_pow_prehashed_matches_naive_sha256_and_enforces_expiry_margin() {
+        let cancel = AtomicBool::new(false);
+        let challenge = "abc123-challenge";
+        let bits = 10u8;
+        let nonce = solve_pow_challenge_blocking_with_expiry(
+            challenge,
+            bits,
+            Some(current_unix_secs() + POW_EXPIRY_SAFETY_MARGIN_SECS + 60),
+            &cancel,
+            Duration::from_secs(5),
+        )
+        .expect("should solve low-difficulty challenge");
+
+        // Independent naive SHA-256 verification
+        let digest = Sha256::digest(format!("{challenge}:{nonce}").as_bytes());
+        assert!(
+            leading_zero_bits(&digest) >= bits,
+            "nonce {nonce} did not satisfy {bits} leading zero bits"
+        );
+
+        // Inside the expiry safety margin -> must abort with error.sync.powChallengeExpired
+        let err = solve_pow_challenge_blocking_with_expiry(
+            challenge,
+            bits,
+            Some(current_unix_secs() + POW_EXPIRY_SAFETY_MARGIN_SECS - 1),
+            &cancel,
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "error.sync.powChallengeExpired");
+    }
+
+    #[test]
+    fn usable_registration_gates_filters_unusable_pow_while_keeping_other_gates() {
+        let info = sync_client::SyncServerInfo {
+            protocol_version: Some(1),
+            drop_pub: "aa".repeat(32),
+            read_url: "https://s.example.org/d".to_string(),
+            register_url: Some("https://s.example.org/register".to_string()),
+            channels: vec!["post".to_string()],
+            revocation: None,
+            lock: None,
+            registration: Some(sync_client::SyncServerRegistrationInfo {
+                gates: vec![" Email ".to_string(), "POW".to_string(), "code".to_string()],
+                pow_difficulty_bits: Some(POW_HARD_REJECT_BITS),
+            }),
+        };
+        let (gates, bits) = crate::services::sync_engine::channel_reader::usable_registration_gates(&info);
+        assert_eq!(gates, vec!["email".to_string(), "code".to_string()]);
+        assert_eq!(bits, Some(POW_HARD_REJECT_BITS));
+    }
+
+    #[test]
+    fn sync_connect_job_lifecycle_supersedes_cancels_resets_and_throttles_recheck() {
+        let dir = make_temp_dir("sync_connect_job_lifecycle");
+        let (svc, _) = human_money_core::test_utils::setup_service_with_profile(
+            &dir.0,
+            &human_money_core::test_utils::ACTORS.alice,
+            "Alice",
+            "pw",
+        );
+        let state = crate::test_support::create_test_state(svc);
+        let (job1, tok1) = state.begin_sync_connect_job(FrontendSyncConnectStatus {
+            phase: "solving_pow".to_string(),
+            server_host: Some("first.example.org".to_string()),
+            ..Default::default()
+        });
+        assert!(!tok1.load(Ordering::SeqCst));
+        assert_eq!(state.get_sync_connect_status().job_id, job1);
+
+        // Starting job2 supersedes and cancels job1
+        let (job2, tok2) = state.begin_sync_connect_job(FrontendSyncConnectStatus {
+            phase: "solving_pow".to_string(),
+            server_host: Some("second.example.org".to_string()),
+            ..Default::default()
+        });
+        assert!(job2 > job1);
+        assert!(tok1.load(Ordering::SeqCst));
+        assert!(!tok2.load(Ordering::SeqCst));
+
+        // Explicit cancel marks job2 token
+        let cancelled = state.cancel_active_sync_connect();
+        assert_eq!(cancelled.as_ref().map(|s| s.phase.as_str()), Some("cancelled"));
+        assert!(tok2.load(Ordering::SeqCst));
+
+        // Logout reset clears status back to idle
+        state.reset_sync_connect_on_logout();
+        assert_eq!(state.get_sync_connect_status().phase, "idle");
+
+        // Recheck throttle allows first call and rejects immediate second call
+        assert!(state.try_acquire_pending_auth_recheck_slot(Duration::from_secs(10)));
+        assert!(!state.try_acquire_pending_auth_recheck_slot(Duration::from_secs(10)));
     }
 }

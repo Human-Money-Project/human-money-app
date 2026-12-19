@@ -775,6 +775,19 @@ pub struct FrontendPublicSyncInfo {
     pub registration_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_ttl_days: Option<u32>,
+    #[serde(default)]
+    pub registration_gates: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pow_difficulty_bits: Option<u8>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendSyncConnectCandidate {
+    pub primary: FrontendPublicSyncInfo,
+    #[serde(default)]
+    pub fallback_urls: Vec<String>,
+    pub total_candidates: usize,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -865,15 +878,47 @@ pub enum FrontendProbeSyncOrListResult {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct FrontendSyncConnectProgressEvent {
+pub struct FrontendSyncConnectStatus {
+    pub job_id: u64,
     pub phase: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub register_url: Option<String>,
+    #[serde(default)]
+    pub registration_gates: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub difficulty_bits: Option<u8>,
     pub attempt: usize,
     pub total: usize,
     pub high_load_fallback: bool,
+    pub is_starter_sync: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+}
+
+impl Default for FrontendSyncConnectStatus {
+    fn default() -> Self {
+        Self {
+            job_id: 0,
+            phase: "idle".to_string(),
+            server_host: None,
+            write_url: None,
+            register_url: None,
+            registration_gates: Vec::new(),
+            difficulty_bits: None,
+            attempt: 0,
+            total: 0,
+            high_load_fallback: false,
+            is_starter_sync: false,
+            error_code: None,
+            error_message: None,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]

@@ -8,6 +8,7 @@ import { recoveryService } from '../../services/recoveryService';
 import { cleanSeedText } from '../../utils/seedUtils';
 import { translateError } from '../../utils/errorHelper';
 import { extractHumocoDeepLink } from '../../utils/humocoFileClassifier';
+import { useSensitiveScreenGuard } from '../../hooks/useSensitiveScreenGuard';
 import { Input } from '../ui/Input';
 import { HelpIcon } from '../ui/HelpIcon';
 import { AdvancedDisclosure } from '../ui/AdvancedDisclosure';
@@ -83,6 +84,7 @@ export const SeedPhraseInput: React.FC<SeedPhraseInputProps> = ({
     idPrefix = 'seed',
 }) => {
     const { t, i18n } = useTranslation();
+    useSensitiveScreenGuard(true);
 
     const restoredWords = (initialValue?.mnemonic || '').trim().split(/\s+/).filter(Boolean);
     const initialCount: 12 | 24 =

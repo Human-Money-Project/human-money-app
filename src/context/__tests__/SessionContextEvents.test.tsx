@@ -371,7 +371,7 @@ describe('SessionContext Tauri event bridge', () => {
     );
 
     await waitFor(() => {
-      expect(eventListeners.size).toBe(6);
+      expect(eventListeners.size).toBe(7);
     });
 
     unmount();

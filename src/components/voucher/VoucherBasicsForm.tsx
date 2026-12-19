@@ -1,6 +1,6 @@
 // src/components/voucher/VoucherBasicsForm.tsx
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Coins, AlertCircle, AlertTriangle, FlaskConical, FileSignature, Clock, ShieldCheck, WifiOff } from "lucide-react";
 import { Card } from "../ui/Card";
@@ -11,6 +11,12 @@ import { Disclosure } from "../ui/Disclosure";
 import { VoucherStandardInfo, VoucherStandardDefinition, LockProtectionOverviewDto, LockServerItemDto } from "../../types";
 import { getStandardShortSummary } from "../../hooks/useVoucherCreation";
 import { translateSignatureRole } from "../../utils/signatureHints";
+import { formatIsoDuration } from "../../utils/standardI18n";
+import {
+    getUnitInputBounds,
+    getValidityDurationBounds,
+    validateValidityDuration,
+} from "../../utils/validityDuration";
 
 function extractServerHost(writeUrl: string): string {
     try {
@@ -40,6 +46,7 @@ interface VoucherBasicsFormProps {
     errors: Record<string, boolean>;
     standardRef: React.RefObject<HTMLSelectElement | null>;
     amountRef: React.RefObject<HTMLInputElement | null>;
+    validityRef?: React.RefObject<HTMLDivElement | null>;
     parsedStandard?: VoucherStandardDefinition | null;
     onManageStandards?: () => void;
     onSetupPostbox?: () => void;
@@ -71,6 +78,7 @@ export function VoucherBasicsForm({
     errors,
     standardRef,
     amountRef,
+    validityRef,
     parsedStandard,
     onManageStandards,
     onSetupPostbox,
@@ -83,6 +91,13 @@ export function VoucherBasicsForm({
 }: VoucherBasicsFormProps) {
     const { t, i18n } = useTranslation();
     const [isLockPickerOpen, setIsLockPickerOpen] = useState(false);
+    const [isValidityOpen, setIsValidityOpen] = useState(false);
+
+    useEffect(() => {
+        if (errors.validity) {
+            setIsValidityOpen(true);
+        }
+    }, [errors.validity]);
 
     const additionalSignaturesRange = parsedStandard?.immutable?.issuance?.additionalSignaturesRange;
     const minGuarantors = additionalSignaturesRange && additionalSignaturesRange[0] !== undefined ? additionalSignaturesRange[0] : 0;
@@ -110,30 +125,83 @@ export function VoucherBasicsForm({
                 ? t("voucher.basics.months")
                 : t("voucher.basics.days");
 
+    const validityBounds = getValidityDurationBounds(parsedStandard);
+    const validityCheck = validateValidityDuration(validityValue, validityUnit, validityBounds);
+    const unitInputBounds = getUnitInputBounds(validityUnit, validityBounds);
+    const formattedMinValidity = validityBounds.min
+        ? formatIsoDuration(validityBounds.min.raw, t)
+        : null;
+    const formattedMaxValidity = validityBounds.max
+        ? formatIsoDuration(validityBounds.max.raw, t)
+        : null;
+    const hasValidityError = Boolean(errors.validity || !validityCheck.valid);
+
+    const validityRangeHint =
+        formattedMinValidity && formattedMaxValidity
+            ? t('voucher.basics.validityRangeHint', {
+                  min: formattedMinValidity,
+                  max: formattedMaxValidity,
+              })
+            : formattedMinValidity
+              ? t('voucher.basics.validityMinHint', { min: formattedMinValidity })
+              : formattedMaxValidity
+                ? t('voucher.basics.validityMaxHint', { max: formattedMaxValidity })
+                : null;
+
+    const validityErrorMessage = !validityCheck.valid
+        ? validityValue < 1 || !Number.isInteger(validityValue)
+            ? t('voucher.basics.validityPositiveError')
+            : validityCheck.reason === 'too_short' && formattedMinValidity
+              ? t('voucher.basics.validityTooShortError', { min: formattedMinValidity })
+              : validityCheck.reason === 'too_long' && formattedMaxValidity
+                ? t('voucher.basics.validityTooLongError', { max: formattedMaxValidity })
+                : t('error.voucher.validityTooLong')
+        : null;
+
     const validitySection = (
         <Disclosure
+            ref={validityRef}
+            open={isValidityOpen}
+            onOpenChange={setIsValidityOpen}
+            indicatorDot={hasValidityError}
             title={
                 <span className="text-xs font-bold text-theme-secondary">
                     {t('voucher.basics.validityDuration')}
                 </span>
             }
-            subtitle={`${validityValue} ${validityUnitLabel}`}
+            subtitle={validityValue > 0 ? `${validityValue} ${validityUnitLabel}` : '—'}
             icon={<Clock size={14} className="text-theme-primary" />}
             toggleTestId="voucher-validity-toggle"
             contentTestId="voucher-validity-content"
-            className="border border-theme-subtle rounded-2xl overflow-hidden bg-white/50"
+            className={`border rounded-2xl overflow-hidden bg-white/50 transition-all ${
+                hasValidityError
+                    ? 'border-rose-500 ring-2 ring-rose-500/20'
+                    : 'border-theme-subtle'
+            }`}
             buttonClassName="w-full flex items-center justify-between gap-3 p-3.5 bg-slate-50/70 hover:bg-slate-100/70 transition-colors text-left cursor-pointer"
-            contentClassName="p-3.5 border-t border-theme-subtle bg-white"
+            contentClassName="p-3.5 border-t border-theme-subtle bg-white space-y-2"
         >
             <div className="flex gap-2">
-                <Input 
-                    type="number" 
-                    value={validityValue} 
-                    onChange={(e) => onValidityValueChange(parseInt(e.target.value, 10) || 0)}
-                    className="w-1/2 font-bold text-sm"
+                <Input
+                    type="number"
+                    data-testid="voucher-validity-input"
+                    min={unitInputBounds.min}
+                    max={unitInputBounds.max}
+                    value={validityValue === 0 ? '' : validityValue}
+                    onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        if (!raw) {
+                            onValidityValueChange(0);
+                            return;
+                        }
+                        const parsed = Number.parseInt(raw, 10);
+                        onValidityValueChange(Number.isNaN(parsed) ? 0 : parsed);
+                    }}
+                    className={`w-1/2 font-bold text-sm ${hasValidityError ? 'border-rose-500' : ''}`}
                 />
-                <select 
-                    value={validityUnit} 
+                <select
+                    data-testid="voucher-validity-unit-select"
+                    value={validityUnit}
                     onChange={(e) => onValidityUnitChange(e.target.value as "Y" | "M" | "D")}
                     className="w-1/2 bg-white border border-theme-subtle rounded-xl px-4 py-3 text-sm font-bold text-theme-secondary focus:ring-2 focus:ring-theme-primary/10 outline-none shadow-inner-soft appearance-none transition-all"
                 >
@@ -142,6 +210,23 @@ export function VoucherBasicsForm({
                     <option value="D">{validityValue === 1 ? t('voucher.basics.day', 'Tag') : t('voucher.basics.days')}</option>
                 </select>
             </div>
+            {validityRangeHint && (
+                <p
+                    data-testid="voucher-validity-range-hint"
+                    className="text-[11px] text-theme-light leading-snug"
+                >
+                    {validityRangeHint}
+                </p>
+            )}
+            {validityErrorMessage && (
+                <p
+                    data-testid="voucher-validity-error"
+                    role="alert"
+                    className="text-[11px] font-semibold text-rose-700 leading-snug"
+                >
+                    {validityErrorMessage}
+                </p>
+            )}
         </Disclosure>
     );
 
@@ -683,7 +768,7 @@ export function VoucherBasicsForm({
                                 className={`font-bold text-sm ${errors.amount ? 'border-rose-500' : ''}`}
                             />
                         </div>
-                        <Advanced>{validitySection}</Advanced>
+                        {errors.validity ? validitySection : <Advanced>{validitySection}</Advanced>}
                     </div>
                 </div>
                 

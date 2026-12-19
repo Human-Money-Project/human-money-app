@@ -78,8 +78,69 @@ const SUPPORTED_LAUNCH_FILE_EXTENSIONS: &[&str] = &[
 ];
 
 const MAX_LAUNCH_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_NATIVE_DROP_PATHS: usize = 16;
 pub(crate) const INCOMING_LAUNCH_SUBDIR: &str = "incoming_launch";
 const INCOMING_LAUNCH_ORPHAN_TTL_SECS: u64 = 24 * 60 * 60;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum NativeFileDropEvent {
+    Enter,
+    Leave,
+    Drop {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(rename = "deepLink", skip_serializing_if = "Option::is_none")]
+        deep_link: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rejection: Option<&'static str>,
+    },
+}
+
+pub(crate) fn classify_native_drop_paths(
+    paths: &[std::path::PathBuf],
+    max_bytes: u64,
+) -> Option<NativeFileDropEvent> {
+    if paths.is_empty() {
+        return None;
+    }
+    let mut first_rejection: Option<&'static str> = None;
+    for path in paths.iter().take(MAX_NATIVE_DROP_PATHS) {
+        if let Some(raw) = path.to_str() {
+            let trimmed = raw.trim();
+            if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("humoco://") {
+                return Some(NativeFileDropEvent::Drop {
+                    path: None,
+                    deep_link: Some(trimmed.to_string()),
+                    rejection: None,
+                });
+            }
+        }
+        match std::fs::metadata(path) {
+            Err(_) => {
+                first_rejection.get_or_insert("unreadable");
+            }
+            Ok(meta) if !meta.is_file() => {
+                first_rejection.get_or_insert("not_a_file");
+            }
+            Ok(meta) if meta.len() > max_bytes => {
+                first_rejection.get_or_insert("too_large");
+            }
+            Ok(_) => {
+                return Some(NativeFileDropEvent::Drop {
+                    path: Some(path.to_string_lossy().to_string()),
+                    deep_link: None,
+                    rejection: None,
+                });
+            }
+        }
+    }
+    Some(NativeFileDropEvent::Drop {
+        path: None,
+        deep_link: None,
+        rejection: first_rejection.or(Some("unreadable")),
+    })
+}
 
 fn has_supported_launch_extension(path: &std::path::Path) -> bool {
     path.extension()
@@ -886,8 +947,10 @@ pub fn run() {
             probe_public_sync,
             probe_sync_or_list,
             save_public_sync,
-            connect_starter_sync,
-            connect_sync_from_list,
+            probe_sync_connect_candidate,
+            start_background_pow_connect,
+            get_sync_connect_status,
+            recheck_pending_public_syncs,
             cancel_sync_connect,
             remove_public_sync,
             delete_public_sync_account,
@@ -934,6 +997,51 @@ pub fn run() {
             check_for_updates,
             download_verified_update,
         ])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(drag_event) = event {
+                let target_label = window.label();
+                match drag_event {
+                    tauri::DragDropEvent::Enter { paths, .. } => {
+                        if !paths.is_empty() {
+                            let _ = window.emit_to(
+                                target_label,
+                                "humoco://native-file-drop",
+                                NativeFileDropEvent::Enter,
+                            );
+                        }
+                    }
+                    tauri::DragDropEvent::Leave => {
+                        let _ = window.emit_to(
+                            target_label,
+                            "humoco://native-file-drop",
+                            NativeFileDropEvent::Leave,
+                        );
+                    }
+                    tauri::DragDropEvent::Drop { paths, .. } => {
+                        if let Some(payload) =
+                            classify_native_drop_paths(paths, MAX_LAUNCH_FILE_BYTES)
+                        {
+                            if let NativeFileDropEvent::Drop {
+                                path: Some(ref file_path),
+                                ..
+                            } = payload
+                            {
+                                if let Some(scope) = window.try_fs_scope() {
+                                    let _ = scope.allow_file(std::path::Path::new(file_path));
+                                }
+                            }
+                            let _ = window.emit_to(
+                                target_label,
+                                "humoco://native-file-drop",
+                                payload,
+                            );
+                        }
+                    }
+                    tauri::DragDropEvent::Over { .. } => {}
+                    _ => {}
+                }
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
@@ -1292,6 +1400,88 @@ mod launch_tests {
         super::delete_staged_incoming_launch_file(cache_dir, &collected[0]);
         assert!(!valid_a.exists());
         assert!(valid_b.is_file());
+    }
+
+    #[test]
+    fn test_classify_native_drop_paths_validates_files_caps_and_deep_links() {
+        // Empty slice is ignored (macOS spurious empty Drop guard)
+        assert!(super::classify_native_drop_paths(&[], MAX_LAUNCH_FILE_BYTES).is_none());
+
+        let dir = TempDirGuard(
+            std::env::temp_dir().join(format!("native-drop-{}", uuid::Uuid::new_v4())),
+        );
+        std::fs::create_dir_all(&dir.0).unwrap();
+
+        let sub_dir = dir.0.join("folder.transfer");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+
+        let too_large = dir.0.join("huge.transfer");
+        std::fs::File::create(&too_large)
+            .unwrap()
+            .set_len(MAX_LAUNCH_FILE_BYTES + 1)
+            .unwrap();
+
+        let valid_file = dir.0.join("ok.transfer");
+        std::fs::write(&valid_file, b"{}").unwrap();
+
+        // Directory rejected
+        assert_eq!(
+            super::classify_native_drop_paths(std::slice::from_ref(&sub_dir), MAX_LAUNCH_FILE_BYTES),
+            Some(super::NativeFileDropEvent::Drop {
+                path: None,
+                deep_link: None,
+                rejection: Some("not_a_file"),
+            })
+        );
+
+        // Oversized file rejected
+        assert_eq!(
+            super::classify_native_drop_paths(
+                std::slice::from_ref(&too_large),
+                MAX_LAUNCH_FILE_BYTES
+            ),
+            Some(super::NativeFileDropEvent::Drop {
+                path: None,
+                deep_link: None,
+                rejection: Some("too_large"),
+            })
+        );
+
+        // Skips invalid leading entry and accepts valid file within cap
+        assert_eq!(
+            super::classify_native_drop_paths(
+                &[sub_dir.clone(), valid_file.clone()],
+                MAX_LAUNCH_FILE_BYTES
+            ),
+            Some(super::NativeFileDropEvent::Drop {
+                path: Some(valid_file.to_string_lossy().to_string()),
+                deep_link: None,
+                rejection: None,
+            })
+        );
+
+        // Capped at MAX_NATIVE_DROP_PATHS: valid file after cap is ignored
+        let mut capped = vec![sub_dir.clone(); super::MAX_NATIVE_DROP_PATHS];
+        capped.push(valid_file.clone());
+        assert_eq!(
+            super::classify_native_drop_paths(&capped, MAX_LAUNCH_FILE_BYTES),
+            Some(super::NativeFileDropEvent::Drop {
+                path: None,
+                deep_link: None,
+                rejection: Some("not_a_file"),
+            })
+        );
+
+        // humoco:// URI-list forwarded as deep link
+        let deep = std::path::PathBuf::from("  HUMOCO://pay?to=did:key:abc  ");
+        assert_eq!(
+            super::classify_native_drop_paths(std::slice::from_ref(&deep), MAX_LAUNCH_FILE_BYTES),
+            Some(super::NativeFileDropEvent::Drop {
+                path: None,
+                deep_link: Some("HUMOCO://pay?to=did:key:abc".to_string()),
+                rejection: None,
+            })
+        );
     }
 }
 

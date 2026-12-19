@@ -1704,6 +1704,23 @@ async fn probe_public_sync_capabilities(
     authorized_channels
 }
 
+pub(crate) fn usable_registration_gates(
+    info: &sync_client::SyncServerInfo,
+) -> (Vec<String>, Option<u8>) {
+    let Some(ref reg) = info.registration else {
+        return (Vec::new(), None);
+    };
+    let bits = reg.pow_difficulty_bits;
+    let pow_too_hard = bits.is_some_and(|b| b >= super::starter_sync::POW_HARD_REJECT_BITS);
+    let gates: Vec<String> = reg
+        .gates
+        .iter()
+        .map(|g| g.trim().to_ascii_lowercase())
+        .filter(|g| !(g.is_empty() || (pow_too_hard && g == "pow")))
+        .collect();
+    (gates, bits)
+}
+
 pub async fn probe_public_sync_impl(
     url: String,
     password: Option<String>,
@@ -1784,13 +1801,14 @@ pub async fn probe_public_sync_impl(
         (String::new(), Vec::new())
     };
 
-    let registration_mode = info.registration.as_ref().and_then(|r| {
-        if r.gates.iter().any(|g| g == "pow") {
-            Some("pow".to_string())
-        } else {
-            None
-        }
-    });
+    let (registration_gates, pow_difficulty_bits) = usable_registration_gates(&info);
+    let registration_mode = if registration_gates.iter().any(|g| g == "pow") {
+        Some("pow".to_string())
+    } else if registration_gates.iter().any(|g| g == "email") {
+        Some("email".to_string())
+    } else {
+        None
+    };
 
     Ok(FrontendPublicSyncInfo {
         write_url: canonical_url,
@@ -1802,6 +1820,8 @@ pub async fn probe_public_sync_impl(
         is_starter_sync: false,
         registration_mode,
         backup_ttl_days: None,
+        registration_gates,
+        pow_difficulty_bits,
     })
 }
 
@@ -2226,7 +2246,7 @@ pub async fn save_public_sync_with_metadata_for_generation_impl(
                         let existing = &mut policy.public_syncs[pos];
                         if metadata.is_none() {
                             stored.is_starter_sync = existing.is_starter_sync;
-                            if stored.registration_mode.is_none() {
+                            if existing.registration_mode.is_some() {
                                 stored.registration_mode = existing.registration_mode.clone();
                             }
                             if stored.backup_ttl_days.is_none() {
@@ -2317,6 +2337,11 @@ pub async fn save_public_sync_with_metadata_for_generation_impl(
         let _ = enqueue_guardian_locator_updates_if_configured(state, &auth.token, pw).await;
     }
 
+    let (registration_gates, pow_difficulty_bits) = info_opt
+        .as_ref()
+        .map(usable_registration_gates)
+        .unwrap_or_default();
+
     Ok(FrontendPublicSyncInfo {
         write_url: canonical_url,
         read_url: norm_read_url,
@@ -2327,7 +2352,190 @@ pub async fn save_public_sync_with_metadata_for_generation_impl(
         is_starter_sync: final_is_starter,
         registration_mode: detected_reg_mode,
         backup_ttl_days: final_backup_ttl_days,
+        registration_gates,
+        pow_difficulty_bits,
     })
+}
+
+fn emit_sync_status_updated_event(app: Option<&tauri::AppHandle>) {
+    use tauri::Emitter;
+    if let Some(app_handle) = app {
+        let _ = app_handle.emit("humoco://sync-status-updated", serde_json::Value::Null);
+    }
+}
+
+pub async fn recheck_pending_public_syncs_impl(
+    state: &AppState,
+    app: Option<&tauri::AppHandle>,
+) -> Result<Vec<FrontendPublicSyncInfo>, FrontendError> {
+    const PENDING_RECHECK_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(10);
+    const MAX_PENDING_RECHECK_PER_PASS: usize = 5;
+
+    let auth = state.authorize_session(crate::state::RequiredAccess::Unlocked, None)?;
+    let expected_generation = auth.generation();
+
+    let Some((id_ctx, pending)) = state.with_session_required(
+        &auth.token,
+        "Wallet session changed before pending public sync re-check",
+        |service| {
+            if !service.is_session_active() {
+                return Ok(None);
+            }
+            let policy = state
+                .get_or_load_security_policy(service, None)
+                .map_err(FrontendError::from)?;
+            let pending: Vec<crate::settings::StoredPublicSync> = policy
+                .public_syncs
+                .into_iter()
+                .filter(|ps| {
+                    ps.status.eq_ignore_ascii_case("pending_auth")
+                        && !is_endpoint_revoked(&ps.status)
+                })
+                .take(MAX_PENDING_RECHECK_PER_PASS)
+                .collect();
+            if pending.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some((
+                SyncIdentityContext::from_service(service, None)?,
+                pending,
+            )))
+        },
+    )?
+    else {
+        return Ok(Vec::new());
+    };
+
+    if !state.try_acquire_pending_auth_recheck_slot(PENDING_RECHECK_COOLDOWN) {
+        return Ok(Vec::new());
+    }
+
+    let client = sync_client::create_sync_probe_client();
+    let mut activated = Vec::new();
+    for ps in pending {
+        if !state.is_generation_current(expected_generation) {
+            break;
+        }
+        let canonical_url = match humoco_market::canonicalize_write_url(&ps.write_url) {
+            Ok(u) => u,
+            Err(_) => continue,
+        };
+        if state.is_origin_cooling_down(&canonical_url, std::time::Instant::now()) {
+            continue;
+        }
+        let Ok(clean_drop_pub) = canonical_drop_pub_hex(&ps.drop_pub) else {
+            continue;
+        };
+        let pubkey = if !ps.access_pubkey.trim().is_empty() {
+            ps.access_pubkey.trim().to_ascii_lowercase()
+        } else if let Ok(stealth_pk) =
+            humoco_market::derive_member_stealth_pubkey(&id_ctx.my_ed_sk, &clean_drop_pub)
+        {
+            stealth_pk
+        } else {
+            continue;
+        };
+
+        let mut is_now_authorized = sync_client::head_slot_capability(
+            &client,
+            &canonical_url,
+            &pubkey,
+            "post",
+        )
+        .await
+        .is_ok_and(|cap| cap.authorized);
+
+        if !is_now_authorized && state.is_generation_current(expected_generation) {
+            is_now_authorized = sync_client::head_slot_capability(
+                &client,
+                &canonical_url,
+                &pubkey,
+                "card",
+            )
+            .await
+            .is_ok_and(|cap| cap.authorized);
+        }
+
+        if !is_now_authorized || !state.is_generation_current(expected_generation) {
+            continue;
+        }
+
+        let authorized_channels = probe_public_sync_capabilities(
+            &client,
+            &canonical_url,
+            &pubkey,
+            state,
+            &auth.token,
+            None,
+        )
+        .await;
+        if authorized_channels.is_empty() || !state.is_generation_current(expected_generation) {
+            continue;
+        }
+
+        let updated_opt = state.with_session_required(
+            &auth.token,
+            "Wallet session changed before activating public sync",
+            |service| {
+                let mut policy = state
+                    .get_or_load_security_policy(service, None)
+                    .map_err(FrontendError::from)?;
+                let Some(entry) = policy.public_syncs.iter_mut().find(|d| {
+                    normalize_sync_url(&d.write_url) == canonical_url
+                        && d.status.eq_ignore_ascii_case("pending_auth")
+                        && drop_pub_matches(&d.drop_pub, &clean_drop_pub)
+                }) else {
+                    return Ok(None);
+                };
+                entry.enabled = true;
+                entry.status = "active".to_string();
+                entry.authorized_channels = authorized_channels.clone();
+                if entry.access_pubkey.trim().is_empty() {
+                    entry.access_pubkey = pubkey.clone();
+                }
+                let info = FrontendPublicSyncInfo {
+                    write_url: canonical_url.clone(),
+                    read_url: entry.read_url.clone(),
+                    drop_pub: clean_drop_pub.clone(),
+                    register_url: entry.register_url.clone(),
+                    access_pubkey: entry.access_pubkey.clone(),
+                    authorized_channels: entry.authorized_channels.clone(),
+                    is_starter_sync: entry.is_starter_sync,
+                    registration_mode: entry.registration_mode.clone(),
+                    backup_ttl_days: entry.backup_ttl_days,
+                    registration_gates: Vec::new(),
+                    pow_difficulty_bits: None,
+                };
+                let policy_for_reachability = policy.clone();
+                let mut batch = ProfileBatchCommit::new();
+                batch.security_policy(policy);
+                batch
+                    .commit(state, service, None)
+                    .map_err(FrontendError::from)?;
+                state.update_public_sync_reachability(
+                    service,
+                    &[(canonical_url.clone(), false)],
+                    Some(&policy_for_reachability),
+                );
+                Ok(Some(info))
+            },
+        )?;
+        if let Some(saved) = updated_opt {
+            activated.push(saved);
+        }
+    }
+
+    if !activated.is_empty() && state.is_generation_current(expected_generation) {
+        state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+            market: true,
+            post: true,
+            sync_backup: true,
+            ..Default::default()
+        });
+        emit_sync_status_updated_event(app);
+    }
+
+    Ok(activated)
 }
 
 pub(crate) async fn finalize_public_sync_local_removal_for_session(

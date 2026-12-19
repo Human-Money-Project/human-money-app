@@ -156,11 +156,19 @@ pub struct AppState {
     pub sync_coordinator_wake: std::sync::Arc<tokio::sync::Notify>,
     pub intent_reconciliation_wake: std::sync::Arc<tokio::sync::Notify>,
     pub intent_reconciliation_in_flight: std::sync::Arc<Mutex<std::collections::HashSet<String>>>,
-    pub sync_connect_cancel: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+    pub sync_connect_state: Mutex<ActiveSyncConnectState>,
+    pub last_pending_auth_recheck: Mutex<Option<std::time::Instant>>,
     pub local_peer_host: Mutex<Option<crate::services::local_peer::ActiveLocalPeerHostHandle>>,
     pub(in crate::state) session_lock_dir: Option<std::path::PathBuf>,
     pub(in crate::state) active_profile_lock: Mutex<Option<ProfileSessionLock>>,
     pub(in crate::state) one_shot_pin_grant: Mutex<Option<OneShotPinGrant>>,
+}
+
+#[derive(Default)]
+pub struct ActiveSyncConnectState {
+    pub job_id: u64,
+    pub cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub status: crate::models::FrontendSyncConnectStatus,
 }
 
 impl AppState {
@@ -189,7 +197,8 @@ impl AppState {
             intent_reconciliation_in_flight: std::sync::Arc::new(Mutex::new(
                 std::collections::HashSet::new(),
             )),
-            sync_connect_cancel: Mutex::new(None),
+            sync_connect_state: Mutex::new(ActiveSyncConnectState::default()),
+            last_pending_auth_recheck: Mutex::new(None),
             local_peer_host: Mutex::new(None),
             session_lock_dir: None,
             active_profile_lock: Mutex::new(None),
@@ -197,45 +206,129 @@ impl AppState {
         }
     }
 
-    /// Cancels any previous in-flight starter/list connect attempt and returns a fresh per-attempt flag.
-    pub fn begin_sync_connect_attempt(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    /// Cancels any previous in-flight starter/list/public connect job and starts a new tracked job.
+    pub fn begin_sync_connect_job(
+        &self,
+        initial: crate::models::FrontendSyncConnectStatus,
+    ) -> (u64, std::sync::Arc<std::sync::atomic::AtomicBool>) {
         let token = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut guard = self
-            .sync_connect_cancel
+            .sync_connect_state
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if let Some(prev) = guard.replace(std::sync::Arc::clone(&token)) {
+        if let Some(prev) = guard.cancel_flag.replace(std::sync::Arc::clone(&token)) {
             prev.store(true, std::sync::atomic::Ordering::SeqCst);
         }
-        token
+        guard.job_id = guard.job_id.saturating_add(1);
+        let job_id = guard.job_id;
+        let mut status = initial;
+        status.job_id = job_id;
+        guard.status = status;
+        (job_id, token)
     }
 
-    /// Signals cancellation for whichever starter/list connect attempt is currently active.
-    pub fn cancel_active_sync_connect(&self) {
-        let guard = self
-            .sync_connect_cancel
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(active) = guard.as_ref() {
-            active.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-
-    /// Clears the active cancel token slot only if it still points to `token`.
-    pub fn finish_sync_connect_attempt(
+    /// Updates status only if `job_id` is still the latest active job.
+    pub fn update_sync_connect_status(
         &self,
-        token: &std::sync::Arc<std::sync::atomic::AtomicBool>,
-    ) {
+        job_id: u64,
+        status: crate::models::FrontendSyncConnectStatus,
+    ) -> bool {
         let mut guard = self
-            .sync_connect_cancel
+            .sync_connect_state
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        if guard.job_id != job_id {
+            return false;
+        }
+        let mut next = status;
+        next.job_id = job_id;
+        guard.status = next;
+        true
+    }
+
+    /// Marks `job_id` terminal and clears its cancel flag if it is still the latest job.
+    pub fn finish_sync_connect_job(
+        &self,
+        job_id: u64,
+        token: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+        final_status: crate::models::FrontendSyncConnectStatus,
+    ) -> bool {
+        let mut guard = self
+            .sync_connect_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.job_id != job_id {
+            return false;
+        }
         if guard
+            .cancel_flag
             .as_ref()
             .is_some_and(|active| std::sync::Arc::ptr_eq(active, token))
         {
-            *guard = None;
+            guard.cancel_flag = None;
         }
+        let mut next = final_status;
+        next.job_id = job_id;
+        guard.status = next;
+        true
+    }
+
+    /// Signals cancellation for the currently active sync connect job, if any,
+    /// and returns the resulting cancelled status snapshot.
+    pub fn cancel_active_sync_connect(&self) -> Option<crate::models::FrontendSyncConnectStatus> {
+        let mut guard = self
+            .sync_connect_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(active) = guard.cancel_flag.take() {
+            active.store(true, std::sync::atomic::Ordering::SeqCst);
+            guard.status.phase = "cancelled".to_string();
+            guard.status.error_code = Some("error.sync.cancelled".to_string());
+            guard.status.error_message = Some("Sync connection cancelled".to_string());
+            return Some(guard.status.clone());
+        }
+        None
+    }
+
+    /// Aborts any active sync connect job and resets status to idle on logout.
+    pub fn reset_sync_connect_on_logout(&self) {
+        let mut guard = self
+            .sync_connect_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(active) = guard.cancel_flag.take() {
+            active.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        guard.job_id = guard.job_id.saturating_add(1);
+        guard.status = crate::models::FrontendSyncConnectStatus::default();
+        drop(guard);
+        *self
+            .last_pending_auth_recheck
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Returns a snapshot of the current/last sync connect job status.
+    pub fn get_sync_connect_status(&self) -> crate::models::FrontendSyncConnectStatus {
+        self.sync_connect_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .status
+            .clone()
+    }
+
+    /// Enforces a minimum cooldown between automatic foreground `pending_auth` re-checks.
+    pub fn try_acquire_pending_auth_recheck_slot(&self, cooldown: std::time::Duration) -> bool {
+        let now = std::time::Instant::now();
+        let mut guard = self
+            .last_pending_auth_recheck
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.is_some_and(|prev| now.saturating_duration_since(prev) < cooldown) {
+            return false;
+        }
+        *guard = Some(now);
+        true
     }
 
     /// Stops and clears any active local LAN peer host session immediately.

@@ -160,9 +160,12 @@ describe('ContactDialog Component', () => {
       expect(screen.getByText('new-sync.example.com')).toBeInTheDocument();
     });
 
-    // Save and verify drops are passed to onSave
+    // Save unrated contact: 1st click triggers nudge, 2nd click saves
     const saveBtn = screen.getByRole('button', { name: /contacts\.saveContact|Save Contact|Kontakt speichern/i });
     fireEvent.click(saveBtn);
+    expect(mockOnSave).not.toHaveBeenCalled();
+    expect(screen.getByTestId('unrated-save-nudge-banner')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /contacts\.saveWithoutRating|Save without rating|Ohne Einstufung speichern/i }));
 
     await waitFor(() => {
       expect(mockOnSave).toHaveBeenCalledWith(
@@ -225,9 +228,12 @@ describe('ContactDialog Component', () => {
     // Drop should be gone
     expect(screen.queryByText('sync1.example.com')).not.toBeInTheDocument();
 
-    // Save should now submit drops as []
+    // Save should now submit drops as [] (2-click nudge for unrated existing contact)
     const saveBtn = screen.getByRole('button', { name: /contacts\.updateContact|Update Contact|Kontakt aktualisieren/i });
     fireEvent.click(saveBtn);
+    expect(mockOnSave).not.toHaveBeenCalled();
+    expect(screen.getByTestId('unrated-save-nudge-banner')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /contacts\.saveWithoutRating|Save without rating|Ohne Einstufung speichern/i }));
 
     await waitFor(() => {
       expect(mockOnSave).toHaveBeenCalledWith(
@@ -484,6 +490,8 @@ describe('ContactDialog Component', () => {
     });
     const saveBtn = screen.getByRole('button', { name: /contacts\.saveContact|Kontakt speichern|Save Contact/i });
     fireEvent.click(saveBtn);
+    expect(mockOnSave).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /contacts\.saveWithoutRating|Save without rating|Ohne Einstufung speichern/i }));
 
     await waitFor(() => {
       expect(mockOnSave).toHaveBeenCalledTimes(1);
@@ -656,6 +664,8 @@ describe('ContactDialog Component', () => {
       name: /contacts\.saveContact|Kontakt speichern|Save Contact/i,
     });
     fireEvent.click(saveBtn);
+    expect(mockOnSave).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /contacts\.saveWithoutRating|Save without rating|Ohne Einstufung speichern/i }));
 
     await waitFor(() => {
       expect(mockOnSave).toHaveBeenCalledWith(
@@ -675,5 +685,71 @@ describe('ContactDialog Component', () => {
     await waitFor(() => {
       expect(document.querySelector('img')).toBeNull();
     });
+  });
+
+  it('nudges once before saving an unrated contact, clears on selecting a level, and resets when switching contacts', async () => {
+    const scrollIntoViewMock = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+    try {
+      const unratedA: Contact = {
+        did: 'did:key:z6MkUnratedA',
+        profile: { id: 'did:key:z6MkUnratedA', firstName: 'UnratedA' },
+        tags: [],
+        addedAt: '2026-01-01',
+        trustLevel: null,
+      };
+      const unratedB: Contact = {
+        did: 'did:key:z6MkUnratedB',
+        profile: { id: 'did:key:z6MkUnratedB', firstName: 'UnratedB' },
+        tags: [],
+        addedAt: '2026-01-01',
+        trustLevel: null,
+      };
+
+      const { rerender } = render(
+        <ContactDialog
+          isOpen={true}
+          onClose={mockOnClose}
+          onSave={mockOnSave}
+          existingContact={unratedA}
+        />
+      );
+
+      // 1st click triggers nudge and scrolls to trust section
+      fireEvent.click(screen.getByRole('button', { name: /contacts\.updateContact|Update Contact|Kontakt aktualisieren/i }));
+      expect(mockOnSave).not.toHaveBeenCalled();
+      expect(screen.getByTestId('unrated-save-nudge-banner')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /contacts\.saveWithoutRating|Save without rating|Ohne Einstufung speichern/i })).toBeInTheDocument();
+      expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+
+      // Switching to another unrated contact resets the nudge state
+      rerender(
+        <ContactDialog
+          isOpen={true}
+          onClose={mockOnClose}
+          onSave={mockOnSave}
+          existingContact={unratedB}
+        />
+      );
+      expect(screen.queryByTestId('unrated-save-nudge-banner')).not.toBeInTheDocument();
+
+      // Trigger nudge again, then select a trust level -> clears banner and restores button immediately
+      fireEvent.click(screen.getByRole('button', { name: /contacts\.updateContact|Update Contact|Kontakt aktualisieren/i }));
+      expect(screen.getByTestId('unrated-save-nudge-banner')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('trust-level-2'));
+      expect(screen.queryByTestId('unrated-save-nudge-banner')).not.toBeInTheDocument();
+
+      // Now clicking save saves in 1 click with trustLevel: 2
+      fireEvent.click(screen.getByRole('button', { name: /contacts\.updateContact|Update Contact|Kontakt aktualisieren/i }));
+      await waitFor(() => {
+        expect(mockOnSave).toHaveBeenCalledWith(expect.objectContaining({
+          did: 'did:key:z6MkUnratedB',
+          trustLevel: 2,
+        }));
+      });
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
   });
 });

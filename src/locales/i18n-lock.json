@@ -6108,16 +6108,6 @@
       "it": "ai-translated"
     }
   },
-  "contacts.defaultContactName": {
-    "source_text": "Contact",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "contacts.deleteConfirmButton": {
     "source_text": "Delete Contact",
     "status": {
@@ -6708,6 +6698,17 @@
       "it": "ai-translated"
     }
   },
+  "contacts.payContact": {
+    "source_text": "Send payment to this contact",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Action button title and aria-label on a contact card to open the send flow with this contact preselected."
+  },
   "contacts.peerListStale": {
     "source_text": "Trust ratings outdated",
     "status": {
@@ -6968,6 +6969,17 @@
     },
     "ai_hint": "Button label to save/create a new contact."
   },
+  "contacts.saveWithoutRating": {
+    "source_text": "Save without rating",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Primary button label on the second click after reminding the user to rate an unrated contact."
+  },
   "contacts.saving": {
     "source_text": "Saving...",
     "status": {
@@ -7092,16 +7104,6 @@
   },
   "contacts.shareTabQr": {
     "source_text": "Name & contact only",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "contacts.shareWotForContact": {
-    "source_text": "Create encrypted trust list for this contact",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7974,6 +7976,17 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "contacts.unratedSaveNudgeBanner": {
+    "source_text": "You have not rated how much you trust this contact yet. Without a trust rating, vouchers involving this person may not be recognized as valid. Please choose a level below, or click again to save without a rating.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Amber warning banner shown when saving a contact with no trust rating selected on the first click."
   },
   "contacts.updateContact": {
     "source_text": "Update Contact",
@@ -10276,6 +10289,17 @@
       "it": "ai-translated"
     }
   },
+  "error.sync.powChallengeExpired": {
+    "source_text": "The registration challenge expired before finishing. Please try again.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Error message when a postbox PoW registration challenge expires before completing."
+  },
   "error.sync.powDifficultyTooHigh": {
     "source_text": "This server currently requires too much computation for your device.",
     "status": {
@@ -10740,6 +10764,17 @@
     },
     "ai_hint": "Synchronized N=1 online protection and guided sync relocation copy."
   },
+  "error.voucher.invalidValidityDuration": {
+    "source_text": "The chosen validity duration is not valid for this standard.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Fallback error message when voucher validity duration is invalid."
+  },
   "error.voucher.l2AnchorUnavailable": {
     "source_text": "Online double-spend protection could not be established for this voucher.",
     "status": {
@@ -10770,6 +10805,28 @@
       "it": "ai-translated"
     },
     "ai_hint": "Backend error when an explicitly chosen lock server is offline or has insufficient retention."
+  },
+  "error.voucher.validityTooLong": {
+    "source_text": "The chosen validity duration exceeds the maximum allowed for this standard.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Error message when voucher validity duration exceeds standard maximum."
+  },
+  "error.voucher.validityTooShort": {
+    "source_text": "The chosen validity duration is below the minimum required for this standard.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Error message when voucher validity duration is below standard minimum."
   },
   "error.wallet.locked": {
     "source_text": "Profile is locked. Please log in first.",
@@ -19614,6 +19671,28 @@
     },
     "ai_hint": "PLAN-10 unified backup status and UX"
   },
+  "settings.androidBlockScreenshotsDescription": {
+    "source_text": "Your recovery words and emergency sheet stay protected from screenshots automatically. Turn this on to block screenshots throughout the entire app.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Description for optional Android-only setting to block screenshots app-wide."
+  },
+  "settings.androidBlockScreenshotsLabel": {
+    "source_text": "Block screenshots across the entire app",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Switch label for optional Android-only setting to block screenshots app-wide."
+  },
   "settings.appAccessTitle": {
     "source_text": "App Access & Lock",
     "status": {
@@ -21252,148 +21331,140 @@
       "it": "ai-translated"
     }
   },
-  "settings.starterSyncModal.communityRecBody": {
-    "source_text": "Get a postbox from friends, your association, or a local group as soon as possible. Such community servers are very easy to set up on simple web hosting — and you do not have to do it yourself: just ask someone you know who knows a bit about websites. As soon as you use such services, the app replaces the starter sync automatically.",
+  "settings.starterSyncModal.chooseTitle": {
+    "source_text": "Choose registration method",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Modal title for step 2 of public postbox connection."
   },
-  "settings.starterSyncModal.communityRecTitle": {
-    "source_text": "Strong recommendation — use community servers:",
+  "settings.starterSyncModal.compactNote": {
+    "source_text": "Your data stays end-to-end encrypted — the operator cannot read anything. Temporary starter postboxes may delete unused data after 90 days; connect a community postbox later if you can.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Compact privacy and temporary-storage note in step 2 of the public postbox modal."
   },
-  "settings.starterSyncModal.confirm": {
-    "source_text": "Understood & connect",
+  "settings.starterSyncModal.emailOpenedToast": {
+    "source_text": "Registration opened for {{host}}. Finish confirming your email in the browser — the app will detect activation automatically.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Toast shown after opening the postbox email registration URL in the external browser."
   },
-  "settings.starterSyncModal.connectingGeneric": {
-    "source_text": "Connecting…",
+  "settings.starterSyncModal.findPostbox": {
+    "source_text": "Find free postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Primary button label in step 1 of the starter sync modal."
   },
-  "settings.starterSyncModal.highLoadNotice": {
-    "source_text": "Server under heavy load, setup is taking a little longer…",
+  "settings.starterSyncModal.methodEmailDesc": {
+    "source_text": "Fastest option. Confirm your email in the browser; the app detects activation automatically when you return.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Description for the email registration method option."
   },
-  "settings.starterSyncModal.instabilityBody": {
-    "source_text": "Public services can change, go offline, or shut down at any time. Storage is tight, and data as well as backups are automatically deleted after 90 days without use.",
+  "settings.starterSyncModal.methodEmailTitle": {
+    "source_text": "Quickly via email",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Title for the email registration method option."
   },
-  "settings.starterSyncModal.instabilityTitle": {
-    "source_text": "Unstable & temporary only:",
+  "settings.starterSyncModal.methodPowDesc": {
+    "source_text": "Runs quietly in the background without email. This may take a little while — you can keep using the app normally.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Description for the automatic background registration option."
   },
-  "settings.starterSyncModal.intro": {
-    "source_text": "To get started quickly, you can connect to a public starter postbox for free. Your data always remains completely encrypted — the operator cannot read anything.",
+  "settings.starterSyncModal.methodPowHighLoadHint": {
+    "source_text": "This postbox is busy right now, so background setup may take several minutes.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Extra notice shown on the automatic background option when challenge difficulty is high."
   },
-  "settings.starterSyncModal.notesHeading": {
-    "source_text": "Important notes beforehand:",
+  "settings.starterSyncModal.methodPowTitle": {
+    "source_text": "Without email (automatic in background)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Title for the automatic background registration option."
   },
-  "settings.starterSyncModal.progressProbing": {
-    "source_text": "Checking server {{attempt}} of {{total}} ({{host}})…",
+  "settings.starterSyncModal.methodWebDesc": {
+    "source_text": "Opens the registration page of this postbox in your browser. Once finished, the app activates it automatically.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Description for generic browser-based registration option (invite code / open)."
   },
-  "settings.starterSyncModal.progressRegistering": {
-    "source_text": "Completing registration on {{host}}…",
+  "settings.starterSyncModal.methodWebTitle": {
+    "source_text": "Open registration page in browser",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Title for generic browser-based registration option (invite code / open)."
   },
-  "settings.starterSyncModal.progressSolvingPow": {
-    "source_text": "Solving registration challenge for {{host}}…",
+  "settings.starterSyncModal.probingCandidate": {
+    "source_text": "Checking available postboxes…",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Spinner label while probing starter or list postboxes."
   },
   "settings.starterSyncModal.title": {
     "source_text": "Use public starter sync?",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "settings.starterSyncModal.unknownOperatorBody": {
-    "source_text": "You do not know the operators of third-party public servers — that can cause issues in daily life (such as unexpected outages or lost online backups).",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "settings.starterSyncModal.unknownOperatorTitle": {
-    "source_text": "Unknown operators:",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21770,6 +21841,39 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "settings.syncConnectBgFailedTitle": {
+    "source_text": "Background setup for {{host}} did not succeed.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Toast title when background automatic registration fails."
+  },
+  "settings.syncConnectBgFailedTryEmail": {
+    "source_text": "You can try again or choose the faster email option instead.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Toast hint suggesting email registration after background registration failure."
+  },
+  "settings.syncConnectBgSuccess": {
+    "source_text": "Connected to {{host}}.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Toast message when background automatic registration succeeds."
   },
   "settings.syncConnectStarterBtn": {
     "source_text": "Connect Starter Sync",
@@ -22704,16 +22808,6 @@
       "it": "ai-translated"
     }
   },
-  "settings.syncListConfirmModal.confirm": {
-    "source_text": "Connect random server",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "settings.syncListConfirmModal.intro": {
     "source_text": "The app randomly picks a suitable public server from this list and connects you automatically. Your data always stays completely end-to-end encrypted.",
     "status": {
@@ -22783,6 +22877,17 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "settings.syncPendingActivatedToast": {
+    "source_text": "Your postbox {{host}} is now activated and ready.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Toast shown when a pending email-registered postbox automatically activates."
   },
   "settings.syncPriorityListDesc": {
     "source_text": "The first three active services are used automatically (positions 1 & 2 active, position 3 as reserve).",
@@ -24456,6 +24561,39 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "statusChip.syncConnecting": {
+    "source_text": "Setting up {{host}}…",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Compact status chip label during background postbox setup."
+  },
+  "statusChip.syncConnectingGeneric": {
+    "source_text": "Setting up postbox…",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Generic status chip label during background postbox setup when host is unknown."
+  },
+  "statusChip.syncConnectingHighLoad": {
+    "source_text": "Setting up {{host}} (may take a few minutes)…",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Status chip label during high-load background postbox setup."
   },
   "statusChip.syncFailing": {
     "source_text": "At least one postbox is currently unreachable.",
@@ -28122,6 +28260,72 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "voucher.basics.validityMaxHint": {
+    "source_text": "At most {{max}}",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Hint showing only maximum allowed validity duration."
+  },
+  "voucher.basics.validityMinHint": {
+    "source_text": "At least {{min}}",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Hint showing only minimum allowed validity duration."
+  },
+  "voucher.basics.validityPositiveError": {
+    "source_text": "Please enter a validity duration greater than 0.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Inline validation error when validity duration input is empty or <= 0."
+  },
+  "voucher.basics.validityRangeHint": {
+    "source_text": "Allowed range: {{min}} – {{max}}",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Hint showing minimum and maximum allowed validity duration for the selected standard."
+  },
+  "voucher.basics.validityTooLongError": {
+    "source_text": "Maximum allowed validity is {{max}}.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Inline validation error when validity duration exceeds standard maximum."
+  },
+  "voucher.basics.validityTooShortError": {
+    "source_text": "Minimum required validity is {{min}}.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Inline validation error when validity duration is below standard minimum."
   },
   "voucher.basics.year": {
     "source_text": "Year",

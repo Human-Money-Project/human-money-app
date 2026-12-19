@@ -21,12 +21,13 @@ pub use card_sync::{
 };
 pub(crate) use channel_reader::apply_verified_relocation_to_local_stores;
 pub use channel_reader::{
-    delete_public_sync_account_impl, probe_public_sync_impl, remove_public_sync_impl,
-    save_public_sync_impl,
+    delete_public_sync_account_impl, probe_public_sync_impl, recheck_pending_public_syncs_impl,
+    remove_public_sync_impl, save_public_sync_impl, save_public_sync_with_metadata_impl,
+    PublicSyncSaveMetadata,
 };
 pub use starter_sync::{
-    cancel_sync_connect_impl, connect_starter_sync_impl, connect_sync_from_list_impl,
-    probe_sync_or_list_impl,
+    cancel_sync_connect_impl, get_sync_connect_status_impl, probe_sync_connect_candidate_impl,
+    probe_sync_or_list_impl, start_background_pow_connect_impl,
 };
 pub use wot_sync::preview_contact_trust_change_impl;
 

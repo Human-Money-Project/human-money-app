@@ -24,6 +24,11 @@ import {
 } from "../utils/profileDisclosure";
 import { APP_EVENTS, useAppEvent } from "../utils/appEvents";
 import { resolveStandardLocale } from "../utils/standardI18n";
+import {
+    getValidityDurationBounds,
+    resolveDefaultValidityForStandard,
+    validateValidityDuration,
+} from "../utils/validityDuration";
 
 /**
  * Checks whether a parsed standard enforces non-redeemable test vouchers only.
@@ -105,6 +110,10 @@ export function useVoucherCreation() {
     const standardParseSeqRef = useRef(0);
     const overviewSeqRef = useRef(0);
     const hasAutoSelectedStandardRef = useRef(false);
+    const validityValueRef = useRef(validityValue);
+    validityValueRef.current = validityValue;
+    const validityUnitRef = useRef(validityUnit);
+    validityUnitRef.current = validityUnit;
 
     useEffect(() => {
         isMountedRef.current = true;
@@ -161,13 +170,15 @@ export function useVoucherCreation() {
             void refreshLockOverview();
             return;
         }
-        const validityDuration =
-            validityValue > 0 && validityUnit ? `P${validityValue}${validityUnit}` : null;
+        const bounds = getValidityDurationBounds(parsedStandard);
+        const validityDuration = validateValidityDuration(validityValue, validityUnit, bounds).valid
+            ? `P${validityValue}${validityUnit}`
+            : null;
         void refreshLockOverview({
             standardToml: selectedStd.content,
             validityDuration,
         });
-    }, [isParsingStandard, selectedStandardId, standards, validityValue, validityUnit, refreshLockOverview]);
+    }, [isParsingStandard, selectedStandardId, standards, parsedStandard, validityValue, validityUnit, refreshLockOverview]);
 
     const refreshStandards = useCallback(async () => {
         try {
@@ -195,7 +206,7 @@ export function useVoucherCreation() {
         setSelectedStandardId(newId);
         setParsedStandard(null);
         setRequiredSignatures({});
-        setErrors(prev => ({ ...prev, standard: false, requiredSignatures: false }));
+        setErrors(prev => ({ ...prev, standard: false, validity: false, requiredSignatures: false }));
 
         const selectedStd = standards.find(s => s.id === newId);
         if (selectedStd) {
@@ -208,14 +219,13 @@ export function useVoucherCreation() {
                     setNonRedeemable(true);
                 }
 
-                if (parsed.mutable.appConfig.defaultValidityDuration) {
-                    const duration = parsed.mutable.appConfig.defaultValidityDuration;
-                    const match = duration.match(/P(\d+)([YMD])/);
-                    if (match) {
-                        setValidityValue(parseInt(match[1], 10));
-                        setValidityUnit(match[2] as "Y" | "M" | "D");
-                    }
-                }
+                const resolved = resolveDefaultValidityForStandard(
+                    parsed,
+                    validityValueRef.current,
+                    validityUnitRef.current,
+                );
+                setValidityValue(resolved.value);
+                setValidityUnit(resolved.unit);
             } catch (e) {
                 if (!isMountedRef.current || standardParseSeqRef.current !== seq) return;
                 logger.error(`Failed to parse standard: ${stringifyError(e)}`);
@@ -284,6 +294,13 @@ export function useVoucherCreation() {
     }, [amount]);
 
     useEffect(() => {
+        const bounds = getValidityDurationBounds(parsedStandard);
+        if (validateValidityDuration(validityValue, validityUnit, bounds).valid) {
+            setErrors(prev => prev.validity ? { ...prev, validity: false } : prev);
+        }
+    }, [parsedStandard, validityValue, validityUnit]);
+
+    useEffect(() => {
         if (identity.firstName) {
             setErrors(prev => prev.firstName ? { ...prev, firstName: false } : prev);
         }
@@ -333,6 +350,10 @@ export function useVoucherCreation() {
         if (!amount.trim() || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
             newErrors.amount = true;
         }
+        const validityBounds = getValidityDurationBounds(parsedStandard);
+        if (!validateValidityDuration(validityValue, validityUnit, validityBounds).valid) {
+            newErrors.validity = true;
+        }
         if (!identity.firstName) newErrors.firstName = true;
         if (!identity.lastName) newErrors.lastName = true;
         if (standardRequiresCreatorGender(parsedStandard) && identity.gender !== "1" && identity.gender !== "2") {
@@ -356,7 +377,7 @@ export function useVoucherCreation() {
 
         setErrors(newErrors);
         return newErrors;
-    }, [selectedStandardId, amount, identity, parsedStandard, requiresOfflineOnlyConfirm, allowOfflineOnly, requiredSignatures]);
+    }, [selectedStandardId, amount, validityValue, validityUnit, identity, parsedStandard, requiresOfflineOnlyConfirm, allowOfflineOnly, requiredSignatures]);
 
     const prepareVoucherData = useCallback((
         allowOfflineOnlyOverride?: boolean,

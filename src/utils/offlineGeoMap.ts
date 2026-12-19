@@ -41,6 +41,17 @@ export interface ProjectedCity {
     city: OfflineCity;
     x: number;
     y: number;
+    textAnchor: "start" | "end";
+}
+
+/**
+ * Shared SVG font size for offline map city labels (single source of truth
+ * for both rendering and collision bounding boxes).
+ */
+export function getOfflineCityFontSize(tier: OfflineCity["tier"]): number {
+    if (tier === 1) return 27;
+    if (tier === 4) return 24;
+    return 25;
 }
 
 export interface GeoViewportProjection {
@@ -486,18 +497,44 @@ export function getVisibleWorldBorderPaths(
     return paths;
 }
 
+interface MapRect {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+}
+
+function rectsOverlap(a: MapRect, b: MapRect, padX: number = 0, padY: number = 0): boolean {
+    return (
+        a.left - padX < b.right &&
+        a.right + padX > b.left &&
+        a.top - padY < b.bottom &&
+        a.bottom + padY > b.top
+    );
+}
+
 /**
- * Returns collision-filtered offline reference cities inside the viewport across 4 detail tiers.
+ * Returns collision-filtered offline reference cities inside the viewport across 4 detail tiers,
+ * flipping long labels near the right edge to `textAnchor="end"` and avoiding overlay controls.
  */
 export function getVisibleOfflineCities(
     proj: GeoViewportProjection,
-    maxLabels: number = 14,
+    maxLabels: number = 12,
 ): ProjectedCity[] {
     const { viewport: vp, project, width, height } = proj;
     const latSpan = vp.latMax - vp.latMin;
     const maxAllowedTier = latSpan > 18 ? 1 : latSpan > 5.5 ? 2 : latSpan > 1.5 ? 3 : 4;
 
-    const candidates: ProjectedCity[] = [];
+    const exclusionZones: MapRect[] = [
+        // Top-left zoom controls
+        { left: 0, top: 0, right: Math.min(width * 0.32, 190), bottom: 72 },
+        // Top-right offline badge
+        { left: width - Math.min(width * 0.36, 210), top: 0, right: width, bottom: 60 },
+        // Bottom-left scale bar
+        { left: 0, top: height - 58, right: Math.min(width * 0.36, 200), bottom: height },
+    ];
+
+    const candidates: Array<{ city: OfflineCity; x: number; y: number }> = [];
     for (const { city } of getIndexedOfflineCities()) {
         if (city.tier > maxAllowedTier) continue;
         if (city.lat < vp.latMin || city.lat > vp.latMax) continue;
@@ -508,21 +545,46 @@ export function getVisibleOfflineCities(
         if (lon < vp.lonMin || lon > vp.lonMax) continue;
 
         const [x, y] = project(city.lat, lon);
-        if (x < 24 || x > width - 30 || y < 18 || y > height - 18) continue;
+        if (x < 12 || x > width - 12 || y < 14 || y > height - 14) continue;
         candidates.push({ city, x, y });
     }
 
     candidates.sort((a, b) => a.city.tier - b.city.tier);
 
-    const accepted: ProjectedCity[] = [];
-    for (const item of candidates) {
-        const collides = accepted.some(
-            (existing) => Math.abs(existing.x - item.x) < 68 && Math.abs(existing.y - item.y) < 16,
-        );
-        if (!collides) {
-            accepted.push(item);
-            if (accepted.length >= maxLabels) break;
+    const accepted: Array<{ item: ProjectedCity; box: MapRect }> = [];
+    for (const cand of candidates) {
+        const fontSize = getOfflineCityFontSize(cand.city.tier);
+        const charFactor = cand.city.tier === 1 ? 0.62 : 0.58;
+        const labelW = Math.ceil(cand.city.name.length * fontSize * charFactor) + 8;
+        const top = cand.y - fontSize * 0.58;
+        const bottom = cand.y + fontSize * 0.52;
+
+        for (const textAnchor of ["start", "end"] as const) {
+            const box: MapRect =
+                textAnchor === "start"
+                    ? { left: cand.x - 5, right: cand.x + 7 + labelW, top, bottom }
+                    : { left: cand.x - 7 - labelW, right: cand.x + 5, top, bottom };
+
+            if (box.left < 10 || box.right > width - 10 || box.top < 10 || box.bottom > height - 10) {
+                continue;
+            }
+            if (exclusionZones.some((z) => rectsOverlap(box, z))) {
+                continue;
+            }
+            const collides = accepted.some(
+                (a) =>
+                    rectsOverlap(box, a.box, 10, 6) ||
+                    (Math.abs(a.item.x - cand.x) < 68 && Math.abs(a.item.y - cand.y) < 30),
+            );
+            if (!collides) {
+                accepted.push({
+                    item: { city: cand.city, x: cand.x, y: cand.y, textAnchor },
+                    box,
+                });
+                break;
+            }
         }
+        if (accepted.length >= maxLabels) break;
     }
-    return accepted;
+    return accepted.map((a) => a.item);
 }

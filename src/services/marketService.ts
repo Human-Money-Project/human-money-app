@@ -215,26 +215,36 @@ export const marketService = {
         });
     },
 
-    connectStarterSync: async (
-        password?: string,
-        excludeUrls?: string[]
-    ): Promise<FrontendPublicSyncInfo> => {
-        return await invoke<FrontendPublicSyncInfo>("connect_starter_sync", {
-            password: password || undefined,
+    probeSyncConnectCandidate: async (
+        listUrl?: string | null,
+        excludeUrls?: string[],
+        password?: string
+    ): Promise<import('../types/market').FrontendSyncConnectCandidate> => {
+        return await invoke("probe_sync_connect_candidate", {
+            listUrl: listUrl || undefined,
             excludeUrls: excludeUrls && excludeUrls.length > 0 ? excludeUrls : undefined,
+            password: password || undefined,
         });
     },
 
-    connectSyncFromList: async (
-        listUrl: string,
-        password?: string,
-        isStarterSync?: boolean
-    ): Promise<FrontendPublicSyncInfo> => {
-        return await invoke<FrontendPublicSyncInfo>("connect_sync_from_list", {
-            listUrl,
-            password: password || undefined,
+    startBackgroundPowConnect: async (
+        urls: string[],
+        isStarterSync: boolean,
+        password?: string
+    ): Promise<import('../types/market').FrontendSyncConnectStatus> => {
+        return await invoke("start_background_pow_connect", {
+            urls,
             isStarterSync,
+            password: password || undefined,
         });
+    },
+
+    getSyncConnectStatus: async (): Promise<import('../types/market').FrontendSyncConnectStatus> => {
+        return await invoke("get_sync_connect_status");
+    },
+
+    recheckPendingPublicSyncs: async (): Promise<FrontendPublicSyncInfo[]> => {
+        return await invoke<FrontendPublicSyncInfo[]>("recheck_pending_public_syncs");
     },
 
     cancelSyncConnect: async (): Promise<void> => {
@@ -248,6 +258,8 @@ export const marketService = {
             dropPub: string;
             registerUrl?: string | null;
             enabled: boolean;
+            isStarterSync?: boolean;
+            registrationMode?: string | null;
         },
         password?: string
     ): Promise<FrontendPublicSyncInfo> => {
@@ -257,6 +269,8 @@ export const marketService = {
             dropPub: params.dropPub,
             registerUrl: params.registerUrl || undefined,
             enabled: params.enabled,
+            isStarterSync: params.isStarterSync,
+            registrationMode: params.registrationMode || undefined,
             password: password || undefined,
         });
     },

@@ -24,14 +24,17 @@ import { useSession } from "../../context/SessionContext";
 import {
     FrontendAutoBackupStatusDto,
     FrontendLifecycleStateDto,
+    FrontendSyncConnectStatus,
     FrontendSyncOverviewStatus,
     LockProtectionOverviewDto,
 } from "../../types";
 import { evaluateWalletSyncAlert } from "../../utils/walletSyncAlert";
 import { APP_EVENTS, useAppEvent } from "../../utils/appEvents";
 import {
+    isSyncConnectActive,
     notifySyncStatusUpdated,
     openSetupChecklist,
+    SYNC_CONNECT_STATUS_EVENT,
     SYNC_STATUS_UPDATED_EVENT,
 } from "../../utils/syncEvents";
 import { formatLastSyncLabel } from "../../utils/appNotices";
@@ -75,6 +78,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
         lastSyncAt: null,
     });
     const [isManualSyncing, setIsManualSyncing] = useState(false);
+    const [syncConnectStatus, setSyncConnectStatus] = useState<FrontendSyncConnectStatus | null>(null);
 
     // 3. Voucher conflicts & online protection state
     const [conflictsCount, setConflictsCount] = useState<number>(0);
@@ -258,6 +262,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                 hasOwnSync: false,
                 lastSyncAt: null,
             });
+            setSyncConnectStatus(null);
             setConflictsCount(0);
             setLockOverview(null);
             setHmnnCellsCount(0);
@@ -265,6 +270,13 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
         }
 
         refreshAll();
+        if (typeof marketService?.getSyncConnectStatus === "function") {
+            Promise.resolve(marketService.getSyncConnectStatus())
+                .then((st) => {
+                    if (mountedRef.current && st) setSyncConnectStatus(st);
+                })
+                .catch(() => {});
+        }
 
         const refreshInterval = window.setInterval(refreshAll, 30000);
 
@@ -280,11 +292,20 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
             void refreshConflicts();
         };
 
+        const onSyncConnectStatus = (e: Event) => {
+            const custom = e as CustomEvent<FrontendSyncConnectStatus | undefined>;
+            if (custom.detail) {
+                setSyncConnectStatus(custom.detail);
+            }
+        };
+
         window.addEventListener(SYNC_STATUS_UPDATED_EVENT, onSyncUpdated);
+        window.addEventListener(SYNC_CONNECT_STATUS_EVENT, onSyncConnectStatus);
 
         return () => {
             window.clearInterval(refreshInterval);
             window.removeEventListener(SYNC_STATUS_UPDATED_EVENT, onSyncUpdated);
+            window.removeEventListener(SYNC_CONNECT_STATUS_EVENT, onSyncConnectStatus);
         };
     }, [isAuthenticated, refreshAll, refreshBackup, refreshConflicts, refreshLifecycle, refreshSync]);
 
@@ -478,7 +499,27 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
         }
     };
 
+    const isConnectingInBg = isSyncConnectActive(syncConnectStatus);
+
+    const handleCancelBgConnect = async () => {
+        try {
+            await marketService.cancelSyncConnect();
+        } catch {
+            // Best-effort cancellation
+        }
+    };
+
     const getSyncSummary = (): string => {
+        if (isConnectingInBg && syncConnectStatus) {
+            const host = syncConnectStatus.serverHost || "";
+            if (syncConnectStatus.highLoadFallback && host) {
+                return t("statusChip.syncConnectingHighLoad", { host });
+            }
+            if (host) {
+                return t("statusChip.syncConnecting", { host });
+            }
+            return t("statusChip.syncConnectingGeneric");
+        }
         if (syncAlertSummary.isCriticalLock && syncAlertSummary.statusChipLabel) {
             return syncAlertSummary.statusChipLabel;
         }
@@ -604,6 +645,13 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                 data-testid="status-chip-button"
             >
                 <span className={`w-2 h-2 rounded-full shrink-0 ${dotStyle}`} />
+                {isConnectingInBg && (
+                    <RefreshCw
+                        size={12}
+                        className="animate-spin text-theme-primary shrink-0"
+                        data-testid="status-chip-sync-connect-spinner"
+                    />
+                )}
                 <span className="hidden sm:inline">{getPillText()}</span>
                 <ChevronDown
                     size={14}
@@ -701,7 +749,17 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                                 </div>
                             </div>
                             <div className="flex flex-row flex-wrap sm:flex-col items-center sm:items-end justify-end gap-1.5 self-end sm:self-auto shrink-0">
-                                {(syncOverview.connectedCount > 0 || (syncOverview.failingCount ?? 0) > 0) && (
+                                {isConnectingInBg && (
+                                    <Button
+                                        size="xs"
+                                        variant="outline"
+                                        onClick={() => void handleCancelBgConnect()}
+                                        data-testid="status-chip-cancel-connect-btn"
+                                    >
+                                        {t("common.cancel", "Abbrechen")}
+                                    </Button>
+                                )}
+                                {!isConnectingInBg && (syncOverview.connectedCount > 0 || (syncOverview.failingCount ?? 0) > 0) && (
                                     <Button
                                         size="xs"
                                         variant="outline"

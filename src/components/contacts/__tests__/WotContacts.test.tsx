@@ -10,6 +10,15 @@ import { readFile, writeFile } from '@tauri-apps/plugin-fs';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Contact, WotSummaryDto, WotImportResultDto, WotProviderDto } from '../../../types';
 
+const mockNavigate = vi.fn();
+vi.mock('../../../context/NavigationContext', () => ({
+  useOptionalNavigation: () => ({
+    navigate: mockNavigate,
+    navigateToSettingsSection: vi.fn(),
+    goBack: vi.fn(),
+  }),
+}));
+
 vi.mock('../../../context/SessionContext', () => {
   const protectAction = vi.fn(async (action) => await action(undefined));
   return {
@@ -156,9 +165,12 @@ describe('WoT Contacts & Trust Ratings', () => {
         />
       );
 
-      // Unrated is default for new contact
+      // Unrated is default for new contact: 1st click nudges, 2nd click saves unrated
       const saveBtn = screen.getByText(/contacts\.saveContact|Save Contact/i);
       fireEvent.click(saveBtn);
+      expect(onSaveMock).not.toHaveBeenCalled();
+      expect(screen.getByTestId('unrated-save-nudge-banner')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /contacts\.saveWithoutRating|Save without rating|Ohne Einstufung speichern/i }));
 
       await waitFor(() => {
         expect(onSaveMock).toHaveBeenCalledTimes(1);
@@ -319,6 +331,8 @@ describe('WoT Contacts & Trust Ratings', () => {
       );
 
       fireEvent.click(screen.getByRole('button', { name: /Save Contact/i }));
+      expect(onSaveMock).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: /contacts\.saveWithoutRating|Save without rating|Ohne Einstufung speichern/i }));
 
       await waitFor(() => {
         expect(screen.getByText('Database write failed')).toBeInTheDocument();
@@ -385,24 +399,12 @@ describe('WoT Contacts & Trust Ratings', () => {
       expect(screen.getByText(/contacts\.peerListSynced|Recommendations synced|Trust ratings synced|Vertrauenseinstufungen synchronisiert/i)).toBeInTheDocument();
     });
 
-    it('sharing WoT for a specific contact exports package with recipientDid', async () => {
+    it('replaces single-contact .wot share button with always-visible pay button on contact cards', async () => {
       (invoke as unknown as Mock).mockImplementation((cmd: string) => {
         if (cmd === 'get_contacts') return Promise.resolve(mockContacts);
         if (cmd === 'get_wot_summary') return Promise.resolve(mockSummary);
-        if (cmd === 'get_app_config') {
-          return Promise.resolve({
-            uiPreferences: { lastUsedDirectory: '/tmp' },
-            securityPolicy: {},
-            lifecycle: {},
-          });
-        }
-        if (cmd === 'export_wot_package') {
-          return Promise.resolve([1, 2, 3, 4]);
-        }
         return Promise.resolve();
       });
-
-      (save as unknown as Mock).mockResolvedValue('/tmp/trust-alice.wot');
 
       render(
         <UiModeProvider initialMode="expert">
@@ -414,19 +416,13 @@ describe('WoT Contacts & Trust Ratings', () => {
         expect(screen.getByText('Alice')).toBeInTheDocument();
       });
 
-      // Click the share button for Alice
-      const shareButtons = screen.getAllByTitle(/contacts\.shareWotForContact|Create encrypted trust (file|list) for this contact/i);
-      expect(shareButtons.length).toBeGreaterThan(0);
-      fireEvent.click(shareButtons[0]);
-
-      await waitFor(() => {
-        expect(invoke).toHaveBeenCalledWith('export_wot_package', {
-          recipientDid: 'did:key:zAliceConfidant',
-          containerPassword: undefined,
-          shareWithAllContacts: null,
-          password: null,
-        });
-        expect(writeFile).toHaveBeenCalled();
+      expect(screen.queryByTitle(/contacts\.shareWotForContact|Create encrypted trust (file|list) for this contact/i)).not.toBeInTheDocument();
+      const payBtn = screen.getByTestId('pay-contact-did:key:zAliceConfidant');
+      expect(payBtn).toBeInTheDocument();
+      fireEvent.click(payBtn);
+      expect(mockNavigate).toHaveBeenCalledWith({
+        view: 'send_vouchers',
+        initialRecipientId: 'did:key:zAliceConfidant',
       });
     });
 

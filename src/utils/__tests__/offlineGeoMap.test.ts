@@ -4,6 +4,7 @@ import {
     findNearestOfflineCity,
     findUniqueExactOfflineCity,
     formatGeoChipLabel,
+    getOfflineCityFontSize,
     getVisibleOfflineCities,
     getVisibleWorldBorderPaths,
     MAX_ZOOM_LAT_SPAN,
@@ -178,5 +179,36 @@ describe("offlineGeoMap", () => {
         const munich = findUniqueExactOfflineCity("Munich", "DE");
         expect(munich).not.toBeNull();
         expect(munich!.name).toBe("München");
+    });
+
+    it("uses ~3x larger tier font sizes, flips labels near the right edge, and avoids overlay exclusion zones", () => {
+        expect(getOfflineCityFontSize(1)).toBe(27);
+        expect(getOfflineCityFontSize(2)).toBe(25);
+        expect(getOfflineCityFontSize(3)).toBe(25);
+        expect(getOfflineCityFontSize(4)).toBe(24);
+
+        const vp = computeViewportForCircles([{ lat: 51.11, lon: 10.93, radiusKm: 80 }], undefined, 640 / 360);
+        const proj = projectGeoViewport(vp, 640, 360);
+        const cities = getVisibleOfflineCities(proj, 14);
+        expect(cities.length).toBeGreaterThan(0);
+
+        for (const item of cities) {
+            expect(item.textAnchor === "start" || item.textAnchor === "end").toBe(true);
+            // Must respect rendered SVG inner margins (x in [12, width - 12]) and top-left zoom exclusion zone
+            expect(item.x).toBeGreaterThanOrEqual(12);
+            expect(item.x).toBeLessThanOrEqual(640 - 12);
+            expect(item.x < 68 && item.y < 126).toBe(false);
+        }
+        // Verify the smart right-edge flip actually activates when a major city sits right next to the right border
+        // With latSpan=3 and lonSpan=12.8 on a 640x360 canvas, lon is the constraining axis and Berlin (13.405) sits near width-12
+        const easternProj = projectGeoViewport(
+            { latMin: 51.0, latMax: 54.0, lonMin: 1.0, lonMax: 13.8, centerLat: 52.5, centerLon: 7.4 },
+            640,
+            360,
+        );
+        const easternCities = getVisibleOfflineCities(easternProj, 24);
+        const berlin = easternCities.find((item) => item.city.name === "Berlin");
+        expect(berlin?.city.name).toBe("Berlin");
+        expect(berlin?.textAnchor).toBe("end");
     });
 });

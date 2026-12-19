@@ -343,6 +343,10 @@ impl From<human_money_core::app_service::AppFacadeError> for FrontendError {
                 details.insert("maxSupported".to_string(), max_supported.to_string());
                 "error.storage.unsupportedFutureFormat".to_string()
             }
+            human_money_core::app_service::AppFacadeError::InvalidValidityDuration(reason)
+            | human_money_core::app_service::AppFacadeError::Wallet(
+                human_money_core::error::WalletError::InvalidDuration { reason },
+            ) => classify_validity_duration_reason(reason).to_string(),
             human_money_core::app_service::AppFacadeError::Wallet(
                 human_money_core::error::WalletError::SelfTransferNotAllowed,
             ) => "error.transfer.selfTransferNotAllowed".to_string(),
@@ -389,6 +393,24 @@ impl From<human_money_core::app_service::AppFacadeError> for FrontendError {
             message,
             details,
         }
+    }
+}
+
+fn classify_validity_duration_reason(reason: &str) -> &'static str {
+    let lower = reason.to_ascii_lowercase();
+    if lower.contains("exceeds the maximum")
+        || lower.contains("too large")
+        || lower.contains("overflow")
+        || lower.contains("date out of range")
+    {
+        "error.voucher.validityTooLong"
+    } else if lower.contains("less than")
+        || lower.contains("must exceed the required minimum")
+        || lower.contains("must be strictly after")
+    {
+        "error.voucher.validityTooShort"
+    } else {
+        "error.voucher.invalidValidityDuration"
     }
 }
 
@@ -540,6 +562,9 @@ fn classify_error(msg: &str) -> (String, HashMap<String, String>) {
     }
     if msg.contains("Guarantor anchor verification failed") {
         return ("error.voucher.guarantorAnchorCheckFailed".into(), details);
+    }
+    if msg.contains("Invalid validity duration") {
+        return (classify_validity_duration_reason(msg).into(), details);
     }
 
     // --- Fallback: Unknown error ---
@@ -1401,5 +1426,37 @@ mod tests {
 
         let generic_err = FrontendError::from(AppFacadeError::InvalidPayloadType);
         assert_eq!(generic_err.code, "error.validation.unsupportedPayloadType");
+    }
+
+    #[test]
+    fn test_invalid_validity_duration_error_mapping() {
+        let too_short = FrontendError::from(AppFacadeError::InvalidValidityDuration(
+            "Initial validity (2027-01-19T19:15:42Z) is less than the minimum allowed standard validity range (2027-12-19T19:15:42Z)".into(),
+        ));
+        assert_eq!(too_short.code, "error.voucher.validityTooShort");
+
+        let too_long = FrontendError::from(AppFacadeError::Wallet(
+            human_money_core::error::WalletError::InvalidDuration {
+                reason: "Duration exceeds the maximum allowed validity".into(),
+            },
+        ));
+        assert_eq!(too_long.code, "error.voucher.validityTooLong");
+
+        let generic = FrontendError::from(AppFacadeError::InvalidValidityDuration(
+            "Unparseable duration value".into(),
+        ));
+        assert_eq!(generic.code, "error.voucher.invalidValidityDuration");
+
+        let (fallback_short, _) =
+            classify_error("Invalid validity duration: must exceed the required minimum");
+        assert_eq!(fallback_short, "error.voucher.validityTooShort");
+
+        let (fallback_long, _) =
+            classify_error("Invalid validity duration: date out of range");
+        assert_eq!(fallback_long, "error.voucher.validityTooLong");
+
+        let (fallback_generic, _) =
+            classify_error("Invalid validity duration: bad format");
+        assert_eq!(fallback_generic, "error.voucher.invalidValidityDuration");
     }
 }

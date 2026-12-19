@@ -1,5 +1,6 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
+import { listen } from '@tauri-apps/api/event';
 import { UploadCloud, CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
 import { useNavigation } from '../../context/NavigationContext';
 import { useSession } from '../../context/SessionContext';
@@ -7,12 +8,27 @@ import { marketService } from '../../services/marketService';
 import { backupService } from '../../services/backupService';
 import { logger } from '../../utils/log';
 import { stringifyError, translateError } from '../../utils/errorHelper';
-import { readBrowserFileBounded } from '../../utils/fileIo';
+import {
+  FileTooLargeError,
+  mapFileIoError,
+  readBrowserFileBounded,
+  readTauriFileBounded,
+} from '../../utils/fileIo';
 import {
   classifyExtension,
   classifyHumocoFile,
   extractHumocoDeepLink,
 } from '../../utils/humocoFileClassifier';
+
+type NativeFileDropPayload =
+  | { kind: 'enter' }
+  | { kind: 'leave' }
+  | {
+      kind: 'drop';
+      path?: string;
+      deepLink?: string;
+      rejection?: 'too_large' | 'not_a_file' | 'unreadable';
+    };
 
 interface GlobalFileDropZoneProps {
   children: React.ReactNode;
@@ -77,7 +93,7 @@ export function GlobalFileDropZone({ children }: GlobalFileDropZoneProps) {
     }
   };
 
-  const stageAndRestoreBackup = async (bytes: number[]) => {
+  const stageAndRestoreBackup = useCallback(async (bytes: number[]) => {
     try {
       const stagedPath = await backupService.stageDroppedBackupBytes(bytes);
       navigate({
@@ -92,9 +108,9 @@ export function GlobalFileDropZone({ children }: GlobalFileDropZoneProps) {
         message: translateError(err, t),
       });
     }
-  };
+  }, [navigate, t]);
 
-  const importDroppedCard = async (text: string) => {
+  const importDroppedCard = useCallback(async (text: string) => {
     try {
       const res = await protectAction(async (pwd) => {
         return await marketService.importContactCard(text, pwd || undefined);
@@ -128,7 +144,142 @@ export function GlobalFileDropZone({ children }: GlobalFileDropZoneProps) {
         message: translateError(err, t),
       });
     }
+  }, [navigate, protectAction, t]);
+
+  const processDroppedBytes = useCallback(
+    async (fileName: string, bytes: number[]) => {
+      if (classifyExtension(fileName) === 'backup') {
+        await stageAndRestoreBackup(bytes);
+        return;
+      }
+
+      const classification = classifyHumocoFile({ fileName, bytes });
+
+      if (classification.kind === 'deeplink' && classification.deepLink) {
+        window.dispatchEvent(new CustomEvent('humoco:deeplink', { detail: classification.deepLink }));
+        return;
+      }
+
+      if (classification.kind === 'backup') {
+        await stageAndRestoreBackup(bytes);
+        return;
+      }
+
+      if (classification.kind === 'unknown') {
+        setDropFeedback({
+          status: 'error',
+          message: t('common.unsupportedFileDrop'),
+        });
+        return;
+      }
+
+      if (!isLoggedIn) {
+        setPendingDroppedFile({ name: fileName, bytes });
+        setDropFeedback({
+          status: 'info',
+          message: t('auth.pendingFileNotice', 'Datei vorgemerkt – wird direkt nach dem Anmelden geöffnet.'),
+        });
+        return;
+      }
+
+      if (classification.kind === 'card') {
+        const text = new TextDecoder().decode(new Uint8Array(bytes));
+        await importDroppedCard(text);
+        return;
+      }
+
+      navigate({
+        view: 'receive_bundle',
+        droppedFile: {
+          name: fileName,
+          bytes,
+        },
+      });
+    },
+    [importDroppedCard, isLoggedIn, navigate, setPendingDroppedFile, stageAndRestoreBackup, t],
+  );
+
+  const handleNativeDropRef = useRef<(payload: NativeFileDropPayload) => Promise<void>>(async () => {});
+  handleNativeDropRef.current = async (payload: NativeFileDropPayload) => {
+    if (payload.kind === 'enter') {
+      setIsDraggingOver(true);
+      return;
+    }
+    if (payload.kind === 'leave') {
+      dragCounterRef.current = 0;
+      setIsDraggingOver(false);
+      return;
+    }
+    dragCounterRef.current = 0;
+    setIsDraggingOver(false);
+    if (payload.deepLink) {
+      const deepLink = extractHumocoDeepLink(payload.deepLink) || payload.deepLink;
+      window.dispatchEvent(new CustomEvent('humoco:deeplink', { detail: deepLink }));
+      return;
+    }
+    if (payload.rejection === 'too_large') {
+      setDropFeedback({ status: 'error', message: t('common.fileTooLarge') });
+      return;
+    }
+    if (payload.rejection === 'not_a_file') {
+      setDropFeedback({ status: 'error', message: t('common.unsupportedFileDrop') });
+      return;
+    }
+    if (payload.rejection === 'unreadable' || !payload.path) {
+      setDropFeedback({ status: 'error', message: t('error.file.readFailed') });
+      return;
+    }
+    let bytes: number[];
+    try {
+      bytes = await readTauriFileBounded(payload.path);
+    } catch (err) {
+      logger.error('Failed to read natively dropped file: ' + stringifyError(err));
+      const mapped = err instanceof FileTooLargeError ? err : mapFileIoError(err, 'read');
+      setDropFeedback({ status: 'error', message: translateError(mapped, t) });
+      return;
+    }
+    const fileName = payload.path.split(/[/\\]/).pop() || 'dropped.humoco';
+    await processDroppedBytes(fileName, bytes);
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlistenFn: (() => void) | undefined;
+
+    const resetOverlay = () => {
+      dragCounterRef.current = 0;
+      setIsDraggingOver(false);
+    };
+
+    window.addEventListener('blur', resetOverlay);
+    Promise.resolve(
+      listen<NativeFileDropPayload>('humoco://native-file-drop', (event) => {
+        if (!cancelled && event.payload) {
+          void handleNativeDropRef.current(event.payload);
+        }
+      }),
+    )
+      .then((unlisten) => {
+        if (typeof unlisten === 'function') {
+          if (cancelled) {
+            unlisten();
+          } else {
+            unlistenFn = unlisten;
+          }
+        }
+      })
+      .catch(() => {
+        // Non-Tauri / unit-test environments without event bridge
+      });
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('blur', resetOverlay);
+      if (unlistenFn) {
+        unlistenFn();
+      }
+    };
+  }, []);
 
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
@@ -145,7 +296,13 @@ export function GlobalFileDropZone({ children }: GlobalFileDropZoneProps) {
     }
 
     const files = e.dataTransfer?.files;
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0) {
+      if (e.dataTransfer?.types?.includes('Files')) {
+        logger.warn('HTML5 drop reported Files type but empty file list');
+        setDropFeedback({ status: 'error', message: t('error.file.readFailed') });
+      }
+      return;
+    }
 
     const file = files[0];
     let bytes: number[];
@@ -157,53 +314,7 @@ export function GlobalFileDropZone({ children }: GlobalFileDropZoneProps) {
       return;
     }
 
-    if (classifyExtension(file.name) === 'backup') {
-      await stageAndRestoreBackup(bytes);
-      return;
-    }
-
-    const classification = classifyHumocoFile({ fileName: file.name, bytes });
-
-    if (classification.kind === 'deeplink' && classification.deepLink) {
-      window.dispatchEvent(new CustomEvent('humoco:deeplink', { detail: classification.deepLink }));
-      return;
-    }
-
-    if (classification.kind === 'backup') {
-      await stageAndRestoreBackup(bytes);
-      return;
-    }
-
-    if (classification.kind === 'unknown') {
-      setDropFeedback({
-        status: 'error',
-        message: t('common.unsupportedFileDrop'),
-      });
-      return;
-    }
-
-    if (!isLoggedIn) {
-      setPendingDroppedFile({ name: file.name, bytes });
-      setDropFeedback({
-        status: 'info',
-        message: t('auth.pendingFileNotice', 'Datei vorgemerkt – wird direkt nach dem Anmelden geöffnet.'),
-      });
-      return;
-    }
-
-    if (classification.kind === 'card') {
-      const text = new TextDecoder().decode(new Uint8Array(bytes));
-      await importDroppedCard(text);
-      return;
-    }
-
-    navigate({
-      view: 'receive_bundle',
-      droppedFile: {
-        name: file.name,
-        bytes,
-      },
-    });
+    await processDroppedBytes(file.name, bytes);
   };
 
   return (

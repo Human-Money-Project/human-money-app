@@ -315,6 +315,14 @@ export interface FrontendPublicSyncInfo {
     isStarterSync?: boolean;
     registrationMode?: string | null;
     backupTtlDays?: number | null;
+    registrationGates?: string[];
+    powDifficultyBits?: number | null;
+}
+
+export interface FrontendSyncConnectCandidate {
+    primary: FrontendPublicSyncInfo;
+    fallbackUrls: string[];
+    totalCandidates: number;
 }
 
 export interface FrontendSyncOverviewStatus {
@@ -346,13 +354,20 @@ export type FrontendProbeSyncOrListResult =
         verifiedManifest: boolean;
     };
 
-export interface FrontendSyncConnectProgressEvent {
+export interface FrontendSyncConnectStatus {
+    jobId: number;
     phase: string;
     serverHost?: string | null;
+    writeUrl?: string | null;
+    registerUrl?: string | null;
+    registrationGates?: string[];
     difficultyBits?: number | null;
     attempt: number;
     total: number;
     highLoadFallback: boolean;
+    isStarterSync: boolean;
+    errorCode?: string | null;
+    errorMessage?: string | null;
 }
 
 export interface StoredPublicSync {
@@ -370,6 +385,8 @@ export interface StoredPublicSync {
     isStarterSync?: boolean;
     registrationMode?: string | null;
     backupTtlDays?: number | null;
+    registrationGates?: string[];
+    powDifficultyBits?: number | null;
 }
 
 export interface FrontendSyncConnectionTestResult {

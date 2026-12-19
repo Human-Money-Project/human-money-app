@@ -5,6 +5,7 @@ import { LocateFixed, Minus, Plus } from 'lucide-react';
 import { GeoCircle } from '../../utils/geoUtils';
 import {
     computeViewportForCircles,
+    getOfflineCityFontSize,
     getVisibleOfflineCities,
     getVisibleWorldBorderPaths,
     MAX_ZOOM_LAT_SPAN,
@@ -18,6 +19,7 @@ export interface OfflineGeoMapPreviewProps {
     circles: readonly GeoCircle[];
     originAnchors?: ReadonlyArray<{ lat: number; lon: number } | null>;
     compact?: boolean;
+    flush?: boolean;
     height?: number;
     colorIndex?: number;
     showAnchorLegend?: boolean;
@@ -52,13 +54,14 @@ const OfflineGeoMapPreviewImpl: React.FC<OfflineGeoMapPreviewProps> = ({
     circles,
     originAnchors = [],
     compact = false,
+    flush = false,
     height,
     colorIndex = 0,
     showAnchorLegend = true,
     className = '',
 }) => {
     const { t } = useTranslation();
-    const svgH = height ?? (compact ? 185 : 230);
+    const svgH = height ?? (compact ? 280 : 360);
     const [zoomIndex, setZoomIndex] = useState<number>(DEFAULT_ZOOM_INDEX);
 
     const circlesKey = serializeCirclesKey(circles);
@@ -74,7 +77,7 @@ const OfflineGeoMapPreviewImpl: React.FC<OfflineGeoMapPreviewProps> = ({
         const vp = zoomGeoViewport(baseVp, zoomFactor, aspect);
         const proj = projectGeoViewport(vp, SVG_W, svgH);
         const borders = getVisibleWorldBorderPaths(vp, proj.project);
-        const maxLabels = zoomFactor > 1 ? (compact ? 12 : 16) : compact ? 10 : 14;
+        const maxLabels = zoomFactor > 1 ? (compact ? 10 : 12) : compact ? 8 : 10;
         const cities = getVisibleOfflineCities(proj, maxLabels);
         return { projection: proj, borderPaths: borders, visibleCities: cities };
     }, [circles, originAnchors, svgH, compact, zoomFactor]);
@@ -87,15 +90,29 @@ const OfflineGeoMapPreviewImpl: React.FC<OfflineGeoMapPreviewProps> = ({
     const canZoomIn = zoomIndex < ZOOM_STEPS.length - 1 && latSpan > MIN_ZOOM_LAT_SPAN + 1e-4;
     const canZoomOut = zoomIndex > 0 && latSpan < MAX_ZOOM_LAT_SPAN - 1e-4;
 
-    const scaleBarPx = Math.max(24, Math.min(140, projection.kmToPx(projection.scaleBarKm)));
-    const sbX = 12;
-    const sbY = svgH - 12;
+    const scaleLabel = `${projection.scaleBarKm} km`;
+    const scaleBarPx = Math.max(24, Math.min(180, projection.kmToPx(projection.scaleBarKm)));
+    const minLabelWidth = Math.ceil(scaleLabel.length * 14 + 12);
+    const pillPadX = 12;
+    const pillH = 42;
+    const pillW = Math.max(scaleBarPx, minLabelWidth) + pillPadX * 2;
+    const pillX = 10;
+    const pillY = svgH - pillH - 10;
+    const barY = pillY + 35;
+    const barStartX = pillX + (pillW - scaleBarPx) / 2;
+    const barEndX = barStartX + scaleBarPx;
 
     const hasVisibleAnchor = originAnchors.some((a) => a !== null);
 
     return (
         <div className={`space-y-1.5 ${className}`} data-testid="offline-geo-map-preview">
-            <div className="relative w-full rounded-xl overflow-hidden border border-theme-subtle bg-slate-100/80">
+            <div
+                className={
+                    flush
+                        ? 'relative w-full border-t border-theme-subtle bg-slate-100/80 overflow-hidden'
+                        : `relative w-full ${compact ? 'max-w-[560px] mx-auto' : 'max-w-[640px] mx-auto'} rounded-xl overflow-hidden border border-theme-subtle bg-slate-100/80`
+                }
+            >
                 {/* Compact overlay zoom controls (no wheel/drag scroll hijacking) */}
                 <div className="absolute top-2 left-2 z-10 flex items-center gap-1 bg-white/90 backdrop-blur-xs border border-slate-200 rounded-lg p-0.5 shadow-2xs">
                     <button
@@ -105,9 +122,9 @@ const OfflineGeoMapPreviewImpl: React.FC<OfflineGeoMapPreviewProps> = ({
                         onClick={() => setZoomIndex((idx) => Math.min(ZOOM_STEPS.length - 1, idx + 1))}
                         aria-label={t('profile.geo.zoomIn', 'Hineinzoomen')}
                         title={t('profile.geo.zoomIn', 'Hineinzoomen')}
-                        className="p-1 rounded-md text-slate-700 hover:bg-slate-100 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                        className="p-1 sm:p-1.5 rounded-md text-slate-700 hover:bg-slate-100 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
                     >
-                        <Plus size={13} />
+                        <Plus size={14} />
                     </button>
                     <button
                         type="button"
@@ -116,9 +133,9 @@ const OfflineGeoMapPreviewImpl: React.FC<OfflineGeoMapPreviewProps> = ({
                         onClick={() => setZoomIndex((idx) => Math.max(0, idx - 1))}
                         aria-label={t('profile.geo.zoomOut', 'Herauszoomen')}
                         title={t('profile.geo.zoomOut', 'Herauszoomen')}
-                        className="p-1 rounded-md text-slate-700 hover:bg-slate-100 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                        className="p-1 sm:p-1.5 rounded-md text-slate-700 hover:bg-slate-100 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
                     >
-                        <Minus size={13} />
+                        <Minus size={14} />
                     </button>
                     {zoomIndex !== DEFAULT_ZOOM_INDEX && (
                         <button
@@ -127,12 +144,20 @@ const OfflineGeoMapPreviewImpl: React.FC<OfflineGeoMapPreviewProps> = ({
                             onClick={() => setZoomIndex(DEFAULT_ZOOM_INDEX)}
                             aria-label={t('profile.geo.zoomReset', 'Ansicht zurücksetzen')}
                             title={t('profile.geo.zoomReset', 'Ansicht zurücksetzen')}
-                            className="p-1 rounded-md text-theme-primary hover:bg-theme-primary/10 cursor-pointer transition-colors"
+                            className="p-1 sm:p-1.5 rounded-md text-theme-primary hover:bg-theme-primary/10 cursor-pointer transition-colors"
                         >
-                            <LocateFixed size={13} />
+                            <LocateFixed size={14} />
                         </button>
                     )}
                 </div>
+
+                {/* Auto-sizing offline badge overlay */}
+                <span
+                    data-testid="geo-map-offline-badge"
+                    className="pointer-events-none absolute top-2 right-2 z-10 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg bg-white/90 backdrop-blur-xs border border-slate-200 text-[11px] sm:text-xs font-semibold text-slate-600 shadow-2xs leading-tight"
+                >
+                    {t('profile.geo.offlineBadge', '100 % offline')}
+                </span>
 
                 <svg
                     viewBox={`0 0 ${SVG_W} ${svgH}`}
@@ -165,7 +190,13 @@ const OfflineGeoMapPreviewImpl: React.FC<OfflineGeoMapPreviewProps> = ({
                                 unwrapLonForViewport(circle.lon, projection.viewport),
                             );
                             const rPx = Math.max(4, projection.kmToPx(circle.radiusKm));
-                            const labelX = Math.min(SVG_W - 36, cx + rPx * 0.52);
+                            const radiusText = `${circle.radiusKm} km`;
+                            const radiusLabelHalfW = radiusText.length * 7 + 10;
+                            const labelX = Math.max(
+                                radiusLabelHalfW + 8,
+                                Math.min(SVG_W - radiusLabelHalfW - 8, cx + rPx * 0.52),
+                            );
+                            const labelY = cy - 10 < 34 ? cy + 24 : cy - 10;
                             return (
                                 <g key={`${circle.lat}:${circle.lon}:${circle.radiusKm}:${idx}`}>
                                     <circle
@@ -174,27 +205,32 @@ const OfflineGeoMapPreviewImpl: React.FC<OfflineGeoMapPreviewProps> = ({
                                         r={rPx.toFixed(1)}
                                         fill={palette.fill}
                                         stroke={palette.stroke}
-                                        strokeWidth="2"
+                                        strokeWidth="2.5"
                                     />
-                                    <circle cx={cx.toFixed(1)} cy={cy.toFixed(1)} r="2.5" fill={palette.stroke} />
+                                    <circle cx={cx.toFixed(1)} cy={cy.toFixed(1)} r="4" fill={palette.stroke} />
                                     <line
                                         x1={cx.toFixed(1)}
                                         y1={cy.toFixed(1)}
                                         x2={(cx + rPx).toFixed(1)}
                                         y2={cy.toFixed(1)}
                                         stroke={palette.stroke}
-                                        strokeWidth="1.2"
-                                        strokeDasharray="3 2.5"
+                                        strokeWidth="2"
+                                        strokeDasharray="4 3"
                                     />
                                     <text
+                                        data-testid="geo-map-radius-label"
                                         x={labelX.toFixed(1)}
-                                        y={(cy - 5).toFixed(1)}
+                                        y={labelY.toFixed(1)}
                                         textAnchor="middle"
                                         fill={palette.stroke}
-                                        fontSize="10.5"
+                                        fontSize="22"
                                         fontWeight="700"
+                                        paintOrder="stroke"
+                                        stroke="#ffffff"
+                                        strokeWidth="4.5"
+                                        strokeLinejoin="round"
                                     >
-                                        {`${circle.radiusKm} km`}
+                                        {radiusText}
                                     </text>
                                 </g>
                             );
@@ -203,21 +239,40 @@ const OfflineGeoMapPreviewImpl: React.FC<OfflineGeoMapPreviewProps> = ({
 
                     {/* Reference cities (collision-filtered) */}
                     <g>
-                        {visibleCities.map(({ city, x, y }) => (
-                            <g key={`${city.name}-${city.countryCode}-${city.lat}-${city.lon}`}>
-                                <circle cx={x.toFixed(1)} cy={y.toFixed(1)} r="2" fill="#334155" fillOpacity="0.75" />
-                                <text
-                                    x={(x + 5).toFixed(1)}
-                                    y={(y + 3).toFixed(1)}
-                                    fill="#1e293b"
-                                    fillOpacity="0.88"
-                                    fontSize={city.tier === 1 ? '10.5' : city.tier === 4 ? '9' : '9.5'}
-                                    fontWeight={city.tier === 1 ? '700' : '500'}
-                                >
-                                    {city.name}
-                                </text>
-                            </g>
-                        ))}
+                        {visibleCities.map(({ city, x, y, textAnchor }) => {
+                            const fontSize = getOfflineCityFontSize(city.tier);
+                            const textX = textAnchor === 'end' ? x - 7 : x + 7;
+                            const textY = y + Math.round(fontSize * 0.34);
+                            return (
+                                <g key={`${city.name}-${city.countryCode}-${city.lat}-${city.lon}`}>
+                                    <circle
+                                        cx={x.toFixed(1)}
+                                        cy={y.toFixed(1)}
+                                        r="3.5"
+                                        fill="#334155"
+                                        fillOpacity="0.85"
+                                        stroke="#ffffff"
+                                        strokeWidth="1.5"
+                                    />
+                                    <text
+                                        data-testid="geo-map-city-label"
+                                        x={textX.toFixed(1)}
+                                        y={textY.toFixed(1)}
+                                        textAnchor={textAnchor}
+                                        fill="#0f172a"
+                                        fillOpacity="0.95"
+                                        fontSize={String(fontSize)}
+                                        fontWeight={city.tier === 1 ? '700' : '600'}
+                                        paintOrder="stroke"
+                                        stroke="#ffffff"
+                                        strokeWidth="4.5"
+                                        strokeLinejoin="round"
+                                    >
+                                        {city.name}
+                                    </text>
+                                </g>
+                            );
+                        })}
                     </g>
 
                     {/* Ephemeral origin anchors (shown locally during editing only) */}
@@ -233,70 +288,49 @@ const OfflineGeoMapPreviewImpl: React.FC<OfflineGeoMapPreviewProps> = ({
                                     <circle
                                         cx={ax.toFixed(1)}
                                         cy={ay.toFixed(1)}
-                                        r="4.5"
+                                        r="7"
                                         fill="rgba(217, 119, 6, 0.2)"
                                         stroke="#d97706"
-                                        strokeWidth="1.3"
-                                        strokeDasharray="2.2 1.8"
+                                        strokeWidth="2"
+                                        strokeDasharray="3 2.2"
                                     />
-                                    <circle cx={ax.toFixed(1)} cy={ay.toFixed(1)} r="1.8" fill="#d97706" />
+                                    <circle cx={ax.toFixed(1)} cy={ay.toFixed(1)} r="3" fill="#d97706" />
                                 </g>
                             );
                         })}
                     </g>
 
-                    {/* Offline badge */}
-                    <g>
-                        <rect
-                            x={SVG_W - 102}
-                            y="8"
-                            width="94"
-                            height="18"
-                            rx="5"
-                            fill="#ffffff"
-                            fillOpacity="0.9"
-                            stroke="#cbd5e1"
-                            strokeWidth="0.8"
-                        />
-                        <text
-                            x={SVG_W - 55}
-                            y="20"
-                            textAnchor="middle"
-                            fill="#475569"
-                            fontSize="9.5"
-                            fontWeight="600"
-                        >
-                            {t('profile.geo.offlineBadge', '100 % offline')}
-                        </text>
-                    </g>
-
                     {/* Dynamic scale bar */}
                     <g>
                         <rect
-                            x={sbX - 4}
-                            y={sbY - 14}
-                            width={scaleBarPx + 10}
-                            height="19"
-                            rx="4"
+                            data-testid="geo-map-scale-pill"
+                            x={pillX}
+                            y={pillY}
+                            width={pillW.toFixed(1)}
+                            height={pillH}
+                            rx="7"
                             fill="#ffffff"
-                            fillOpacity="0.85"
+                            fillOpacity="0.92"
+                            stroke="#cbd5e1"
+                            strokeWidth="1"
                         />
                         <path
-                            d={`M${sbX},${sbY - 3} L${sbX},${sbY} L${(sbX + scaleBarPx).toFixed(1)},${sbY} L${(sbX + scaleBarPx).toFixed(1)},${sbY - 3}`}
+                            d={`M${barStartX.toFixed(1)},${barY - 5} L${barStartX.toFixed(1)},${barY} L${barEndX.toFixed(1)},${barY} L${barEndX.toFixed(1)},${barY - 5}`}
                             fill="none"
                             stroke="#0f172a"
-                            strokeWidth="1.2"
+                            strokeWidth="2.5"
+                            strokeLinecap="square"
                         />
                         <text
                             data-testid="geo-map-scale-label"
-                            x={(sbX + scaleBarPx / 2).toFixed(1)}
-                            y={sbY - 4}
+                            x={(pillX + pillW / 2).toFixed(1)}
+                            y={pillY + 25}
                             textAnchor="middle"
                             fill="#0f172a"
-                            fontSize="9.5"
-                            fontWeight="600"
+                            fontSize="22"
+                            fontWeight="700"
                         >
-                            {`${projection.scaleBarKm} km`}
+                            {scaleLabel}
                         </text>
                     </g>
                 </svg>
@@ -321,6 +355,7 @@ export const OfflineGeoMapPreview = React.memo(
     OfflineGeoMapPreviewImpl,
     (prev, next) =>
         prev.compact === next.compact &&
+        prev.flush === next.flush &&
         prev.height === next.height &&
         prev.colorIndex === next.colorIndex &&
         prev.showAnchorLegend === next.showAnchorLegend &&

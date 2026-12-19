@@ -118,6 +118,7 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
     const fieldLabels: Record<string, string> = {
         standard: t('voucher.create.voucherType'),
         amount: t('voucher.create.amount'),
+        validity: t('voucher.basics.validityDuration'),
         firstName: t('voucher.create.firstName'),
         lastName: t('voucher.create.lastName'),
         gender: t('profile.gender'),
@@ -136,6 +137,7 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
     // Refs für Fokus-Management
     const standardRef = useRef<HTMLSelectElement>(null);
     const amountRef = useRef<HTMLInputElement>(null);
+    const validityRef = useRef<HTMLDivElement>(null);
     const firstNameRef = useRef<HTMLInputElement>(null);
     const lastNameRef = useRef<HTMLInputElement>(null);
     const genderRef = useRef<HTMLSelectElement>(null);
@@ -159,6 +161,8 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
             } else if (currentErrors.amount) {
                 amountRef.current?.focus();
                 amountRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            } else if (currentErrors.validity) {
+                validityRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
             } else if (currentErrors.offlineOnlyConfirm) {
                 offlineOnlyConfirmRef.current?.focus();
                 offlineOnlyConfirmRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -275,6 +279,7 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                         errors={errors}
                         standardRef={standardRef}
                         amountRef={amountRef}
+                        validityRef={validityRef}
                         parsedStandard={parsedStandard}
                         onManageStandards={navigation ? () => navigation.navigateToSettingsSection('standards') : undefined}
                         onSetupPostbox={navigation ? () => navigation.navigateToSettingsSection('sync') : undefined}

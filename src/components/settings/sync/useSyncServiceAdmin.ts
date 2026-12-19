@@ -5,6 +5,7 @@ import {
     AppConfigDto,
     FrontendDiscoveredSync,
     FrontendMemberPolicyDto,
+    FrontendPublicSyncInfo,
     FrontendSyncAdminStatus,
     FrontendSyncDescriptor,
     StoredPublicSync,
@@ -58,6 +59,7 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
     const [isProbingContacts, setIsProbingContacts] = useState(false);
     const [probeResult, setProbeResult] = useState<SyncProbeResult | null>(null);
     const [pendingListConnect, setPendingListConnect] = useState<SyncListConnectTarget | null>(null);
+    const [pendingSingleConnect, setPendingSingleConnect] = useState<FrontendPublicSyncInfo | null>(null);
     const { cooldownSeconds, isCoolingDown, checkAndTriggerCooldown } = useRateLimitCooldown();
 
     const [channelSettings, setChannelSettings] = useState<ChannelSettingsState>(() =>
@@ -294,9 +296,10 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
     const probeAndSavePublicSync = async (
         targetUrl: string,
         fallbackRegisterUrl?: string | null,
-        password?: string
+        password?: string,
+        preProbedInfo?: FrontendPublicSyncInfo,
     ) => {
-        const info = await marketService.probePublicSync(targetUrl, password);
+        const info = preProbedInfo ?? (await marketService.probePublicSync(targetUrl, password));
         if (!info) return null;
         const hasAuth = (info.authorizedChannels || []).length > 0;
         await marketService.savePublicSync(
@@ -337,8 +340,19 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
                     return;
                 }
             }
+            const info = await marketService.probePublicSync(targetUrl);
+            if (
+                info &&
+                (info.authorizedChannels || []).length === 0 &&
+                info.registerUrl &&
+                (info.registrationGates?.length ?? 0) > 0
+            ) {
+                setInputUrl('');
+                setPendingSingleConnect(info);
+                return;
+            }
             const res = await protectAction(async (pwd) => {
-                return await probeAndSavePublicSync(targetUrl, undefined, pwd || undefined);
+                return await probeAndSavePublicSync(targetUrl, undefined, pwd || undefined, info);
             }, protectCommandOptions('save_public_sync'));
             if (res) {
                 setInputUrl('');
@@ -371,6 +385,16 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         setFeedback(null);
         setCheckingPublicUrl(writeUrl);
         try {
+            const probed = await marketService.probePublicSync(writeUrl).catch(() => null);
+            if (
+                probed &&
+                (probed.authorizedChannels || []).length === 0 &&
+                probed.registerUrl &&
+                (probed.registrationGates?.length ?? 0) > 0
+            ) {
+                setPendingSingleConnect(probed);
+                return;
+            }
             const res = await protectAction(
                 async (pwd) => await probeAndSavePublicSync(writeUrl, registerUrl, pwd || undefined),
                 protectCommandOptions('save_public_sync'),
@@ -777,7 +801,7 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         isLoading, feedback, setFeedback,
         discoveredDrops, configuredPublicDrops, unifiedSyncs, hasCustomPriority,
         inputUrl, setInputUrl, isProbing, isProbingContacts, probeResult,
-        pendingListConnect, setPendingListConnect, handleStarterOrListConnected,
+        pendingListConnect, setPendingListConnect, pendingSingleConnect, setPendingSingleConnect, handleStarterOrListConnected,
         cooldownSeconds, isCoolingDown,
         channelSettings, updateChannelSetting,
         isDeletingPublicDrop, isDeletingPublicAccount, deletePublicDropError, clearDeletePublicDropError: () => setDeletePublicDropError(null),

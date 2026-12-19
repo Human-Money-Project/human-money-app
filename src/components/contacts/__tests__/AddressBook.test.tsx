@@ -624,69 +624,39 @@ describe('AddressBook Component', () => {
     expect(mockNavigateToSettingsSection).toHaveBeenCalledWith('sync');
   });
 
-  it('shares business card and copies link with sync URLs included from settings', async () => {
-    (invoke as Mock).mockImplementation((cmd: string) => {
-      if (cmd === 'get_contacts') return Promise.resolve(mockContacts);
-      if (cmd === 'get_user_id') return Promise.resolve('did:key:zMe12345');
-      if (cmd === 'get_user_profile') return Promise.resolve({ firstName: 'Alice', lastName: 'Sender' });
-      if (cmd === 'get_my_market_profile') {
-        return Promise.resolve({
-          profile: { id: 'did:key:zMe12345', firstName: 'Alice', lastName: 'Sender' },
-          visibility: { firstName: 'all', lastName: 'all' },
-          skills: [],
-          ads: [],
-          maxHops: 2,
-          allowInquiries: true,
-          published: true,
-          shareUri: 'humoco://card?env=test&did=did%3Akey%3AzMe12345&sync=https%3A%2F%2Fsync1.domain.org%2Fsync.php',
-          fileWire: '{"card_jws":"test"}',
-          qrSvg: '<svg></svg>',
-          qrIsPartial: false,
-        });
-      }
-      if (cmd === 'get_my_quick_contact') {
-        return Promise.resolve({
-          did: 'did:key:zMe12345',
-          name: 'Alice Sender',
-          syncUrls: ['https://sync1.domain.org/sync.php'],
-          uri: 'humoco://contact?did=did%3Akey%3AzMe12345&sync=https%3A%2F%2Fsync1.domain.org%2Fsync.php',
-          qrSvg: '<svg></svg>',
-        });
-      }
-      if (cmd === 'get_app_config') {
-        return Promise.resolve({
-          uiPreferences: {},
-          securityPolicy: {
-            marketSelectedSyncs: [
-              {
-                writeUrl: 'https://sync1.domain.org/sync.php',
-                readUrl: 'https://sync1.domain.org/sync.php',
-                dropPub: 'Pub1',
-              },
-            ],
-          },
-          lifecycle: {},
-        });
-      }
-      return Promise.resolve(undefined);
-    });
-
+  it('removes duplicate my-quick-contact-button and opens send_vouchers from always-visible pay button on contact cards', async () => {
     render(<AddressBook onBack={mockOnBack} />);
 
     await waitFor(() => {
       expect(screen.getByText(/John Doe/i)).toBeInTheDocument();
     });
 
-    const qrBtn = screen.getByTestId('my-quick-contact-button');
-    fireEvent.click(qrBtn);
+    expect(screen.queryByTestId('my-quick-contact-button')).not.toBeInTheDocument();
 
-    const copyBtn = await screen.findByTestId('quick-contact-copy-button');
-    fireEvent.click(copyBtn);
+    const payBtn = screen.getByTestId('pay-contact-did:key:z123');
+    expect(payBtn).toBeInTheDocument();
+    fireEvent.click(payBtn);
+
+    expect(mockNavigate).toHaveBeenCalledWith({
+      view: 'send_vouchers',
+      initialRecipientId: 'did:key:z123',
+    });
+  });
+
+  it('keeps pay button visible in Expert mode without single-contact .wot share button', async () => {
+    render(
+      <UiModeProvider initialMode="expert">
+        <AddressBook onBack={mockOnBack} />
+      </UiModeProvider>
+    );
 
     await waitFor(() => {
-      expect(writeText).toHaveBeenCalledWith(expect.stringContaining('did%3Akey%3AzMe12345'));
-      expect(writeText).toHaveBeenCalledWith(expect.stringContaining('sync=sync1.domain.org'));
+      expect(screen.getByText(/John Doe/i)).toBeInTheDocument();
     });
+
+    expect(screen.getByTestId('pay-contact-did:key:z123')).toBeInTheDocument();
+    expect(screen.queryByTestId('my-quick-contact-button')).not.toBeInTheDocument();
+    expect(writeText).not.toHaveBeenCalled();
   });
 
   it('hides sync badges and extra tags on contact cards in Simple mode and renders smart Add Contact modal', async () => {

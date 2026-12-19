@@ -12,7 +12,9 @@ vi.mock('../../../services/marketService', () => ({
     discoverAvailableSyncs: vi.fn().mockResolvedValue([]),
     probePublicSync: vi.fn(),
     savePublicSync: vi.fn(),
-    connectStarterSync: vi.fn(),
+    probeSyncConnectCandidate: vi.fn(),
+    startBackgroundPowConnect: vi.fn(),
+    getSyncConnectStatus: vi.fn().mockResolvedValue({ active: false, phase: 'idle' }),
     cancelSyncConnect: vi.fn(),
   },
 }));
@@ -492,15 +494,32 @@ describe('AutoSyncSummaryCard', () => {
     expect(dot?.className).not.toContain('bg-emerald-500');
   });
 
-  it('opens starter confirmation dialog first on quick-connect and only calls connectStarterSync after confirmation', async () => {
-    vi.mocked(marketService.connectStarterSync).mockResolvedValue({
-      writeUrl: 'https://starter.example.org/sync.php',
-      readUrl: 'https://starter.example.org/d',
-      dropPub: 'aa'.repeat(32),
-      registerUrl: 'https://starter.example.org/register',
-      accessPubkey: 'bb'.repeat(32),
-      authorizedChannels: ['post', 'card', 'wot', 'backup'],
+  it('opens 2-step starter confirmation dialog on quick-connect and only starts background connect after choosing method', async () => {
+    vi.mocked(marketService.probeSyncConnectCandidate).mockResolvedValue({
+      primary: {
+        writeUrl: 'https://starter.example.org/sync.php',
+        readUrl: 'https://starter.example.org/d',
+        dropPub: 'aa'.repeat(32),
+        registerUrl: 'https://starter.example.org/register',
+        accessPubkey: 'bb'.repeat(32),
+        authorizedChannels: [],
+        registrationGates: ['email', 'pow'],
+        powDifficultyBits: 22,
+        isStarterSync: true,
+      },
+      fallbackUrls: [],
+      totalCandidates: 1,
+    });
+    vi.mocked(marketService.startBackgroundPowConnect).mockResolvedValue({
+      jobId: 1,
+      phase: 'solving_pow',
+      serverHost: 'starter.example.org',
+      difficultyBits: 22,
+      attempt: 1,
+      total: 1,
+      highLoadFallback: false,
       isStarterSync: true,
+      errorMessage: null,
     });
     const onConfigUpdated = vi.fn();
 
@@ -508,12 +527,19 @@ describe('AutoSyncSummaryCard', () => {
 
     fireEvent.click(screen.getByTestId('auto-sync-quick-connect-btn'));
     expect(await screen.findByTestId('starter-sync-confirm-content')).toBeInTheDocument();
-    expect(marketService.connectStarterSync).not.toHaveBeenCalled();
+    expect(marketService.probeSyncConnectCandidate).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByTestId('starter-sync-confirm-btn'));
+    expect(await screen.findByTestId('sync-connect-choose-step')).toBeInTheDocument();
+    expect(marketService.startBackgroundPowConnect).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('sync-connect-method-pow'));
     await waitFor(() => {
-      expect(marketService.connectStarterSync).toHaveBeenCalledWith('mock-wallet-pw', undefined);
-      expect(onConfigUpdated).toHaveBeenCalled();
+      expect(marketService.startBackgroundPowConnect).toHaveBeenCalledWith(
+        ['https://starter.example.org/sync.php'],
+        true,
+        'mock-wallet-pw',
+      );
     });
   });
 });

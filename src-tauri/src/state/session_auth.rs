@@ -702,6 +702,7 @@ impl AppState {
             .unwrap_or_else(|e| e.into_inner())
             .visibility_changed_to_visible = false;
         self.clear_one_shot_pin_grant();
+        self.reset_sync_connect_on_logout();
         self.stop_local_peer_host();
     }
 

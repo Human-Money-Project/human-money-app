@@ -83,6 +83,8 @@ export const SyncServiceSettingsCard: React.FC<SyncServiceSettingsCardProps> = (
             onActivateDiscoveredSync={admin.handleActivateDiscoveredSync}
             pendingListConnect={admin.pendingListConnect}
             onClearPendingListConnect={() => admin.setPendingListConnect(null)}
+            pendingSingleConnect={admin.pendingSingleConnect}
+            onClearPendingSingleConnect={() => admin.setPendingSingleConnect(null)}
             onStarterConnected={admin.handleStarterOrListConnected}
         />
     );

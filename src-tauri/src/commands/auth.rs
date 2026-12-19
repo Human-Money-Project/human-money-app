@@ -727,6 +727,7 @@ pub fn lock_session(state: tauri::State<AppState>) {
     let mut service = state.service.lock().unwrap();
     service.lock_session();
     state.clear_one_shot_pin_grant();
+    state.cancel_active_sync_connect();
     state.stop_local_peer_host();
 }
 

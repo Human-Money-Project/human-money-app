@@ -5,11 +5,14 @@ import {
     FrontendMarketSyncResult,
     FrontendMyMarketProfile,
     FrontendPostSyncResult,
+    FrontendSyncConnectStatus,
     FrontendSyncOverviewStatus,
 } from '../types';
+import type { AppState } from '../types/api';
 import { APP_EVENTS, emitAppEvent } from './appEvents';
 
 export const SYNC_STATUS_UPDATED_EVENT = 'humoco:sync-status-updated';
+export const SYNC_CONNECT_STATUS_EVENT = 'humoco:sync-connect-status';
 export const MY_PROFILE_UPDATED_EVENT = 'humoco:my-profile-updated';
 export const OPEN_PROFILE_EDITOR_EVENT = 'humoco:open-profile-editor';
 export const OPEN_SETUP_CHECKLIST_EVENT = 'humoco:open-setup-checklist';
@@ -18,7 +21,25 @@ export const TRANSIENT_SYNC_TOAST_EVENT = 'humoco:transient-sync-toast';
 
 export interface TransientSyncToastDetail {
     message: string;
+    subtitle?: string;
     variant?: 'info' | 'success' | 'error';
+    target?: AppState;
+}
+
+export function isSyncConnectActive(status: FrontendSyncConnectStatus | null | undefined): boolean {
+    if (!status) return false;
+    return (
+        status.phase === 'probing' ||
+        status.phase === 'solving_pow' ||
+        status.phase === 'registering' ||
+        status.phase === 'high_load_fallback'
+    );
+}
+
+export function notifySyncConnectStatus(detail: FrontendSyncConnectStatus): void {
+    if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(SYNC_CONNECT_STATUS_EVENT, { detail }));
+    }
 }
 
 export function notifySyncStatusUpdated(detail?: FrontendSyncOverviewStatus): void {

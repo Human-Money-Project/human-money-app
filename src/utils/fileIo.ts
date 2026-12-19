@@ -109,10 +109,6 @@ interface E2eDialogOverrideItem {
 declare global {
     interface Window {
         __HUMOCO_E2E_DIALOG_QUEUE__?: E2eDialogOverrideItem[];
-        HumocoAndroidBridge?: {
-            isAvailable?: () => boolean;
-            shareStagedFile?: (relativePath: string, chooserTitle: string) => boolean;
-        };
     }
 }
 

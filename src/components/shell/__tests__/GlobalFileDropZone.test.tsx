@@ -289,4 +289,25 @@ describe('GlobalFileDropZone', () => {
     expect(backupService.stageDroppedBackupBytes).not.toHaveBeenCalled();
     expect(mockNavigate).not.toHaveBeenCalled();
   });
+
+  it('shows localized unsupportedFileDrop toast when HTML5 Files drop contains no readable File entries', async () => {
+    render(
+      <GlobalFileDropZone>
+        <div data-testid="drop-child">content</div>
+      </GlobalFileDropZone>
+    );
+
+    const dropRoot = screen.getByTestId('drop-child').parentElement as HTMLElement;
+    fireEvent.drop(dropRoot, {
+      dataTransfer: {
+        types: ['Files'],
+        getData: () => '',
+        files: [],
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Failed to read file|Datei konnte nicht gelesen werden/i)).toBeInTheDocument();
+    });
+  });
 });

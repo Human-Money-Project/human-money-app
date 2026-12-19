@@ -421,26 +421,6 @@ export function useAddressBook({
         }
     };
 
-    const handleShareContactWot = async (contact: Contact) => {
-        try {
-            const bytes = await protectAction(async (walletPassword) =>
-                wotService.exportPackage({
-                    recipientDid: contact.did,
-                    password: walletPassword || null,
-                }),
-            );
-            const safeName = (
-                contact.profile.firstName || t('contacts.defaultContactName', 'contact')
-            )
-                .toLowerCase()
-                .replace(/\s+/g, '-');
-            await saveWotPackageBytes(bytes ?? undefined, `trust-${safeName}.wot`);
-        } catch (err) {
-            logger.error('Failed to export contact WoT package: ' + stringifyError(err));
-            setFeedbackMsg({ type: 'error', message: translateError(err, t) });
-        }
-    };
-
     const executeImportWot = async (fileBytes: number[], password?: string) => {
         setIsImportingWot(true);
         setWotPasswordError(null);
@@ -862,7 +842,6 @@ export function useAddressBook({
         handleDeleteContact,
         handleSetMaxHops,
         handleExportOpenWot,
-        handleShareContactWot,
         executeImportWot,
         handleImportWot,
         handleSetProviderTrust,

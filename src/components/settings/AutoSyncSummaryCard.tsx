@@ -52,7 +52,17 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
     const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
     const isMountedRef = useRef(true);
     const isTogglingMasterRef = useRef(false);
+    const selfNotifyingRef = useRef(false);
     const masterCheckboxRef = useRef<HTMLInputElement | null>(null);
+
+    const emitOwnSyncStatusUpdated = useCallback(() => {
+        selfNotifyingRef.current = true;
+        try {
+            notifySyncStatusUpdated();
+        } finally {
+            selfNotifyingRef.current = false;
+        }
+    }, []);
 
     useEffect(() => {
         isMountedRef.current = true;
@@ -83,13 +93,23 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
     useEffect(() => {
         loadDiscovered();
         const onSyncUpdate = () => {
+            if (selfNotifyingRef.current) return;
             loadDiscovered();
+            if (onConfigUpdated && typeof settingsService?.getConfig === 'function') {
+                Promise.resolve(settingsService.getConfig())
+                    .then((fresh) => {
+                        if (isMountedRef.current && fresh) {
+                            onConfigUpdated(fresh);
+                        }
+                    })
+                    .catch(() => {});
+            }
         };
         window.addEventListener(SYNC_STATUS_UPDATED_EVENT, onSyncUpdate);
         return () => {
             window.removeEventListener(SYNC_STATUS_UPDATED_EVENT, onSyncUpdate);
         };
-    }, [loadDiscovered]);
+    }, [loadDiscovered, onConfigUpdated]);
 
     const { connectedHosts, unreachableHosts } = useMemo(() => {
         const connected: string[] = [];
@@ -214,7 +234,7 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
                     if (isMountedRef.current && fresh) onConfigUpdated(fresh);
                 }
             }
-            notifySyncStatusUpdated();
+            emitOwnSyncStatusUpdated();
         } catch (err) {
             if (!isMountedRef.current) return;
             setFeedback({ type: 'error', message: translateError(err, t) });
@@ -276,7 +296,7 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
                     onConfigUpdated?.(fresh);
                 }
                 await loadDiscovered();
-                notifySyncStatusUpdated();
+                emitOwnSyncStatusUpdated();
                 setFeedback({
                     type: saveResult.hasAuth ? 'success' : 'info',
                     message: saveResult.hasAuth
@@ -345,7 +365,7 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
                     onConfigUpdated?.(fresh);
                 }
                 await loadDiscovered();
-                notifySyncStatusUpdated();
+                emitOwnSyncStatusUpdated();
                 setFeedback({
                     type: res.hasAuth ? 'success' : 'info',
                     message: res.hasAuth
@@ -373,7 +393,7 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
             onConfigUpdated?.(fresh);
         }
         await loadDiscovered();
-        notifySyncStatusUpdated();
+        emitOwnSyncStatusUpdated();
         setFeedback({
             type: 'success',
             message: t('settings.syncProbeSuccess'),

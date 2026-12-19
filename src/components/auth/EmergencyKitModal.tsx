@@ -11,6 +11,7 @@ import { ExportedMnemonicKitDto } from '../../types';
 import { stringifyError, translateError } from '../../utils/errorHelper';
 import { saveBytesToFile } from '../../utils/fileIo';
 import { isAndroidPlatform } from '../../utils/platform';
+import { useSensitiveScreenGuard } from '../../hooks/useSensitiveScreenGuard';
 import { logger } from '../../utils/log';
 import {
     FileText,
@@ -46,6 +47,7 @@ export const EmergencyKitModal: React.FC<EmergencyKitModalProps> = ({
     onSuccess,
 }) => {
     const { t, i18n } = useTranslation();
+    useSensitiveScreenGuard(isOpen);
     const isAndroid = isAndroidPlatform();
     const [step, setStep] = useState<ModalStep>('unlock');
     const [password, setPassword] = useState<string>('');

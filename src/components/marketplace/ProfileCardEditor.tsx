@@ -104,8 +104,8 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
         <ModalShell
             isOpen={isOpen}
             onClose={onClose}
-            maxWidth="2xl"
-            className="max-w-4xl"
+            maxWidth="5xl"
+            bodyClassName="px-3 sm:px-5 py-3"
             title={
                 <div className="flex items-center gap-2.5">
                     <div className="w-9 h-9 rounded-xl bg-theme-primary/10 text-theme-primary flex items-center justify-center">
@@ -186,7 +186,7 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
                     </button>
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
                     <div className={`${showMobilePreview ? 'hidden lg:block' : 'block'} lg:col-span-7 space-y-6`}>
                         <ProfileCardMediaSection
                             profile={profile}

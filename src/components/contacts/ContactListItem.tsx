@@ -7,8 +7,8 @@ import {
     Building2,
     Edit3,
     IdCard,
+    Send,
     Server,
-    Share2,
     ShieldCheck,
     Tag,
     Trash2,
@@ -30,7 +30,7 @@ export interface ContactListItemProps {
     knownCard?: FrontendKnownCardSummary;
     creatorBalance?: ResolvedCreatorBalance | null;
     onOpenCard?: (did: string) => void;
-    onShareWot: (contact: Contact) => void;
+    onPayContact?: (contact: Contact) => void;
     onEdit: (contact: Contact) => void;
     onDelete: (did: string) => void;
 }
@@ -116,7 +116,7 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
     knownCard,
     creatorBalance,
     onOpenCard,
-    onShareWot,
+    onPayContact,
     onEdit,
     onDelete,
 }) => {
@@ -174,15 +174,18 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
                     </div>
 
                     <div className="flex gap-1 opacity-100 transition-opacity">
-                        <Advanced>
+                        {onPayContact && (
                             <button
-                                onClick={() => onShareWot(contact)}
-                                className="p-2 hover:bg-theme-subtle/20 rounded-xl text-theme-light hover:text-theme-primary transition-all cursor-pointer"
-                                title={t('contacts.shareWotForContact')}
+                                type="button"
+                                data-testid={`pay-contact-${contact.did}`}
+                                onClick={() => onPayContact(contact)}
+                                className="p-2 hover:bg-theme-primary/10 rounded-xl text-theme-light hover:text-theme-primary transition-all cursor-pointer"
+                                title={t('contacts.payContact')}
+                                aria-label={t('contacts.payContact')}
                             >
-                                <Share2 size={18} />
+                                <Send size={18} />
                             </button>
-                        </Advanced>
+                        )}
                         <button
                             onClick={() => onEdit(contact)}
                             className="p-2 hover:bg-theme-subtle/20 rounded-xl text-theme-light hover:text-theme-primary transition-all cursor-pointer"

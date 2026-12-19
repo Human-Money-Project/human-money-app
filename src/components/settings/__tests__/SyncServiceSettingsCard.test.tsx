@@ -235,7 +235,8 @@ describe('SyncServiceSettingsCard Component', () => {
         fireEvent.click(probeBtn);
 
         await waitFor(() => {
-            expect(marketService.probePublicSync).toHaveBeenCalledWith('https://test-drop.org/sync.php', 'mock-wallet-pw');
+            expect(marketService.probePublicSync).toHaveBeenCalledTimes(1);
+            expect(marketService.probePublicSync).toHaveBeenCalledWith('https://test-drop.org/sync.php');
             expect(marketService.savePublicSync).toHaveBeenCalledWith(
                 expect.objectContaining({
                     writeUrl: 'https://test-drop.org/sync.php',

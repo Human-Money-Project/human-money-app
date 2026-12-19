@@ -75,6 +75,8 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
     const [isTrustExpanded, setIsTrustExpanded] = useState<boolean>(
         existingContact?.trustLevel === null || existingContact?.trustLevel === undefined,
     );
+    const [confirmUnratedSave, setConfirmUnratedSave] = useState(false);
+    const trustSectionRef = useRef<HTMLDivElement | null>(null);
     const isMountedRef = useRef(true);
     const cardResolveGenRef = useRef(0);
     const probeGenRef = useRef(0);
@@ -122,6 +124,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
         probeGenRef.current += 1;
         setIsProbingSync(false);
         setSyncError(null);
+        setConfirmUnratedSave(false);
     }, [did, existingContact, isOpen]);
 
     const isTrustSectionCollapsed = !isTrustExpanded && trustLevel !== null;
@@ -212,6 +215,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
         setSyncInputUrl('');
         setSyncError(null);
         setConfirmDeleteKey(null);
+        setConfirmUnratedSave(false);
     }, [existingContact, initialProfile, initialDid, initialSyncUrls, initialSyncs, isOpen]);
 
     const applyContactCard = async (rawText: string) => {
@@ -370,9 +374,15 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
     if (!isOpen) return null;
 
     const handleSave = async () => {
-        if (isResolvingCard || !did.trim()) return;
+        if (isSaving || isResolvingCard || !did.trim()) return;
         if (isExactSelf) {
             setError(t('contacts.selfActiveProfileHint'));
+            return;
+        }
+        if (trustLevel === null && !confirmUnratedSave) {
+            setConfirmUnratedSave(true);
+            setIsTrustExpanded(true);
+            trustSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
             return;
         }
 
@@ -505,9 +515,19 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                             type="button"
                             onClick={handleSave}
                             disabled={isSaving || isResolvingCard || !did.trim() || isExactSelf}
-                            className="flex-[2] py-3 px-4 rounded-xl bg-theme-primary text-white font-bold hover:bg-theme-accent disabled:opacity-50 disabled:hover:bg-theme-primary transition-all shadow-lg shadow-theme-primary/20 active:scale-[0.98]"
+                            className={`flex-[2] py-3 px-4 rounded-xl text-white font-bold disabled:opacity-50 transition-all shadow-lg active:scale-[0.98] ${
+                                confirmUnratedSave && trustLevel === null
+                                    ? 'bg-amber-600 hover:bg-amber-700 shadow-amber-600/20'
+                                    : 'bg-theme-primary hover:bg-theme-accent disabled:hover:bg-theme-primary shadow-theme-primary/20'
+                            }`}
                         >
-                            {isSaving ? t('contacts.saving') : (existingContact ? t('contacts.updateContact') : t('contacts.saveContact'))}
+                            {isSaving
+                                ? t('contacts.saving')
+                                : confirmUnratedSave && trustLevel === null
+                                  ? t('contacts.saveWithoutRating')
+                                  : existingContact
+                                    ? t('contacts.updateContact')
+                                    : t('contacts.saveContact')}
                         </button>
                     </div>
                     {existingContact && !isExactSelf && !hasMessageSync && (
@@ -811,7 +831,24 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                     </Advanced>
 
                     {/* Personal Trust Rating */}
-                    <div className="space-y-2 pt-1 border-t border-theme-subtle/50">
+                    <div
+                        ref={trustSectionRef}
+                        className={`space-y-2 transition-all ${
+                            confirmUnratedSave && trustLevel === null
+                                ? 'rounded-2xl p-3 bg-amber-50/70 border border-amber-300 ring-2 ring-amber-400/30'
+                                : 'pt-1 border-t border-theme-subtle/50'
+                        }`}
+                    >
+                        {confirmUnratedSave && trustLevel === null && (
+                            <div
+                                data-testid="unrated-save-nudge-banner"
+                                role="alert"
+                                className="p-2.5 rounded-xl bg-amber-100/80 border border-amber-300 text-amber-950 text-xs font-semibold flex items-start gap-2"
+                            >
+                                <AlertCircle size={15} className="shrink-0 mt-0.5 text-amber-700" />
+                                <span>{t('contacts.unratedSaveNudgeBanner')}</span>
+                            </div>
+                        )}
                         <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5">
                                 <label className="text-xs font-bold text-theme-light uppercase tracking-widest">
@@ -842,6 +879,9 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                                 value={trustLevel}
                                 onChange={(lvl) => {
                                     setTrustLevel(lvl);
+                                    if (lvl !== null) {
+                                        setConfirmUnratedSave(false);
+                                    }
                                 }}
                                 allowUnrated={true}
                                 collapsed={isTrustSectionCollapsed}

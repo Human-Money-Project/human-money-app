@@ -192,21 +192,36 @@ pub async fn probe_public_sync(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn save_public_sync(
     write_url: String,
     read_url: String,
     drop_pub: String,
     register_url: Option<String>,
     enabled: bool,
+    is_starter_sync: Option<bool>,
+    registration_mode: Option<String>,
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<FrontendPublicSyncInfo, FrontendError> {
-    let info = sync_engine::save_public_sync_impl(
+    let metadata = if is_starter_sync.is_some() || registration_mode.is_some() {
+        let starter = is_starter_sync.unwrap_or(false);
+        Some(sync_engine::PublicSyncSaveMetadata {
+            is_starter_sync: starter,
+            registration_mode,
+            backup_ttl_days: starter
+                .then_some(sync_engine::starter_sync::STARTER_BACKUP_DEFAULT_TTL_DAYS),
+        })
+    } else {
+        None
+    };
+    let info = sync_engine::save_public_sync_with_metadata_impl(
         write_url,
         read_url,
         drop_pub,
         register_url,
         enabled,
+        metadata,
         password,
         &state,
     )
@@ -284,28 +299,35 @@ pub async fn probe_sync_or_list(
 }
 
 #[tauri::command]
-pub async fn connect_starter_sync(
-    password: Option<String>,
+pub async fn probe_sync_connect_candidate(
+    list_url: Option<String>,
     exclude_urls: Option<Vec<String>>,
+    password: Option<String>,
     state: State<'_, AppState>,
     app: tauri::AppHandle,
-) -> Result<crate::models::FrontendPublicSyncInfo, FrontendError> {
-    crate::services::sync_engine::connect_starter_sync_impl(password, exclude_urls, &state, app)
-        .await
+) -> Result<crate::models::FrontendSyncConnectCandidate, FrontendError> {
+    crate::services::sync_engine::probe_sync_connect_candidate_impl(
+        list_url,
+        exclude_urls,
+        password,
+        &state,
+        &app,
+    )
+    .await
 }
 
 #[tauri::command]
-pub async fn connect_sync_from_list(
-    list_url: String,
+pub async fn start_background_pow_connect(
+    urls: Vec<String>,
+    is_starter_sync: bool,
     password: Option<String>,
-    is_starter_sync: Option<bool>,
     state: State<'_, AppState>,
     app: tauri::AppHandle,
-) -> Result<crate::models::FrontendPublicSyncInfo, FrontendError> {
-    crate::services::sync_engine::connect_sync_from_list_impl(
-        list_url,
-        password,
+) -> Result<crate::models::FrontendSyncConnectStatus, FrontendError> {
+    crate::services::sync_engine::start_background_pow_connect_impl(
+        urls,
         is_starter_sync,
+        password,
         &state,
         app,
     )
@@ -313,7 +335,26 @@ pub async fn connect_sync_from_list(
 }
 
 #[tauri::command]
-pub fn cancel_sync_connect(state: State<'_, AppState>) -> Result<(), FrontendError> {
+pub fn get_sync_connect_status(
+    state: State<'_, AppState>,
+) -> Result<crate::models::FrontendSyncConnectStatus, FrontendError> {
     state.authorize(crate::state::RequiredAccess::Unlocked, None)?;
-    crate::services::sync_engine::cancel_sync_connect_impl(&state)
+    Ok(crate::services::sync_engine::get_sync_connect_status_impl(&state))
+}
+
+#[tauri::command]
+pub async fn recheck_pending_public_syncs(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<Vec<FrontendPublicSyncInfo>, FrontendError> {
+    crate::services::sync_engine::recheck_pending_public_syncs_impl(&state, Some(&app)).await
+}
+
+#[tauri::command]
+pub fn cancel_sync_connect(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), FrontendError> {
+    state.authorize(crate::state::RequiredAccess::Unlocked, None)?;
+    crate::services::sync_engine::cancel_sync_connect_impl(&state, Some(&app))
 }

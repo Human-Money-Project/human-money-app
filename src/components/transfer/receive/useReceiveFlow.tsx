@@ -423,15 +423,27 @@ export function useReceiveFlow({ onBack, onReceiveSuccess, droppedFile, onFinish
 
     useEffect(() => {
         if (droppedFile && processedDroppedFileRef.current !== droppedFile) {
+            if (execInFlightRef.current) return;
             processedDroppedFileRef.current = droppedFile;
             activeLaunchItemRef.current = droppedFile.launchItem ?? null;
-            void processIncomingFile(droppedFile.name, droppedFile.bytes).then((handled) => {
-                if (!handled) {
+            setFeedbackMsg('');
+            modalsRef.current?.clearModalSelections();
+            wotRef.current?.handleCloseWotModal();
+            void processIncomingFile(droppedFile.name, droppedFile.bytes)
+                .then((handled) => {
+                    if (!handled) {
+                        clearSelection();
+                        setFeedbackMsg(t('transfer.importFile.invalidFileType'));
+                        finishPendingLaunchItem();
+                    }
+                })
+                .catch((err) => {
+                    clearSelection();
+                    setFeedbackMsg(translateError(err, t));
                     finishPendingLaunchItem();
-                }
-            });
+                });
         }
-    }, [droppedFile, finishPendingLaunchItem, processIncomingFile]);
+    }, [clearSelection, droppedFile, finishPendingLaunchItem, processIncomingFile, t]);
 
     useEffect(() => {
         const preventGlobalDefaults = (e: Event) => e.preventDefault();

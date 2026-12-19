@@ -340,7 +340,6 @@ describe('UX Glossary Linting (docs/UX_GLOSSARY.md)', () => {
                 'common.ok',
                 'common.uiModeSimple',
                 'contacts.addShortBtn',
-                'contacts.defaultContactName',
                 'contacts.notes',
                 'history.date',
                 'marketplace.adTextLabel',

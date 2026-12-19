@@ -85,6 +85,8 @@ export interface ConnectedSyncsCardProps {
     onActivateDiscoveredSync?: (writeUrl: string, registerUrl?: string | null) => void;
     pendingListConnect?: SyncListConnectTarget | null;
     onClearPendingListConnect?: () => void;
+    pendingSingleConnect?: import('../../../types').FrontendPublicSyncInfo | null;
+    onClearPendingSingleConnect?: () => void;
     onStarterConnected?: () => Promise<void> | void;
 }
 
@@ -125,6 +127,8 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
     onActivateDiscoveredSync,
     pendingListConnect = null,
     onClearPendingListConnect,
+    pendingSingleConnect = null,
+    onClearPendingSingleConnect,
     onStarterConnected,
 }) => {
     const { t } = useTranslation();
@@ -834,18 +838,23 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
             />
 
             <StarterSyncConfirmModal
-                isOpen={isStarterModalOpen || pendingListConnect !== null}
+                isOpen={isStarterModalOpen || pendingListConnect !== null || pendingSingleConnect !== null}
                 onClose={() => {
                     setIsStarterModalOpen(false);
                     onClearPendingListConnect?.();
+                    onClearPendingSingleConnect?.();
                 }}
                 excludeUrls={
-                    !pendingListConnect && hasActiveStarterSync ? activeStarterUrls : undefined
+                    !pendingListConnect && !pendingSingleConnect && hasActiveStarterSync
+                        ? activeStarterUrls
+                        : undefined
                 }
                 listMode={pendingListConnect}
+                singleTarget={pendingSingleConnect}
                 onConnected={async () => {
                     setIsStarterModalOpen(false);
                     onClearPendingListConnect?.();
+                    onClearPendingSingleConnect?.();
                     await onStarterConnected?.();
                 }}
             />

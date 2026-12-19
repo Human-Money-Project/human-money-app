@@ -22,8 +22,12 @@ import java.util.UUID
 
 class MainActivity : TauriActivity() {
   private var tauriWebView: WebView? = null
+  @Volatile private var alwaysBlockScreenshots: Boolean = false
+  @Volatile private var sensitiveScreenActive: Boolean = false
 
   companion object {
+    private const val PREFS_SECURITY = "humoco_android_security"
+    private const val PREF_BLOCK_SCREENSHOTS = "always_block_screenshots"
     private const val SHARE_OUT_SUBDIR = "share_out"
     private const val INCOMING_LAUNCH_SUBDIR = "incoming_launch"
     private const val MAX_LAUNCH_FILE_BYTES: Long = 64L * 1024L * 1024L
@@ -51,9 +55,50 @@ class MainActivity : TauriActivity() {
     private val HUMOCO_URI_REGEX = Regex("""humoco://[^\s<>"']+""", RegexOption.IGNORE_CASE)
   }
 
+  private fun applyScreenshotPolicy() {
+    runOnUiThread {
+      applyScreenshotPolicyNow()
+    }
+  }
+
+  private fun applyScreenshotPolicyNow() {
+    if (isFinishing || isDestroyed) return
+    val shouldSecure = alwaysBlockScreenshots || sensitiveScreenActive
+    if (shouldSecure) {
+      window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    } else {
+      window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+  }
+
   inner class HumocoAndroidBridge {
     @JavascriptInterface
     fun isAvailable(): Boolean = true
+
+    @JavascriptInterface
+    fun isScreenshotProtectionEnabled(): Boolean = alwaysBlockScreenshots
+
+    @JavascriptInterface
+    fun setScreenshotProtectionEnabled(enabled: Boolean): Boolean {
+      return try {
+        getSharedPreferences(PREFS_SECURITY, MODE_PRIVATE)
+          .edit()
+          .putBoolean(PREF_BLOCK_SCREENSHOTS, enabled)
+          .apply()
+        alwaysBlockScreenshots = enabled
+        applyScreenshotPolicy()
+        true
+      } catch (err: Throwable) {
+        Log.w("HuMoCoSecurity", "setScreenshotProtectionEnabled($enabled) failed: ${err.message}", err)
+        false
+      }
+    }
+
+    @JavascriptInterface
+    fun setSensitiveScreenActive(active: Boolean) {
+      sensitiveScreenActive = active
+      applyScreenshotPolicy()
+    }
 
     @JavascriptInterface
     fun shareStagedFile(relativePath: String, chooserTitle: String): Boolean {
@@ -125,13 +170,10 @@ class MainActivity : TauriActivity() {
     super.onCreate(savedInstanceState)
     handleIncomingIntent(intent)
 
-    // Prevent Android Recents / screenshot leaks in release builds while allowing debug UI inspection
-    if (!BuildConfig.DEBUG) {
-      window.setFlags(
-        WindowManager.LayoutParams.FLAG_SECURE,
-        WindowManager.LayoutParams.FLAG_SECURE
-      )
-    }
+    // Allow screenshots by default; enforce FLAG_SECURE immediately on cold start if opted in.
+    alwaysBlockScreenshots = getSharedPreferences(PREFS_SECURITY, MODE_PRIVATE)
+      .getBoolean(PREF_BLOCK_SCREENSHOTS, false)
+    applyScreenshotPolicyNow()
 
     val contentView = findViewById<View>(android.R.id.content)
     ViewCompat.setOnApplyWindowInsetsListener(contentView) { view, windowInsets ->
@@ -155,6 +197,8 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    sensitiveScreenActive = false
+    applyScreenshotPolicyNow()
     tauriWebView = webView
     webView.addJavascriptInterface(HumocoAndroidBridge(), "HumocoAndroidBridge")
   }

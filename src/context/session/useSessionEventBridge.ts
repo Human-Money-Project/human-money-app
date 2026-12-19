@@ -1,5 +1,6 @@
-import { Dispatch, MutableRefObject, SetStateAction, useCallback, useEffect } from 'react';
+import { Dispatch, MutableRefObject, SetStateAction, useCallback, useEffect, useRef } from 'react';
 import { listen } from '@tauri-apps/api/event';
+import { useTranslation } from 'react-i18next';
 import { marketService } from '../../services/marketService';
 import { rateLimitManager } from '../../sync/rateLimitManager';
 import { dispatchBackupUpdated, updateNetworkStatus } from '../../sync/syncBridge';
@@ -9,14 +10,18 @@ import {
     FrontendMarketSyncResult,
     FrontendMyMarketProfile,
     FrontendPostSyncResult,
+    FrontendSyncConnectStatus,
 } from '../../types';
 import { APP_EVENTS, emitAppEvent } from '../../utils/appEvents';
 import { detectIsWifiConnection } from '../../utils/networkStatus';
+import { formatSyncHostLabel } from '../../utils/syncUrl';
 import {
     MY_PROFILE_UPDATED_EVENT,
     dispatchMarketSyncEvents,
     dispatchPostSyncEvents,
+    notifySyncConnectStatus,
     notifySyncStatusUpdated,
+    showTransientSyncToast,
 } from '../../utils/syncEvents';
 import { tourBridge } from '../../utils/tourBridge';
 import type { SecurityLockdownDetails, SecurityLockdownKind } from './types';
@@ -59,6 +64,41 @@ export function useSessionEventBridge({
     setUserAvatarUrl,
     triggerSecurityLockdown,
 }: UseSessionEventBridgeParams) {
+    const { t } = useTranslation();
+    const lastNotifiedJobRef = useRef<string>('');
+    const pendingRecheckInFlightRef = useRef(false);
+    const lastPendingRecheckAtRef = useRef(0);
+
+    const triggerPendingAuthRecheck = useCallback(() => {
+        if (!isAuthenticatedRef.current) return;
+        if (typeof marketService?.recheckPendingPublicSyncs !== 'function') return;
+        const now = Date.now();
+        if (pendingRecheckInFlightRef.current || now - lastPendingRecheckAtRef.current < 10_000) {
+            return;
+        }
+        pendingRecheckInFlightRef.current = true;
+        lastPendingRecheckAtRef.current = now;
+        Promise.resolve(marketService.recheckPendingPublicSyncs())
+            .then((activated) => {
+                if (Array.isArray(activated) && activated.length > 0) {
+                    notifySyncStatusUpdated();
+                    for (const item of activated) {
+                        const host = formatSyncHostLabel(item.writeUrl) || item.writeUrl;
+                        showTransientSyncToast({
+                            message: t('settings.syncPendingActivatedToast', { host }),
+                            variant: 'success',
+                        });
+                    }
+                }
+            })
+            .catch(() => {
+                // Silent best-effort foreground check
+            })
+            .finally(() => {
+                pendingRecheckInFlightRef.current = false;
+            });
+    }, [isAuthenticatedRef, t]);
+
     const syncNetworkStatusNow = useCallback(() => {
         if (typeof navigator === 'undefined') return;
         const isOnline = navigator.onLine !== false;
@@ -72,9 +112,18 @@ export function useSessionEventBridge({
     useEffect(() => {
         if (typeof window === 'undefined') return;
         syncNetworkStatusNow();
-        const handleStateChange = () => syncNetworkStatusNow();
+        const handleStateChange = () => {
+            syncNetworkStatusNow();
+            if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+                triggerPendingAuthRecheck();
+            }
+        };
+        const handleWindowFocus = () => {
+            triggerPendingAuthRecheck();
+        };
         window.addEventListener('online', handleStateChange);
         window.addEventListener('offline', handleStateChange);
+        window.addEventListener('focus', handleWindowFocus);
         if (typeof document !== 'undefined') {
             document.addEventListener('visibilitychange', handleStateChange);
         }
@@ -89,12 +138,28 @@ export function useSessionEventBridge({
         return () => {
             window.removeEventListener('online', handleStateChange);
             window.removeEventListener('offline', handleStateChange);
+            window.removeEventListener('focus', handleWindowFocus);
             if (typeof document !== 'undefined') {
                 document.removeEventListener('visibilitychange', handleStateChange);
             }
             navConn?.removeEventListener?.('change', handleStateChange);
         };
-    }, [syncNetworkStatusNow]);
+    }, [syncNetworkStatusNow, triggerPendingAuthRecheck]);
+
+    useEffect(() => {
+        if (!isAuthenticated) {
+            lastNotifiedJobRef.current = '';
+            lastPendingRecheckAtRef.current = 0;
+            return;
+        }
+        if (typeof marketService?.getSyncConnectStatus === 'function') {
+            Promise.resolve(marketService.getSyncConnectStatus())
+                .then((st) => {
+                    if (st) notifySyncConnectStatus(st);
+                })
+                .catch(() => {});
+        }
+    }, [isAuthenticated]);
 
     // Subscribe to backend coordinator events so UI components refresh immediately.
     useEffect(() => {
@@ -166,6 +231,41 @@ export function useSessionEventBridge({
                 register<unknown>('humoco://conflicts-updated', () => {
                     emitAppEvent(APP_EVENTS.CONFLICTS_UPDATED);
                 }),
+                register<FrontendSyncConnectStatus | null>(
+                    'humoco://sync-connect-progress',
+                    (status) => {
+                        if (!status) return;
+                        notifySyncConnectStatus(status);
+                        const terminalKey = `${status.jobId}:${status.phase}`;
+                        if (
+                            (status.phase === 'succeeded' || status.phase === 'failed') &&
+                            lastNotifiedJobRef.current !== terminalKey
+                        ) {
+                            lastNotifiedJobRef.current = terminalKey;
+                            const host = status.serverHost || '';
+                            if (status.phase === 'succeeded') {
+                                notifySyncStatusUpdated();
+                                showTransientSyncToast({
+                                    message: t('settings.syncConnectBgSuccess', { host }),
+                                    variant: 'success',
+                                });
+                            } else {
+                                const hasEmailFallback = Boolean(
+                                    status.registerUrl &&
+                                        status.registrationGates?.includes('email'),
+                                );
+                                showTransientSyncToast({
+                                    message: t('settings.syncConnectBgFailedTitle', { host }),
+                                    subtitle: hasEmailFallback
+                                        ? t('settings.syncConnectBgFailedTryEmail')
+                                        : status.errorMessage || undefined,
+                                    variant: 'error',
+                                    target: { view: 'settings', initialSection: 'sync' },
+                                });
+                            }
+                        }
+                    },
+                ),
                 register<SecurityLockdownEventPayload | null>(
                     'humoco://security-lockdown',
                     (payload) => {
@@ -196,7 +296,7 @@ export function useSessionEventBridge({
                 unlisten();
             }
         };
-    }, [hasCachedSessionRef, setHasCachedSession, triggerSecurityLockdown]);
+    }, [hasCachedSessionRef, setHasCachedSession, triggerSecurityLockdown, t]);
 
     useEffect(() => {
         let active = true;

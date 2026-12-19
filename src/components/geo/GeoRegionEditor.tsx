@@ -414,8 +414,8 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
                 }
                 subtitle={collapsedSubtitle}
                 headerAccessory={<HelpIcon topic="geoRegion" size={15} />}
-                buttonClassName="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-theme-primary/[0.03] transition-colors cursor-pointer"
-                contentClassName="px-3.5 pb-3.5 pt-1 space-y-2.5 border-t border-theme-primary/15"
+                buttonClassName="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-left hover:bg-theme-primary/[0.03] transition-colors cursor-pointer"
+                contentClassName="px-1.5 sm:px-2.5 pb-2.5 sm:pb-3 pt-1 space-y-2.5 border-t border-theme-primary/15"
             >
                 {/* Compact empty-state line */}
                 {normalizedEntries.length === 0 && (
@@ -470,9 +470,10 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
                             return (
                                 <div
                                     key={raw}
-                                    className="p-2.5 rounded-xl bg-white border border-theme-subtle space-y-2 shadow-2xs"
+                                    className="rounded-xl bg-white border border-theme-subtle shadow-2xs overflow-hidden"
                                     data-testid={`geo-region-card-${idx}`}
                                 >
+                                    <div className="p-2 sm:p-2.5 space-y-2">
                                     <div className="flex items-center justify-between gap-2">
                                         <div className="flex items-center gap-1.5 min-w-0">
                                             <MapPin size={13} className="shrink-0" style={{ color: palette.stroke }} />
@@ -579,15 +580,29 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
                                             </div>
                                         </Advanced>
                                     </div>
+                                    </div>
 
-                                    <OfflineGeoMapPreview
-                                        circles={[circle]}
-                                        originAnchors={[originAnchors[idx] ?? null]}
-                                        colorIndex={idx}
-                                        compact={compact}
-                                        height={parsedCircles.length > 1 ? 155 : compact ? 175 : 210}
-                                        showAnchorLegend={false}
-                                    />
+                                    {compact ? (
+                                        <div className="px-2 pb-2 sm:px-2.5 sm:pb-2.5">
+                                            <OfflineGeoMapPreview
+                                                circles={[circle]}
+                                                originAnchors={[originAnchors[idx] ?? null]}
+                                                colorIndex={idx}
+                                                compact
+                                                height={parsedCircles.length > 1 ? 260 : 280}
+                                                showAnchorLegend={false}
+                                            />
+                                        </div>
+                                    ) : (
+                                        <OfflineGeoMapPreview
+                                            circles={[circle]}
+                                            originAnchors={[originAnchors[idx] ?? null]}
+                                            colorIndex={idx}
+                                            flush
+                                            height={parsedCircles.length > 1 ? 260 : 360}
+                                            showAnchorLegend={false}
+                                        />
+                                    )}
                                 </div>
                             );
                         })}

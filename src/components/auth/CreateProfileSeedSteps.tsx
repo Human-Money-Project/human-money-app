@@ -18,6 +18,7 @@ import { Button } from '../ui/Button';
 import { HelpIcon } from '../ui/HelpIcon';
 import { Input } from '../ui/Input';
 import { MNEMONIC_LANGUAGES } from './SeedPhraseInput';
+import { useSensitiveScreenGuard } from '../../hooks/useSensitiveScreenGuard';
 
 export interface ConfirmationWord {
     index: number;
@@ -62,6 +63,7 @@ export const DisplaySeedStep: React.FC<DisplaySeedStepProps> = ({
     onSwitchToLogin,
 }) => {
     const { t } = useTranslation();
+    useSensitiveScreenGuard(true);
 
     return (
         <div className="space-y-6 sm:space-y-8 animate-in fade-in duration-500">
@@ -260,6 +262,7 @@ export const ConfirmSeedStep: React.FC<ConfirmSeedStepProps> = ({
     onSubmit,
 }) => {
     const { t } = useTranslation();
+    useSensitiveScreenGuard(true);
 
     return (
         <form

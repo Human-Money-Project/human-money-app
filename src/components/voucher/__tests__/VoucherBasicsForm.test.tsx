@@ -739,4 +739,33 @@ describe('VoucherBasicsForm', () => {
         expect(notice).not.toHaveTextContent(/not connected a postbox|noch kein Online-Postfach/i);
         expect(screen.getByTestId('voucher-setup-postbox-btn')).toHaveTextContent(/Check postbox|Online-Postfach prüfen/i);
     });
+
+    it('auto-expands validity controls even in Simple mode on validity error and shows range hint', () => {
+        const boundedStandard: VoucherStandardDefinition = {
+            ...mockParsedStandard,
+            immutable: {
+                ...mockParsedStandard.immutable,
+                issuance: {
+                    ...mockParsedStandard.immutable.issuance,
+                    validityDurationRange: ['P1Y', 'P5Y'],
+                    issuanceMinimumValidityDuration: 'P1Y',
+                },
+            },
+        };
+
+        renderForm(
+            {
+                selectedStandardId: 'freetaler_v1',
+                parsedStandard: boundedStandard,
+                validityValue: 1,
+                validityUnit: 'M',
+                errors: { validity: true },
+            },
+            'simple',
+        );
+
+        expect(screen.getByTestId('voucher-validity-input')).toBeInTheDocument();
+        expect(screen.getByTestId('voucher-validity-range-hint')).toBeInTheDocument();
+        expect(screen.getByTestId('voucher-validity-error')).toBeInTheDocument();
+    });
 });

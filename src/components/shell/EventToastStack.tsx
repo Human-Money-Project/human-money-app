@@ -1,7 +1,7 @@
 // src/components/EventToastStack.tsx
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { X, Wallet, MessageSquare, Store, Users, Info, ArrowRight } from "lucide-react";
+import { X, Wallet, MessageSquare, Store, Users, Info, ArrowRight, CheckCircle2, AlertTriangle } from "lucide-react";
 import { AppState, FrontendAppNotice, FrontendAppNoticesResponse } from "../../types";
 import { marketService } from "../../services/marketService";
 import { useSession } from "../../context/SessionContext";
@@ -17,7 +17,7 @@ import { describeAppNotice } from "../../utils/appNotices";
 interface ActiveToast {
     id: string;
     noticeId?: string;
-    category: "payment" | "message" | "market" | "trust" | "info";
+    category: "payment" | "message" | "market" | "trust" | "info" | "success" | "error";
     title: string;
     subtitle?: string;
     target?: AppState;
@@ -148,8 +148,10 @@ export const EventToastStack: React.FC = () => {
             if (!detail?.message) return;
             enqueueToast({
                 id: `transient-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                category: "info",
+                category: detail.variant === "success" ? "success" : detail.variant === "error" ? "error" : "info",
                 title: detail.message,
+                subtitle: detail.subtitle,
+                target: detail.target,
             });
         };
 
@@ -175,6 +177,10 @@ export const EventToastStack: React.FC = () => {
                 return <Store size={16} className="text-sky-600" />;
             case "trust":
                 return <Users size={16} className="text-amber-600" />;
+            case "success":
+                return <CheckCircle2 size={16} className="text-emerald-600" />;
+            case "error":
+                return <AlertTriangle size={16} className="text-amber-600" />;
             default:
                 return <Info size={16} className="text-theme-primary" />;
         }

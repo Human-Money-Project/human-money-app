@@ -1,7 +1,7 @@
 // src/components/contacts/AddressBook.tsx
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Building2, QrCode, Search, UserPlus, Users, X } from 'lucide-react';
+import { Building2, Search, UserPlus, Users, X } from 'lucide-react';
 import { useOptionalNavigation } from '../../context/NavigationContext';
 import { postService } from '../../services/postService';
 import type { Contact } from '../../types';
@@ -172,7 +172,15 @@ const AddressBook: React.FC<AddressBookProps> = ({
                             knownCard={state.findKnownCardForContact(contact.did)}
                             creatorBalance={getActiveBalanceForDid(contact.did)}
                             onOpenCard={state.navigation ? state.handleOpenContactCard : undefined}
-                            onShareWot={state.handleShareContactWot}
+                            onPayContact={
+                                state.navigation
+                                    ? (c) =>
+                                          state.navigation!.navigate({
+                                              view: 'send_vouchers',
+                                              initialRecipientId: c.did,
+                                          })
+                                    : undefined
+                            }
                             onEdit={state.openEditContactDialog}
                             onDelete={state.setDeleteRequest}
                         />
@@ -217,28 +225,15 @@ const AddressBook: React.FC<AddressBookProps> = ({
                 ) : null
             }
             actions={
-                <>
-                    <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => state.setIsQuickContactModalOpen(true)}
-                        className="gap-1.5"
-                        title={t('contacts.shareMyProfileBtn', 'Mein Profil teilen')}
-                        data-testid="my-quick-contact-button"
-                    >
-                        <QrCode size={16} />
-                        <span>{t('contacts.shareMyProfileBtn', 'Mein Profil teilen')}</span>
-                    </Button>
-                    <Button
-                        size="sm"
-                        onClick={state.openEmptyAddModal}
-                        className="gap-1.5"
-                        title={t('contacts.addContact')}
-                    >
-                        <UserPlus size={16} />
-                        <span>{t('contacts.addContact')}</span>
-                    </Button>
-                </>
+                <Button
+                    size="sm"
+                    onClick={state.openEmptyAddModal}
+                    className="gap-1.5"
+                    title={t('contacts.addContact')}
+                >
+                    <UserPlus size={16} />
+                    <span>{t('contacts.addContact')}</span>
+                </Button>
             }
             menuActions={
                 <WotSyncActionsBar

@@ -41,7 +41,7 @@ import { readTauriFileBounded } from "./utils/fileIo";
 import { isAndroidPlatform } from "./utils/platform";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { isPublicView, type FrontendUpdateStatusDto } from "./types";
+import { isPublicView, type FrontendPublicSyncInfo, type FrontendUpdateStatusDto } from "./types";
 import type { HelpTopicId } from "./help/helpTopics";
 
 function isPreLoginDeepLink(uri: string): boolean {
@@ -132,6 +132,7 @@ function AppContent() {
     const [pendingDeepLinkSync, setPendingDeepLinkSync] = useState<{ url: string; isList: boolean } | null>(null);
     const [isProbingDeepLinkSync, setIsProbingDeepLinkSync] = useState(false);
     const [pendingDeepLinkList, setPendingDeepLinkList] = useState<SyncListConnectTarget | null>(null);
+    const [pendingDeepLinkPublicSync, setPendingDeepLinkPublicSync] = useState<FrontendPublicSyncInfo | null>(null);
     const [confirmingForwardClock, setConfirmingForwardClock] = useState(false);
     const [clockAdvanceError, setClockAdvanceError] = useState<string | null>(null);
 
@@ -214,6 +215,7 @@ function AppContent() {
             skippedLaunchItemsRef.current.clear();
             setPendingDeepLinkSync(null);
             setPendingDeepLinkList(null);
+            setPendingDeepLinkPublicSync(null);
             setLocalPeerModal({ isOpen: false, mode: 'host', connectUri: '' });
         }
     }, [isAuthReady]);
@@ -327,6 +329,12 @@ function AppContent() {
                     serverCount: probed.serverCount,
                     verifiedManifest: probed.verifiedManifest,
                 });
+            } else if (
+                (probed.probe.authorizedChannels || []).length === 0 &&
+                probed.probe.registerUrl &&
+                (probed.probe.registrationGates?.length ?? 0) > 0
+            ) {
+                setPendingDeepLinkPublicSync(probed.probe);
             } else {
                 const shortOrWrite = formatShortSyncUrl(probed.probe.writeUrl || target.url);
                 setSessionDraft(CONSUMER_SYNC_DRAFT_KEY, shortOrWrite);
@@ -884,11 +892,16 @@ function AppContent() {
                     }}
                 />
                 <StarterSyncConfirmModal
-                    isOpen={pendingDeepLinkList !== null}
-                    onClose={() => setPendingDeepLinkList(null)}
+                    isOpen={pendingDeepLinkList !== null || pendingDeepLinkPublicSync !== null}
+                    onClose={() => {
+                        setPendingDeepLinkList(null);
+                        setPendingDeepLinkPublicSync(null);
+                    }}
                     listMode={pendingDeepLinkList}
+                    singleTarget={pendingDeepLinkPublicSync}
                     onConnected={() => {
                         setPendingDeepLinkList(null);
+                        setPendingDeepLinkPublicSync(null);
                         notifySyncStatusUpdated();
                     }}
                 />

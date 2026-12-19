@@ -535,4 +535,21 @@ describe('GeoRegionEditor', () => {
             expect(btn.className).toContain('text-center');
         }
     });
+
+    it('renders larger map viewBox height and HTML offline badge outside SVG', () => {
+        render(
+            <UiModeProvider initialMode="simple">
+                <ControlledEditor initialGeo={['50.98:11.03:20']} />
+            </UiModeProvider>,
+        );
+
+        fireEvent.click(screen.getByTestId('geo-region-disclosure-toggle'));
+        const preview = screen.getByTestId('offline-geo-map-preview');
+        const svg = preview.querySelector('svg[viewBox^="0 0 640"]');
+        expect(svg).not.toBeNull();
+        expect(svg?.getAttribute('viewBox')).toBe('0 0 640 360');
+        const offlineBadge = within(preview).getByTestId('geo-map-offline-badge');
+        expect(offlineBadge.tagName.toLowerCase()).not.toBe('text');
+        expect(svg?.contains(offlineBadge)).toBe(false);
+    });
 });

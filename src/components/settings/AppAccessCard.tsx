@@ -2,6 +2,7 @@ import React, { useCallback, useState } from 'react';
 import { QuickPinCard } from './QuickPinCard';
 import { ChangePasswordSection } from './ChangePasswordSection';
 import { AutoLogoutControl, SessionTimeoutControl } from './ViewAndLockCard';
+import { AndroidScreenshotProtectionControl } from './AndroidScreenshotProtectionControl';
 
 export interface AppAccessCardProps {
     inputId: string;
@@ -68,6 +69,7 @@ export const AppAccessCard: React.FC<AppAccessCardProps> = ({
                                 />
                             </div>
                         )}
+                        <AndroidScreenshotProtectionControl />
                     </div>
                 }
             />
