@@ -860,14 +860,17 @@ describe('ReceiveSuccessView payment evidence', () => {
   });
 
   it('B1 exception principle: shows calm row only for trusted third parties, warning for unknown, and never falls through on quarantined or missing trust', () => {
-    const trusted = { trustPercent: 80, isOwnVoucher: false, blockedByOffender: false, bestPathNames: ['Bob'] };
-    const own = { trustPercent: 100, isOwnVoucher: true, blockedByOffender: false, bestPathNames: [] };
-    const unknown = { trustPercent: 0, isOwnVoucher: false, blockedByOffender: false, bestPathNames: [] };
+    const trusted = { score: 0.8, trustPercent: 80, isOwnVoucher: false, blockedByOffender: false, additionalPathsCount: 0, viaGuarantor: false, bestPathNames: ['Bob'] };
+    const own = { score: 1, trustPercent: 100, isOwnVoucher: true, blockedByOffender: false, additionalPathsCount: 0, viaGuarantor: false, bestPathNames: [] };
+    const unknown = { score: 0, trustPercent: 0, isOwnVoucher: false, blockedByOffender: false, additionalPathsCount: 0, viaGuarantor: false, bestPathNames: [] };
 
     const baseDetail = {
       localInstanceId: 'v-1',
       voucherId: 'vid-1',
+      standardName: 'Minuto',
       displayStandardName: 'Minuto',
+      displayCurrency: 'MIN',
+      isTestVoucher: false,
       unit: 'MIN',
       amount: '10',
     };

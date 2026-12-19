@@ -33,7 +33,7 @@ const DEFAULT_MANIFEST_URL: &str = match option_env!("HUMOCO_UPDATE_MANIFEST_URL
 
 const FALLBACK_MANIFEST_URLS: &[&str] = &["https://manifest.menschlich-miteinander.org"];
 
-pub const EMERGENCY_STARTER_SYNC_URLS: &[&str] = &["https://sync.menschlich-miteinander.org"];
+pub const EMERGENCY_STARTER_SYNC_URLS: &[&str] = &["https://hmsync.menschlich-miteinander.org"];
 pub const MAX_STARTER_SYNC_LIST_URLS: usize = 20;
 
 const MANIFEST_DOMAIN_PREFIX: &[u8] = b"HUMOCO-RELEASE-MANIFEST-V1\n";

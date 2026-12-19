@@ -265,10 +265,8 @@ pub(crate) fn sync_wallet_backup_folder_with_standards_impl(
     let current_policy = state
         .get_or_load_security_policy(&mut service, password)
         .map_err(FrontendError::from)?;
-    let policy_changed = current_policy.backup_sync_folder.as_deref()
-        != Some(folder_path.as_str())
-        || current_policy.backup_protection_mode.as_deref()
-            != Some(protection_mode.as_str());
+    let policy_changed = current_policy.backup_sync_folder.as_deref() != Some(folder_path.as_str())
+        || current_policy.backup_protection_mode.as_deref() != Some(protection_mode.as_str());
 
     let follow_up_standards = policy_changed.then(|| custom_standards.clone());
     let mut summary = sync_backup_folder_impl(

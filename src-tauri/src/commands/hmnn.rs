@@ -38,12 +38,7 @@ pub fn switch_hmnn_primary_issuer(
     password: Option<String>,
     state: tauri::State<AppState>,
 ) -> Result<FrontendHmnnCellSummary, FrontendError> {
-    hmnn_service::switch_hmnn_primary_issuer_impl(
-        network_id_hex,
-        new_server_id,
-        password,
-        &state,
-    )
+    hmnn_service::switch_hmnn_primary_issuer_impl(network_id_hex, new_server_id, password, &state)
 }
 
 /// Removes a joined HMNN cell profile from local `DeviceState`.

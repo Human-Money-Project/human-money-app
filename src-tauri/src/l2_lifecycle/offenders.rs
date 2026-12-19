@@ -559,16 +559,25 @@ mod tests {
         forged_proof.sig_b[0] ^= 0xFF;
 
         let mut s = state.service.lock().unwrap();
-        assert!(record_hmnn_equivocation_proof_impl(&state, &mut s, valid_proof.clone(), now, Some(pw)).unwrap());
-        assert!(!record_hmnn_equivocation_proof_impl(&state, &mut s, valid_proof, now + 1, Some(pw)).unwrap());
-        let forged_err = record_hmnn_equivocation_proof_impl(
+        assert!(record_hmnn_equivocation_proof_impl(
             &state,
             &mut s,
-            forged_proof,
-            now + 2,
-            Some(pw),
+            valid_proof.clone(),
+            now,
+            Some(pw)
         )
-        .unwrap_err();
+        .unwrap());
+        assert!(!record_hmnn_equivocation_proof_impl(
+            &state,
+            &mut s,
+            valid_proof,
+            now + 1,
+            Some(pw)
+        )
+        .unwrap());
+        let forged_err =
+            record_hmnn_equivocation_proof_impl(&state, &mut s, forged_proof, now + 2, Some(pw))
+                .unwrap_err();
         assert!(
             forged_err.message.to_ascii_lowercase().contains("sig"),
             "unexpected forged error: {forged_err:?}"

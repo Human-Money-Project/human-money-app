@@ -830,6 +830,7 @@ describe('StatusChip Component', () => {
             hasOfflineCachedAnchor: false,
             unresolvedIntentsCount: 0,
             pendingRestoreReconciliation: false,
+            expectedSource: 'live',
         });
 
         render(<StatusChip />);
