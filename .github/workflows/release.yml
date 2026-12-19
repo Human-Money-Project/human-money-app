@@ -255,13 +255,13 @@ jobs:
           cache-dependency-path: human-money-app/package-lock.json
 
       - name: Install Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Install Android SDK 36 & NDK 28
         run: |
