@@ -77,15 +77,15 @@ export function TimelineSection({
             })();
 
             return (
-              <div key={sig.signatureId} className="relative pl-8 pb-4 last:pb-0">
+              <div key={sig.signatureId} className="relative pl-6 sm:pl-8 pb-4 last:pb-0">
                 <div className="absolute left-[11px] top-2 bottom-0 w-0.5 bg-theme-subtle/30"></div>
                 <div className={`absolute left-0 top-1.5 w-[24px] h-[24px] rounded-full flex items-center justify-center border-4 border-bg-app z-10 ${isCreator ? 'bg-theme-primary text-white' : 'bg-theme-subtle text-theme-light'}`}>
                   <CheckCircle2 size={10} />
                 </div>
                 
-                <div className="bg-white/40 border border-theme-subtle/30 rounded-2xl p-4 flex items-start justify-between gap-3 group hover:border-theme-primary/30 transition-all shadow-sm">
-                  <div className="space-y-1.5 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
+                <div className="bg-white/40 border border-theme-subtle/30 rounded-2xl p-3 sm:p-4 flex flex-col gap-2 group hover:border-theme-primary/30 transition-all shadow-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
                       <span className="text-[10px] font-black uppercase tracking-widest text-theme-light">
                         {translateSignatureRole(sig.role, t)}
                       </span>
@@ -94,68 +94,68 @@ export function TimelineSection({
                       </span>
                       {signerName && signerOrg && (
                         <span className="inline-flex items-center gap-1 text-[11px] text-theme-light">
-                          <Building2 size={11} />
+                          <Building2 size={11} className="shrink-0" />
                           <span>{signerOrg}</span>
                         </span>
                       )}
                     </div>
-                    {(cleanAddr?.fullAddress || hasContact) && (
-                      <div
-                        data-testid="signature-extra-details"
-                        className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-theme-light"
-                      >
-                        {cleanAddr?.fullAddress && (
-                          <span className="inline-flex items-center gap-1">
-                            <MapPin size={11} className="shrink-0" />
-                            <span>{cleanAddr.fullAddress}</span>
-                          </span>
-                        )}
-                        {sig.details?.email?.trim() && (
-                          <span className="text-theme-accent">{sig.details.email.trim()}</span>
-                        )}
-                        {sig.details?.phone?.trim() && (
-                          <span>{sig.details.phone.trim()}</span>
-                        )}
-                        {sig.details?.url?.trim() &&
-                          (safeUrl ? (
-                            <ExternalContactLink
-                              kind="url"
-                              value={sig.details.url.trim()}
-                              className="inline-flex items-center gap-0.5 text-theme-primary hover:underline cursor-pointer"
-                            >
-                              <ExternalLink size={10} />
-                              <span>{safeUrl}</span>
-                            </ExternalContactLink>
-                          ) : (
-                            <span>{sig.details.url.trim()}</span>
-                          ))}
-                      </div>
-                    )}
-                    {sig.statement && (
-                      <p className="mt-1 text-xs italic text-theme-secondary bg-theme-surface/70 px-2 py-1 rounded border border-theme-border/60">
-                        &ldquo;{sig.statement}&rdquo;
-                      </p>
-                    )}
-                    {sig.signerId && (
-                      <Advanced>
-                        <TechId value={sig.signerId} kind="did" />
-                      </Advanced>
-                    )}
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[10px] font-bold text-theme-light opacity-60 whitespace-nowrap">{formatDateTime(sig.signatureTime)}</span>
+                      {(normalizedStatus === "incomplete" || isUnspentCreatorDraft) && !isCreator && (
+                        <button 
+                          type="button"
+                          className="p-1.5 rounded-lg opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-rose-50 text-rose-500 transition-all"
+                          onClick={() => onRemoveSignature(sig.signatureId)}
+                          aria-label={t('voucher.removeSignatureTitle', 'Unterschrift entfernen')}
+                          data-testid="remove-signature"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-3 shrink-0">
-                    <span className="text-[10px] font-bold text-theme-light opacity-60">{formatDateTime(sig.signatureTime)}</span>
-                    {(normalizedStatus === "incomplete" || isUnspentCreatorDraft) && !isCreator && (
-                      <button 
-                        type="button"
-                        className="p-1.5 rounded-lg opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-rose-50 text-rose-500 transition-all"
-                        onClick={() => onRemoveSignature(sig.signatureId)}
-                        aria-label={t('voucher.removeSignatureTitle', 'Unterschrift entfernen')}
-                        data-testid="remove-signature"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    )}
-                  </div>
+                  {(cleanAddr?.fullAddress || hasContact) && (
+                    <div
+                      data-testid="signature-extra-details"
+                      className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-theme-light"
+                    >
+                      {cleanAddr?.fullAddress && (
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin size={11} className="shrink-0" />
+                          <span>{cleanAddr.fullAddress}</span>
+                        </span>
+                      )}
+                      {sig.details?.email?.trim() && (
+                        <span className="text-theme-accent break-all">{sig.details.email.trim()}</span>
+                      )}
+                      {sig.details?.phone?.trim() && (
+                        <span>{sig.details.phone.trim()}</span>
+                      )}
+                      {sig.details?.url?.trim() &&
+                        (safeUrl ? (
+                          <ExternalContactLink
+                            kind="url"
+                            value={sig.details.url.trim()}
+                            className="inline-flex items-center gap-0.5 text-theme-primary hover:underline cursor-pointer"
+                          >
+                            <ExternalLink size={10} className="shrink-0" />
+                            <span>{safeUrl}</span>
+                          </ExternalContactLink>
+                        ) : (
+                          <span>{sig.details.url.trim()}</span>
+                        ))}
+                    </div>
+                  )}
+                  {sig.statement && (
+                    <p className="text-xs italic text-theme-secondary bg-theme-surface/70 px-2 py-1 rounded border border-theme-border/60">
+                      &ldquo;{sig.statement}&rdquo;
+                    </p>
+                  )}
+                  {sig.signerId && (
+                    <Advanced>
+                      <TechId value={sig.signerId} kind="did" />
+                    </Advanced>
+                  )}
                 </div>
               </div>
             );

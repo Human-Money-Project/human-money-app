@@ -39,9 +39,8 @@ export function ConfirmationModal({
             closeOnBackdrop={false}
             maxWidth="md"
             title={<h2 className="text-xl font-bold text-theme-primary mb-2">{title}</h2>}
-            description={description}
             footer={
-                <div className="grid grid-cols-2 gap-3">
+                <div className="flex flex-col-reverse sm:grid sm:grid-cols-2 gap-2.5 sm:gap-3">
                     <Button
                         variant="secondary"
                         onClick={onCancel}
@@ -61,6 +60,9 @@ export function ConfirmationModal({
                 </div>
             }
         >
+            {description && (
+                <div className="text-sm text-theme-light mb-3">{description}</div>
+            )}
             {children}
         </ModalShell>
     );

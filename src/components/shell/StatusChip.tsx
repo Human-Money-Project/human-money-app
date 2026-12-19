@@ -597,7 +597,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                     ref={popoverRef}
                     role="dialog"
                     aria-label={t("statusChip.dialogTitle", "Systemstatus")}
-                    className="fixed inset-x-3 top-16 w-auto sm:inset-auto sm:right-0 sm:top-auto sm:absolute sm:mt-2 sm:w-96 p-4 rounded-2xl bg-white border border-theme-subtle shadow-2xl z-50 animate-in fade-in zoom-in-95 duration-150 text-theme-secondary"
+                    className="fixed inset-x-3 top-[calc(4.25rem+env(safe-area-inset-top,0px))] max-h-[calc(100dvh-5rem-env(safe-area-inset-top,0px))] overflow-y-auto w-auto sm:inset-auto sm:right-0 sm:top-auto sm:max-h-none sm:overflow-visible sm:absolute sm:mt-2 sm:w-96 p-4 rounded-2xl bg-white border border-theme-subtle shadow-2xl z-50 animate-in fade-in zoom-in-95 duration-150 text-theme-secondary"
                     data-testid="status-chip-popover"
                 >
                     <div className="flex items-center justify-between pb-3 border-b border-theme-subtle/50 mb-3">
@@ -620,7 +620,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                     <div className="space-y-3">
                         {/* Row 1: Backup */}
                         <div
-                            className="p-3 rounded-xl bg-bg-app/40 border border-theme-subtle/30 flex items-start justify-between gap-3"
+                            className="p-3 rounded-xl bg-bg-app/40 border border-theme-subtle/30 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 sm:gap-3"
                             data-testid="status-chip-row-backup"
                         >
                             <div className="flex items-start gap-2.5 min-w-0">
@@ -646,7 +646,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                                     setIsOpen(false);
                                     navigateToSettingsSection("backup");
                                 }}
-                                className="shrink-0"
+                                className="self-end sm:self-auto shrink-0"
                             >
                                 {backupMode === "none" || backupStatus.status === "notConfigured"
                                     ? t("statusChip.setup", "Einrichten")
@@ -656,7 +656,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
 
                         {/* Row 2: Sync-Dienst */}
                         <div
-                            className="p-3 rounded-xl bg-bg-app/40 border border-theme-subtle/30 flex items-start justify-between gap-3"
+                            className="p-3 rounded-xl bg-bg-app/40 border border-theme-subtle/30 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 sm:gap-3"
                             data-testid="status-chip-row-sync"
                         >
                             <div className="flex items-start gap-2.5 min-w-0">
@@ -681,7 +681,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                                     )}
                                 </div>
                             </div>
-                            <div className="flex flex-col items-end gap-1.5 shrink-0">
+                            <div className="flex flex-row flex-wrap sm:flex-col items-center sm:items-end justify-end gap-1.5 self-end sm:self-auto shrink-0">
                                 {(syncOverview.connectedCount > 0 || (syncOverview.failingCount ?? 0) > 0) && (
                                     <Button
                                         size="xs"
@@ -719,7 +719,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
 
                         {/* Row 3: Voucher Protection & Conflicts */}
                         <div
-                            className="p-3 rounded-xl bg-bg-app/40 border border-theme-subtle/30 flex items-start justify-between gap-3"
+                            className="p-3 rounded-xl bg-bg-app/40 border border-theme-subtle/30 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 sm:gap-3"
                             data-testid="status-chip-row-protection"
                         >
                             <div className="flex items-start gap-2.5 min-w-0">
@@ -757,7 +757,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                                         navigate({ view: "wallet" });
                                     }
                                 }}
-                                className="shrink-0"
+                                className="self-end sm:self-auto shrink-0"
                             >
                                 {protectionLevel === "critical"
                                     ? t("statusChip.checkConflictsBtn", "Konflikte prüfen")

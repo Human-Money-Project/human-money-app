@@ -77,16 +77,16 @@ export const RenewAdModal: React.FC<RenewAdModalProps> = ({
             maxWidth="sm"
             title={
                 <div className="flex items-center gap-2.5">
-                    <div className="w-9 h-9 rounded-xl bg-theme-primary/10 text-theme-primary flex items-center justify-center">
+                    <div className="w-9 h-9 rounded-xl bg-theme-primary/10 text-theme-primary flex items-center justify-center shrink-0">
                         <RefreshCw size={18} />
                     </div>
-                    <div>
+                    <div className="min-w-0 flex-1">
                         <h2 className="text-base font-bold text-theme-secondary">
                             {ad.status === 'expired'
                                 ? t('marketplace.republishAdTitle', 'Inserat erneut veröffentlichen')
                                 : t('marketplace.renewAdTitle', 'Inserat verlängern')}
                         </h2>
-                        <p className="text-xs text-theme-light truncate max-w-xs">{ad.title}</p>
+                        <p className="text-xs text-theme-light truncate">{ad.title}</p>
                     </div>
                 </div>
             }
@@ -112,7 +112,7 @@ export const RenewAdModal: React.FC<RenewAdModalProps> = ({
                     <label className="text-[11px] font-black text-theme-light uppercase tracking-wider block">
                         {t('marketplace.renewDurationLabel', 'Verlängerungsdauer')}
                     </label>
-                    <div role="tablist" className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-bg-app border border-theme-subtle">
+                    <div role="tablist" className="grid grid-cols-1 sm:grid-cols-3 gap-1 p-1 rounded-xl bg-bg-app border border-theme-subtle">
                         {[
                             { days: 30, label: t('marketplace.duration30Days', '30 Tage') },
                             { days: 90, label: t('marketplace.duration90Days', '90 Tage') },

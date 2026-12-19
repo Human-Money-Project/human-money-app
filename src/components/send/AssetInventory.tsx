@@ -130,7 +130,7 @@ export function AssetInventory({
         {hasAnyActiveVouchers && (
           <div className="space-y-2.5">
             <label htmlFor="target-amount" className="text-[10px] font-black text-theme-light uppercase tracking-widest">{t('transfer.targetAmount')}</label>
-            <div className="flex items-stretch gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-stretch gap-2">
               <div className="relative flex-1">
                 <Input
                   id="target-amount"
@@ -171,7 +171,7 @@ export function AssetInventory({
                       onStandardSelect(resolveStandardId(chosen.standardUuid), chosen.isTestVoucher);
                     }
                   }}
-                  className="bg-white border border-theme-subtle rounded-2xl px-3.5 text-sm font-bold text-theme-primary focus:outline-none focus:ring-2 focus:ring-theme-primary/20 shrink-0"
+                  className="w-full sm:w-auto sm:max-w-[55%] bg-white border border-theme-subtle rounded-2xl py-3 px-4 pr-8 text-sm font-bold text-theme-primary focus:outline-none focus:ring-2 focus:ring-theme-primary/20 shrink-0"
                 >
                   {activeAssetClasses.map(group => {
                     const stdId = resolveStandardId(group.standardUuid);

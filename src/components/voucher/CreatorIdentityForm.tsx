@@ -223,12 +223,12 @@ export function CreatorIdentityForm({
                                 {extraDisclosedItems.map((item) => (
                                     <span
                                         key={item.key}
-                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-theme-subtle text-[11px] text-theme-secondary"
+                                        className="inline-flex flex-wrap sm:flex-nowrap items-baseline gap-x-1 gap-y-0.5 max-w-full min-w-0 px-2.5 py-1 rounded-xl bg-white border border-theme-subtle text-[11px] text-theme-secondary"
                                     >
                                         <span className="font-bold text-theme-light">
                                             {item.label}:
                                         </span>
-                                        <span className="font-medium truncate max-w-[220px]">
+                                        <span className="font-medium min-w-0 break-words sm:truncate sm:max-w-[220px]">
                                             {item.value}
                                         </span>
                                     </span>

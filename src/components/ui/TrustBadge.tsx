@@ -242,7 +242,7 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
   const iconSize = size === 'sm' ? 12 : 14;
 
   return (
-    <div className="relative inline-flex items-center">
+    <div className="relative inline-flex items-center max-w-full min-w-0">
       <span
         ref={badgeRef}
         data-testid="trust-badge"
@@ -250,7 +250,7 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
         onKeyDown={binaryTrust ? undefined : handleKeyDown}
         onMouseEnter={binaryTrust ? undefined : handleMouseEnter}
         onMouseLeave={binaryTrust ? undefined : handleMouseLeave}
-        className={`inline-flex items-center font-bold rounded-full border select-none transition-colors ${binaryTrust ? '' : 'cursor-pointer '} ${sizeClasses} ${colorClasses} ${className}`}
+        className={`inline-flex items-center max-w-full min-w-0 font-bold rounded-full border select-none transition-colors ${binaryTrust ? '' : 'cursor-pointer '} ${sizeClasses} ${colorClasses} ${className}`}
         role={binaryTrust ? undefined : "button"}
         tabIndex={binaryTrust ? undefined : 0}
         aria-expanded={binaryTrust ? undefined : showPopover}

@@ -109,8 +109,8 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
 
             {/* Search input + Radius select (shown when coordinates exist): "Wer kann ...?" */}
             {!isPeopleEmptyOverall && (
-                <div className="flex items-center gap-2 max-w-xl">
-                    <div className="relative flex-1">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2 max-w-xl">
+                    <div className="relative w-full sm:flex-1">
                         <Search
                             size={16}
                             className="absolute left-3.5 top-1/2 -translate-y-1/2 text-theme-light pointer-events-none"
@@ -127,7 +127,7 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
                         <select
                             value={effectiveMaxDistance === null ? '' : String(effectiveMaxDistance)}
                             onChange={(e) => setEffectiveMaxDistance(e.target.value === '' ? null : Number(e.target.value))}
-                            className="px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer shrink-0"
+                            className="w-full sm:w-auto pl-3 pr-8 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer shrink-0"
                             data-testid="people-radius-select"
                             aria-label={t('marketplace.radiusLabel', 'Umkreis')}
                         >
@@ -143,7 +143,7 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
                                 type="button"
                                 onClick={onOpenProfileEditor}
                                 data-testid="people-set-location-chip"
-                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-light hover:text-theme-primary hover:border-theme-primary/30 transition-colors cursor-pointer shrink-0"
+                                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-light hover:text-theme-primary hover:border-theme-primary/30 transition-colors cursor-pointer shrink-0"
                             >
                                 <MapPin size={13} aria-hidden="true" />
                                 <span>{t('marketplace.radiusSetLocationChip', 'Ort für Umkreis')}</span>

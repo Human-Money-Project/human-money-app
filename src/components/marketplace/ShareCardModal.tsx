@@ -40,10 +40,10 @@ export function ShareCardModal({
             maxWidth="md"
             title={
                 <div className="flex items-center gap-2.5">
-                    <div className="w-9 h-9 rounded-xl bg-theme-primary/10 text-theme-primary flex items-center justify-center">
+                    <div className="w-9 h-9 rounded-xl bg-theme-primary/10 text-theme-primary flex items-center justify-center shrink-0">
                         <Share2 size={18} />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                         <h2 className="text-base font-bold text-theme-secondary">{modalTitle}</h2>
                         <p className="text-xs text-theme-light">{modalSubtitle}</p>
                     </div>

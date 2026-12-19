@@ -507,7 +507,7 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
                                                     type="button"
                                                     data-testid={`geo-tier-${idx}-${presetKm}`}
                                                     onClick={() => handleChangeRadius(idx, presetKm)}
-                                                    className={`px-1.5 py-1.5 rounded-lg text-[10.5px] sm:text-[11px] font-semibold border transition-colors cursor-pointer text-center whitespace-nowrap ${
+                                                    className={`px-1.5 py-1.5 rounded-lg text-[10.5px] sm:text-[11px] font-semibold border transition-colors cursor-pointer text-center leading-tight whitespace-normal break-words ${
                                                         active
                                                             ? 'bg-theme-primary text-white border-theme-primary'
                                                             : 'bg-bg-app/60 text-theme-secondary border-theme-subtle hover:border-theme-primary/50'
@@ -558,7 +558,7 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
                                                             [raw]: e.target.value,
                                                         }))
                                                     }
-                                                    className="w-16 text-xs font-mono"
+                                                    className="w-20 px-2.5 text-xs font-mono"
                                                     data-testid={`geo-custom-radius-input-${idx}`}
                                                 />
                                                 <span className="text-[11px] text-theme-light">km</span>
@@ -657,7 +657,7 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
                                         type="button"
                                         data-testid={`geo-default-tier-${presetKm}`}
                                         onClick={() => setDefaultRadiusKm(presetKm)}
-                                        className={`px-1.5 py-1.5 rounded-lg text-[10.5px] sm:text-[11px] font-semibold border transition-colors cursor-pointer text-center whitespace-nowrap ${
+                                        className={`px-1.5 py-1.5 rounded-lg text-[10.5px] sm:text-[11px] font-semibold border transition-colors cursor-pointer text-center leading-tight whitespace-normal break-words ${
                                             defaultRadiusKm === presetKm
                                                 ? 'bg-theme-primary/15 text-theme-primary border-theme-primary/50'
                                                 : 'bg-bg-app/50 text-theme-light border-theme-subtle'
@@ -803,13 +803,13 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
                                     </span>
                                 </label>
 
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                                     <Input
                                         value={manualEntryInput}
                                         onChange={(e) => setManualEntryInput(e.target.value)}
                                         placeholder="51.11:10.93:5"
                                         maxLength={24}
-                                        className="w-40 text-xs font-mono"
+                                        className="w-full sm:w-44 text-xs font-mono"
                                         data-testid="geo-manual-input"
                                     />
                                     <Button
@@ -819,8 +819,9 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
                                         data-testid="geo-manual-add-btn"
                                         disabled={!isValidGeoEntry(manualEntryInput.trim())}
                                         onClick={handleAddManualEntry}
+                                        className="w-full sm:w-auto justify-center"
                                     >
-                                        <Plus size={12} className="mr-1" />
+                                        <Plus size={12} className="mr-1 shrink-0" />
                                         {t('profile.geo.addManualBtn', 'Direkt hinzufügen')}
                                     </Button>
                                 </div>
@@ -851,15 +852,17 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
                         data-testid="geo-privacy-info-toggle"
                         aria-expanded={showPrivacyInfo}
                         onClick={() => setShowPrivacyInfo((v) => !v)}
-                        className="inline-flex items-center gap-1.5 text-[11px] font-medium text-theme-light hover:text-theme-secondary transition-colors cursor-pointer"
+                        className="w-full flex items-center justify-between sm:justify-start gap-1.5 text-left text-[11px] font-medium text-theme-light hover:text-theme-secondary transition-colors cursor-pointer"
                     >
-                        <ShieldCheck size={13} className="text-emerald-600 shrink-0" />
-                        <span>
-                            {t('profile.geo.privacyInfoToggle', 'Wie schützt der Zufalls-Versatz meinen Wohnort?')}
+                        <span className="flex items-center gap-1.5 min-w-0">
+                            <ShieldCheck size={13} className="text-emerald-600 shrink-0" />
+                            <span>
+                                {t('profile.geo.privacyInfoToggle', 'Wie schützt der Zufalls-Versatz meinen Wohnort?')}
+                            </span>
                         </span>
                         <ChevronDown
                             size={12}
-                            className={`transition-transform duration-150 ${showPrivacyInfo ? 'rotate-180' : ''}`}
+                            className={`shrink-0 transition-transform duration-150 ${showPrivacyInfo ? 'rotate-180' : ''}`}
                         />
                     </button>
                     {showPrivacyInfo && (

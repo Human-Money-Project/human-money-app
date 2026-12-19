@@ -952,12 +952,12 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                                 {disclosedSignerItems.map((item) => (
                                                     <span
                                                         key={item.key}
-                                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-theme-subtle text-[11px] text-theme-secondary"
+                                                        className="inline-flex flex-wrap sm:flex-nowrap items-baseline gap-x-1 gap-y-0.5 max-w-full min-w-0 px-2.5 py-1 rounded-xl bg-white border border-theme-subtle text-[11px] text-theme-secondary"
                                                     >
                                                         <span className="font-bold text-theme-light">
                                                             {item.label}:
                                                         </span>
-                                                        <span className="font-medium truncate max-w-[200px]">
+                                                        <span className="font-medium min-w-0 break-words sm:truncate sm:max-w-[200px]">
                                                             {item.value}
                                                         </span>
                                                     </span>
@@ -1385,9 +1385,9 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                         className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex items-start gap-3"
                                     >
                                         <AlertCircle size={18} className="text-amber-700 shrink-0 mt-0.5" />
-                                        <p className="text-xs font-medium text-amber-900 leading-relaxed flex items-center gap-1.5 flex-wrap">
-                                            <span>{t('voucher.signRequest.guarantorAnchorOfflineOnly')}</span>
-                                            <HelpIcon topic="l2Protection" size={13} />
+                                        <p className="text-xs font-medium text-amber-900 leading-relaxed">
+                                            <span>{t('voucher.signRequest.guarantorAnchorOfflineOnly')}</span>{' '}
+                                            <HelpIcon topic="l2Protection" size={13} className="align-middle" />
                                         </p>
                                     </div>
                                 )}
@@ -1661,8 +1661,8 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                         {isSigning ? <ShieldCheck className="animate-pulse" size={24} /> : <PenTool size={24} />}
                         {isSigning ? t('voucher.signRequest.signing') : t('voucher.signRequest.signNow')}
                     </Button>
-                    <p className="text-[10px] font-bold text-theme-light text-center flex items-center justify-center gap-2">
-                        <Lock size={12} />
+                    <p className="text-[10px] font-bold text-theme-light text-center px-2 leading-relaxed">
+                        <Lock size={11} className="inline-block mr-1 -mt-0.5 shrink-0" />
                         {t('voucher.signRequest.localSignatureNotice')}
                     </p>
                 </div>

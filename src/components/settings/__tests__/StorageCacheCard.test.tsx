@@ -1,7 +1,7 @@
 // src/components/settings/__tests__/StorageCacheCard.test.tsx
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { StorageCacheCard } from '../StorageCacheCard';
+import { StorageCacheCard, formatByteSize } from '../StorageCacheCard';
 import { settingsService } from '../../../services/settingsService';
 import { APP_EVENTS } from '../../../utils/appEvents';
 
@@ -30,6 +30,23 @@ vi.mock('../../../services/settingsService', () => ({
         clearLocalCache: vi.fn(),
     },
 }));
+
+describe('formatByteSize', () => {
+    it('clamps non-finite and negative values to 0 B instead of rendering NaN', () => {
+        expect(formatByteSize(Number.NaN)).toBe('0 B');
+        expect(formatByteSize(Number.POSITIVE_INFINITY)).toBe('0 B');
+        expect(formatByteSize(Number.NEGATIVE_INFINITY)).toBe('0 B');
+        expect(formatByteSize(-5)).toBe('0 B');
+        expect(formatByteSize(0)).toBe('0 B');
+    });
+
+    it('formats positive byte values across B, KB and MB thresholds', () => {
+        expect(formatByteSize(512)).toBe('512 B');
+        expect(formatByteSize(1024)).toBe('1.00 KB');
+        expect(formatByteSize(1536)).toBe('1.50 KB');
+        expect(formatByteSize(1048576)).toBe('1.00 MB');
+    });
+});
 
 describe('StorageCacheCard', () => {
     beforeEach(() => {
@@ -109,5 +126,23 @@ describe('StorageCacheCard', () => {
                 'settings.storageCacheClearFailed',
             );
         });
+    });
+
+    it('renders 0 B instead of NaN B when storage summary contains non-finite byte counts', async () => {
+        vi.mocked(settingsService.getStorageUsageSummary).mockResolvedValueOnce({
+            sealedBytes: Number.NaN,
+            sealedFileCount: 0,
+            deviceStateBytes: 0,
+            cacheBytes: Number.POSITIVE_INFINITY,
+            cacheFileCount: 0,
+        });
+
+        render(<StorageCacheCard />);
+
+        await waitFor(() => {
+            expect(screen.getByTestId('storage-sealed-bytes')).toHaveTextContent('0 B');
+            expect(screen.getByTestId('storage-cache-bytes')).toHaveTextContent('0 B');
+        });
+        expect(screen.queryByText(/NaN/)).not.toBeInTheDocument();
     });
 });

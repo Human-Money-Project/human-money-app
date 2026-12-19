@@ -251,30 +251,32 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
 
                 <div className="flex flex-col gap-2">
                     <div className="flex flex-col sm:flex-row gap-2">
-                        <Input
-                            value={inputUrl}
-                            onChange={(e) => onInputUrlChange(e.target.value)}
-                            placeholder={t('settings.syncAddPlaceholder')}
-                            className="text-xs flex-1 font-mono"
-                            onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    onProbeAndAdd();
-                                }
-                            }}
-                        />
-                        <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => setIsQrScannerOpen(true)}
-                            title={t('settings.syncScanQrBtn', 'QR-Code scannen')}
-                            aria-label={t('settings.syncScanQrBtn', 'QR-Code scannen')}
-                            data-testid="sync-scan-qr-btn"
-                            className="shrink-0 px-2.5"
-                        >
-                            <QrCode size={15} />
-                        </Button>
+                        <div className="flex items-center gap-2 flex-1 min-w-0">
+                            <Input
+                                value={inputUrl}
+                                onChange={(e) => onInputUrlChange(e.target.value)}
+                                placeholder={t('settings.syncAddPlaceholder')}
+                                className="text-xs flex-1 min-w-0 font-mono"
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        onProbeAndAdd();
+                                    }
+                                }}
+                            />
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setIsQrScannerOpen(true)}
+                                title={t('settings.syncScanQrBtn', 'QR-Code scannen')}
+                                aria-label={t('settings.syncScanQrBtn', 'QR-Code scannen')}
+                                data-testid="sync-scan-qr-btn"
+                                className="shrink-0 px-2.5"
+                            >
+                                <QrCode size={15} />
+                            </Button>
+                        </div>
                         <Button
                             type="button"
                             variant="primary"
@@ -461,7 +463,7 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                         drop.isPaused ? 'opacity-75' : ''
                                     }`}
                                 >
-                                    <div className="flex items-start justify-between gap-2">
+                                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 sm:gap-2">
                                         <div className="min-w-0 flex-1">
                                             <div className="flex items-center flex-wrap gap-1.5 min-w-0">
                                                 <span
@@ -531,7 +533,7 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                             )}
                                         </div>
 
-                                        <div className="flex items-center gap-1 shrink-0">
+                                        <div className="flex items-center justify-end gap-1 shrink-0 pt-1.5 sm:pt-0 border-t sm:border-t-0 border-theme-subtle/40 w-full sm:w-auto">
                                             {status !== 'revoked' && status !== 'pending_auth' && displayUrl && (
                                                 <button
                                                     type="button"

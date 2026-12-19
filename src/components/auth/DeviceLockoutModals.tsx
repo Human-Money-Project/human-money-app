@@ -262,17 +262,17 @@ export const DeviceLockoutModal: React.FC<DeviceLockoutModalProps> = ({
                     isClone ? 'border-rose-500/40' : 'border-amber-500/30'
                 }`}
             >
-                <div className={`${isClone ? 'bg-rose-600' : 'bg-amber-500'} p-6 flex justify-center items-center text-white`}>
+                <div className={`${isClone ? 'bg-rose-600' : 'bg-amber-500'} p-4 sm:p-6 flex justify-center items-center text-white`}>
                     {isClone ? (
-                        <ShieldAlert className="h-16 w-16 animate-pulse" />
+                        <ShieldAlert className="h-11 w-11 sm:h-16 sm:w-16 animate-pulse" />
                     ) : (
-                        <AlertTriangle className="h-16 w-16" />
+                        <AlertTriangle className="h-11 w-11 sm:h-16 sm:w-16" />
                     )}
                 </div>
 
-                <div className="p-8 text-center space-y-5">
-                    <div className="space-y-2">
-                        <h2 className="text-2xl font-bold text-gray-900">
+                <div className="p-5 sm:p-8 text-center space-y-3.5 sm:space-y-5">
+                    <div className="space-y-1.5 sm:space-y-2">
+                        <h2 className="text-xl sm:text-2xl font-bold text-gray-900">
                             {isClone ? t('auth.concurrentCloneTitle') : t('auth.forkConflictTitle')}
                         </h2>
                         {profileName && (
@@ -307,7 +307,7 @@ export const DeviceLockoutModal: React.FC<DeviceLockoutModalProps> = ({
                                 type="button"
                                 variant="primary"
                                 size="lg"
-                                className="w-full bg-amber-600 hover:bg-amber-700 text-white border-none py-4 text-base"
+                                className="w-full bg-amber-600 hover:bg-amber-700 text-white border-none py-3 sm:py-4 text-sm sm:text-base leading-snug"
                                 onClick={onStartRecovery}
                             >
                                 {t('auth.recoverWalletSeed')}

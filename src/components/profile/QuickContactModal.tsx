@@ -399,23 +399,25 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
                             </div>
                         ) : quickContact ? (
                             <div className="space-y-4">
-                                <div className="flex items-center gap-3 p-3 bg-slate-50 border border-theme-subtle/80 rounded-2xl">
+                                <div className="flex items-start sm:items-center gap-3 p-3 bg-slate-50 border border-theme-subtle/80 rounded-2xl">
                                     <UserAvatar
                                         size={44}
                                         pictureUrl={marketProfile?.profile?.pictureUrl || session?.userAvatarUrl}
                                         name={quickContact.name || quickContact.did}
                                     />
-                                    <div className="min-w-0 flex-1 space-y-0.5">
-                                        <h4 className="text-sm font-extrabold text-theme-secondary truncate">
-                                            {quickContact.name || t('contacts.unnamedContact', 'Unbenannter Kontakt')}
-                                        </h4>
+                                    <div className="min-w-0 flex-1 space-y-1">
+                                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                            <h4 className="text-sm font-extrabold text-theme-secondary truncate max-w-full">
+                                                {quickContact.name || t('contacts.unnamedContact', 'Unbenannter Kontakt')}
+                                            </h4>
+                                            {quickContact.syncUrls.length > 0 && (
+                                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 shrink-0">
+                                                    {t('contacts.syncAvailable', 'Sync aktiv')}
+                                                </span>
+                                            )}
+                                        </div>
                                         <TechId value={quickContact.did} kind="did" />
                                     </div>
-                                    {quickContact.syncUrls.length > 0 && (
-                                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 shrink-0">
-                                            {t('contacts.syncAvailable', 'Sync aktiv')}
-                                        </span>
-                                    )}
                                 </div>
 
                                 <SegmentedTabs<ShareTab>
@@ -550,7 +552,7 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
                                 }}
                             />
 
-                            <div className="grid grid-cols-2 gap-2.5">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                                 <Button
                                     type="button"
                                     variant="secondary"
@@ -560,7 +562,7 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
                                     data-testid="header-paste-from-clipboard-btn"
                                     className="gap-1.5 justify-center"
                                 >
-                                    <ClipboardPaste size={15} />
+                                    <ClipboardPaste size={15} className="shrink-0" />
                                     <span>{t('common.clipboardShortBtn', 'Zwischenablage')}</span>
                                 </Button>
                                 <Button
@@ -572,7 +574,7 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
                                     data-testid="quick-modal-select-file-btn"
                                     className="gap-1.5 justify-center"
                                 >
-                                    <UploadCloud size={15} />
+                                    <UploadCloud size={15} className="shrink-0" />
                                     <span>{t('common.openFileOrQrImage', 'Datei / QR-Bild')}</span>
                                 </Button>
                             </div>

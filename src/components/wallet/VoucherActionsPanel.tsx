@@ -237,28 +237,27 @@ export function VoucherActionsPanel({
                 padding="none"
                 className="border-none shadow-premium overflow-hidden"
             >
-                <div className="p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
-                    <div className="flex items-center gap-4 sm:gap-6 min-w-0 flex-1">
+                <div className="p-4 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-4 sm:gap-6">
+                    <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 sm:gap-x-6 gap-y-3 sm:gap-y-2 min-w-0 flex-1">
                         <div
-                            className={`p-5 rounded-3xl shadow-xl transition-transform hover:scale-105 shrink-0 ${statusInfo.bgColor} ${statusInfo.color}`}
+                            className={`sm:row-span-2 p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl shadow-xl transition-transform hover:scale-105 shrink-0 ${statusInfo.bgColor} ${statusInfo.color}`}
                         >
-                            <StatusIcon size={40} />
+                            <StatusIcon size={32} className="sm:w-10 sm:h-10" />
                         </div>
-                        <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-baseline gap-2">
-                                <h1 className="text-4xl sm:text-5xl font-black text-theme-primary tracking-tighter">
-                                    {formattedHeroAmount}
-                                </h1>
-                                {showNominalDenominator && (
-                                    <span className="text-sm font-bold text-theme-light">
-                                        / {formattedNominalAmount}
-                                    </span>
-                                )}
-                                <span className="text-xl font-bold text-theme-light uppercase tracking-widest">
-                                    {details.displayCurrency}
+                        <div className="flex flex-wrap items-baseline gap-2 min-w-0">
+                            <h1 className="text-4xl sm:text-5xl font-black text-theme-primary tracking-tighter">
+                                {formattedHeroAmount}
+                            </h1>
+                            {showNominalDenominator && (
+                                <span className="text-sm font-bold text-theme-light">
+                                    / {formattedNominalAmount}
                                 </span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2 mt-2">
+                            )}
+                            <span className="text-xl font-bold text-theme-light uppercase tracking-widest">
+                                {details.displayCurrency}
+                            </span>
+                        </div>
+                        <div className="col-span-2 sm:col-span-1 flex flex-wrap items-center gap-2 min-w-0">
                                 <span
                                     className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest ${statusInfo.bgColor} ${statusInfo.color}`}
                                 >
@@ -314,7 +313,6 @@ export function VoucherActionsPanel({
                                         </span>
                                     </Advanced>
                                 )}
-                            </div>
                         </div>
                     </div>
 

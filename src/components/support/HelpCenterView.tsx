@@ -165,10 +165,10 @@ export const HelpCenterView: React.FC<HelpCenterViewProps> = ({ initialTopic, on
                             {grpDef ? t(grpDef.labelKey) : topic.group}
                         </span>
                     </div>
-                    <h3 className="font-extrabold text-sm text-theme-secondary tracking-tight truncate">
+                    <h3 className="font-extrabold text-sm text-theme-secondary tracking-tight line-clamp-2 sm:truncate">
                         {t(topic.titleKey)}
                     </h3>
-                    <p className="text-xs text-theme-light line-clamp-1 mt-0.5">
+                    <p className="text-xs text-theme-light line-clamp-2 mt-0.5">
                         {t(topic.shortKey)}
                     </p>
                 </div>
@@ -297,7 +297,7 @@ export const HelpCenterView: React.FC<HelpCenterViewProps> = ({ initialTopic, on
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                     {/* Topic List */}
                     <div
-                        className={`lg:col-span-5 space-y-2.5 max-h-[600px] overflow-y-auto custom-scrollbar pr-1 ${
+                        className={`lg:col-span-5 space-y-2.5 lg:max-h-[600px] lg:overflow-y-auto custom-scrollbar lg:pr-1 ${
                             selectedTopicId && activeTopic ? 'hidden lg:block' : 'block'
                         }`}
                     >

@@ -77,13 +77,13 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
                 </div>
 
                 <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                         <label className="text-[11px] font-bold text-theme-secondary">
                             {t('profile.city', 'Ort & PLZ')}
                         </label>
                         <FieldVisibilityIndicator field="city" visibility={visibility} published={published} maxHops={maxHops} onCycle={onCycleVisibility} />
                     </div>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         <Input
                             placeholder={t('profile.zipCode', 'PLZ')}
                             value={profile.address?.zipCode || ''}
@@ -122,7 +122,7 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
                 </div>
 
                 <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                         <label className="text-[11px] font-bold text-theme-secondary">
                             {t('profile.street', 'Straße & Hausnummer')}
                         </label>
@@ -176,7 +176,7 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
 
                 <Advanced>
                     <div className="space-y-2">
-                        <div className="flex items-center justify-between">
+                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                             <label className="text-[11px] font-bold text-theme-secondary">
                                 {t('profile.coordinates', 'GPS-Koordinaten')}
                             </label>
@@ -337,7 +337,7 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
                 </div>
 
                 <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                         <label className="text-[11px] font-bold text-theme-secondary">
                             {t('profile.email', 'E-Mail')}
                         </label>
@@ -353,7 +353,7 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
                 </div>
 
                 <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                         <label className="text-[11px] font-bold text-theme-secondary">
                             {t('profile.phone', 'Telefon')}
                         </label>
@@ -369,7 +369,7 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
                 </div>
 
                 <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                         <label className="text-[11px] font-bold text-theme-secondary">
                             {t('profile.url', 'Webseite')}
                         </label>

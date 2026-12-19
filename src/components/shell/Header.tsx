@@ -40,7 +40,7 @@ export const Header: React.FC = () => {
                 </button>
                 <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1">
                     <img src={logo} alt={t('common.logo', 'Logo')} className="w-6 h-6 sm:w-7 sm:h-7 object-contain md:hidden shrink-0" />
-                    <h1 className="text-[13px] sm:text-base md:text-lg font-bold text-theme-primary leading-tight line-clamp-2 break-words min-w-0">
+                    <h1 className="text-[13px] sm:text-base md:text-lg font-bold text-theme-primary leading-tight line-clamp-2 break-words hyphens-auto min-w-0">
                         {t(titleKey)}
                     </h1>
                 </div>

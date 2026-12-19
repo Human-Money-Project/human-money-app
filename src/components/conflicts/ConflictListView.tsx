@@ -44,9 +44,9 @@ function ConflictCard({ conflict, offenderName, onViewConflict }: ConflictCardPr
                     : 'bg-bg-card-alternate border-theme-subtle hover:border-theme-primary'
             }`}
         >
-            <div className="p-6">
-                <div className="flex items-start justify-between mb-4">
-                    <div className="flex-grow">
+            <div className="p-4 sm:p-6">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 mb-4">
+                    <div className="flex-grow min-w-0">
                         <div className="flex flex-wrap items-center gap-2 mb-2">
                             <span className={`px-3 py-1 text-xs font-bold rounded-full ${
                                 conflict.conflictRole === 'victim'
@@ -112,7 +112,7 @@ function ConflictCard({ conflict, offenderName, onViewConflict }: ConflictCardPr
                         onClick={() => onViewConflict(conflict.proofId)}
                         variant={conflict.conflictRole === 'victim' && !conflict.localOverride ? 'primary' : 'secondary'}
                         size="sm"
-                        className="whitespace-nowrap"
+                        className="whitespace-nowrap w-full sm:w-auto shrink-0"
                     >
                         {t('conflict.viewDetails')}
                     </Button>

@@ -105,15 +105,15 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
     const expiryDateString = new Date(ad.expiresAt * 1000).toLocaleDateString();
 
     const ownerContent = (
-        <div className="flex items-center justify-between gap-3 w-full">
-            <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 w-full">
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
                 <UserAvatar
                     size={36}
                     pictureUrl={ownerPictureUrl}
                     name={displayName}
                     rounded="full"
                 />
-                <div className="min-w-0 text-left">
+                <div className="min-w-0 flex-1 text-left space-y-1">
                     <span className="text-sm font-bold text-theme-secondary group-hover:text-theme-primary truncate block transition-colors">
                         {displayName}
                     </span>
@@ -122,17 +122,17 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                             {truncateUserId(ownerDid)}
                         </span>
                     </Advanced>
+                    {!isOwn && <TrustBadge trust={trustDto} size="sm" binaryTrust />}
                 </div>
-                {!isOwn && <TrustBadge trust={trustDto} size="sm" binaryTrust />}
             </div>
             {onOwnerClick && (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-theme-primary shrink-0">
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-theme-primary self-start sm:self-auto shrink-0">
                     <span>
                         {isOwn
                             ? t('marketplace.myOfferBtn', 'Mein Angebot')
                             : t('marketplace.viewPersonCard', 'Visitenkarte ansehen')}
                     </span>
-                    <ArrowRight size={13} />
+                    <ArrowRight size={13} className="shrink-0" />
                 </span>
             )}
         </div>
@@ -196,10 +196,10 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                 </div>
             }
             footer={
-                <div className="flex flex-wrap items-center justify-end gap-2 w-full">
+                <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap sm:items-center sm:justify-end gap-2 w-full">
                     {isOwn ? (
                         <>
-                            <Button size="sm" variant="secondary" onClick={onClose}>
+                            <Button size="sm" variant="secondary" onClick={onClose} className="w-full sm:w-auto justify-center">
                                 {t('common.close', 'Schließen')}
                             </Button>
                             {showEditBtn && onEditOwnAd && (
@@ -210,10 +210,10 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                                         onClose();
                                         onEditOwnAd(ad);
                                     }}
-                                    className="flex items-center gap-1.5"
+                                    className="w-full sm:w-auto justify-center flex items-center gap-1.5"
                                     data-testid="ad-edit-own-btn"
                                 >
-                                    <Edit3 size={14} />
+                                    <Edit3 size={14} className="shrink-0" />
                                     <span>{t('common.edit', 'Bearbeiten')}</span>
                                 </Button>
                             )}
@@ -221,7 +221,7 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                     ) : (
                         <>
                             {!showInquireBtn && !showPayBtn && (
-                                <Button size="sm" variant="secondary" onClick={onClose}>
+                                <Button size="sm" variant="secondary" onClick={onClose} className="w-full sm:w-auto justify-center">
                                     {t('common.close', 'Schließen')}
                                 </Button>
                             )}
@@ -233,9 +233,9 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                                         onClose();
                                         onInquire(ad, ownerDid, displayName);
                                     }}
-                                    className="flex items-center gap-1.5"
+                                    className="w-full sm:w-auto justify-center flex items-center gap-1.5"
                                 >
-                                    <MessageSquare size={14} />
+                                    <MessageSquare size={14} className="shrink-0" />
                                     <span>{t('marketplace.inquireBtn', 'Anfragen')}</span>
                                 </Button>
                             )}
@@ -247,10 +247,10 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                                         onClose();
                                         onPay(ownerDid);
                                     }}
-                                    className="flex items-center gap-1"
+                                    className="w-full sm:w-auto justify-center flex items-center gap-1"
                                 >
                                     <span>{t('marketplace.payBtn', 'Gutschein senden')}</span>
-                                    <ArrowRight size={14} />
+                                    <ArrowRight size={14} className="shrink-0" />
                                 </Button>
                             )}
                         </>

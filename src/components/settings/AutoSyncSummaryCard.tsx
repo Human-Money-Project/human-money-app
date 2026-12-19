@@ -396,16 +396,16 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
     return (
         <Card
             header={
-                <div className="flex items-center justify-between w-full">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-3 w-full">
                     <div className="flex items-center gap-2">
-                        <Cloud size={18} className="text-theme-primary" />
+                        <Cloud size={18} className="text-theme-primary shrink-0" />
                         <span className="font-black text-xs uppercase tracking-widest">
                             {t('settings.autoSyncTitle')}
                         </span>
                     </div>
-                    <span className="text-[11px] font-semibold text-theme-secondary flex items-center gap-1.5">
+                    <span className="text-[11px] font-semibold text-theme-secondary flex items-center gap-1.5 min-w-0">
                         <span
-                            className={`w-2 h-2 rounded-full ${
+                            className={`w-2 h-2 rounded-full shrink-0 ${
                                 connectedHosts.length > 0
                                     ? 'bg-emerald-500'
                                     : hasOutageOnly
@@ -413,7 +413,7 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
                                       : 'bg-slate-400'
                             }`}
                         />
-                        <span data-testid="auto-sync-connection-status">{statusText}</span>
+                        <span data-testid="auto-sync-connection-status" className="break-all sm:break-normal">{statusText}</span>
                     </span>
                 </div>
             }

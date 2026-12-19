@@ -277,7 +277,7 @@ export const SyncChannelPanel: React.FC<SyncChannelPanelProps> = ({
                             type="checkbox"
                             checked={channelSettings[ch.key]}
                             onChange={(e) => onChannelSettingChange(ch.key, e.target.checked)}
-                            className="mt-0.5 rounded border-theme-subtle text-theme-primary focus:ring-theme-primary"
+                            className="mt-0.5 shrink-0 rounded border-theme-subtle text-theme-primary focus:ring-theme-primary"
                         />
                         <div>
                             <span className="text-xs font-bold text-theme-primary group-hover:text-theme-accent">
@@ -301,11 +301,11 @@ export const SyncChannelPanel: React.FC<SyncChannelPanelProps> = ({
                             checked={intakePolicy === 'standard'}
                             disabled={isSavingPolicy}
                             onChange={(e) => void handleToggleIntakePolicy(e.target.checked)}
-                            className="mt-0.5 rounded border-theme-subtle text-theme-primary focus:ring-theme-primary"
+                            className="mt-0.5 shrink-0 rounded border-theme-subtle text-theme-primary focus:ring-theme-primary"
                         />
                         <div>
-                            <span className="text-xs font-bold text-theme-primary flex items-center gap-1.5">
-                                <Shield size={13} className="text-theme-primary" />
+                            <span className="text-xs font-bold text-theme-primary flex items-start gap-1.5">
+                                <Shield size={13} className="text-theme-primary shrink-0 mt-0.5" />
                                 {t(
                                     'settings.postIntake.label',
                                     'Vertrauenswürdige, online geprüfte Gutscheine aus meinem Netzwerk direkt annehmen',
@@ -374,7 +374,7 @@ export const SyncChannelPanel: React.FC<SyncChannelPanelProps> = ({
                             toggleTestId="emergency-qr-reset-toggle"
                             contentTestId="emergency-qr-reset-content"
                             className="border border-red-200/70 rounded-xl bg-red-50/30"
-                            buttonClassName="px-3 py-2"
+                            buttonClassName="w-full flex items-center justify-between gap-2 px-3 py-2 text-left cursor-pointer"
                             contentClassName="px-3 pb-3 space-y-2.5"
                         >
                             <p className="text-[11px] text-theme-secondary leading-relaxed">

@@ -680,15 +680,15 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
     return (
         <Card
             header={
-                <div className="flex items-center justify-between w-full">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 w-full">
                     <div className="flex items-center gap-2.5">
-                        <Archive size={18} className="text-theme-primary" />
+                        <Archive size={18} className="text-theme-primary shrink-0" />
                         <span className="font-black text-xs uppercase tracking-widest">
                             {t('settings.backupCardTitle')}
                         </span>
                     </div>
-                    <div className="flex items-center gap-1.5 text-[10px] font-bold text-theme-light bg-slate-50 px-3 py-1 rounded-full border border-theme-subtle/50">
-                        <Clock size={12} className="text-theme-light" />
+                    <div className="flex items-center gap-1.5 text-[10px] font-bold text-theme-light bg-slate-50 px-3 py-1 rounded-full border border-theme-subtle/50 self-start sm:self-auto shrink-0">
+                        <Clock size={12} className="text-theme-light shrink-0" />
                         <span>{t('settings.lastBackup')}: {lastBackupDisplay}</span>
                     </div>
                 </div>
@@ -745,16 +745,16 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                     className="p-4 rounded-2xl bg-white border border-theme-subtle flex flex-col justify-between space-y-4 shadow-sm"
                 >
                     <div className="space-y-3">
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2">
                             <div className="flex items-center gap-2">
-                                <Cloud size={16} className="text-theme-primary" />
+                                <Cloud size={16} className="text-theme-primary shrink-0" />
                                 <h4 className="font-bold text-xs text-theme-secondary uppercase tracking-wider">
                                     {t('settings.syncBackupTitle')}
                                 </h4>
                             </div>
                             {config?.lifecycle.lastSyncBackupAt && (
-                                <span className="text-[10px] text-theme-light flex items-center gap-1 font-mono">
-                                    <Clock size={12} />
+                                <span className="text-[10px] text-theme-light flex items-center gap-1 font-mono whitespace-nowrap shrink-0">
+                                    <Clock size={12} className="shrink-0" />
                                     {new Date(config.lifecycle.lastSyncBackupAt).toLocaleString()}
                                 </span>
                             )}
@@ -980,31 +980,33 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                                 </p>
                             )}
 
-                            <div className="flex items-center gap-2 pt-1">
-                                <div className="flex-1 min-w-0 px-3 py-2 bg-slate-50 rounded-xl border border-theme-subtle/50 text-[10px] font-mono text-theme-secondary truncate">
+                            <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1">
+                                <div className="w-full sm:flex-1 min-w-0 px-3 py-2 bg-slate-50 rounded-xl border border-theme-subtle/50 text-[10px] font-mono text-theme-secondary truncate">
                                     {syncFolder || t('settings.noFolderSelected')}
                                 </div>
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    onClick={handleChooseFolder}
-                                    className="px-3 py-2 text-xs shrink-0"
-                                >
-                                    <Folder size={14} className="mr-1 inline" />
-                                    {syncFolder ? t('settings.changeFolder') : t('settings.chooseFolderButton')}
-                                </Button>
-                                {syncFolder && (
+                                <div className="flex items-center gap-2 shrink-0">
                                     <Button
                                         type="button"
                                         variant="outline"
-                                        onClick={handleClearFolder}
-                                        className="p-2 text-xs shrink-0 text-slate-500 hover:text-rose-600"
-                                        title={t('settings.clearFolderButton')}
-                                        aria-label={t('settings.clearFolderButton')}
+                                        onClick={handleChooseFolder}
+                                        className="flex-1 sm:flex-initial justify-center px-3 py-2 text-xs shrink-0"
                                     >
-                                        <X size={14} />
+                                        <Folder size={14} className="mr-1 inline shrink-0" />
+                                        {syncFolder ? t('settings.changeFolder') : t('settings.chooseFolderButton')}
                                     </Button>
-                                )}
+                                    {syncFolder && (
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            onClick={handleClearFolder}
+                                            className="p-2 text-xs shrink-0 text-slate-500 hover:text-rose-600"
+                                            title={t('settings.clearFolderButton')}
+                                            aria-label={t('settings.clearFolderButton')}
+                                        >
+                                            <X size={14} />
+                                        </Button>
+                                    )}
+                                </div>
                             </div>
 
                             <div className="pt-2 border-t border-theme-subtle/60 space-y-1.5">

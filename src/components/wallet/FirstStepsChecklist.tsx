@@ -98,23 +98,25 @@ export const SetupChecklistStepRow: React.FC<SetupChecklistStepRowProps> = ({
                         />
                     )}
                 </div>
-                <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                        <Icon size={14} className="text-theme-light shrink-0" />
-                        <p
-                            className={`text-xs font-bold leading-snug ${
-                                step.done
-                                    ? "text-emerald-800"
-                                    : "text-theme-primary"
-                            }`}
-                        >
-                            {t(step.titleKey)}
-                        </p>
-                        {showDoneBadge && step.done && (
-                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
-                                {t("dashboard.setupChecklist.doneBadge", "Erledigt")}
-                            </span>
-                        )}
+                <div className="min-w-0 flex-1">
+                    <div className="flex items-start gap-1.5">
+                        <Icon size={14} className="text-theme-light shrink-0 mt-0.5" />
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 flex-1">
+                            <p
+                                className={`text-xs font-bold leading-snug ${
+                                    step.done
+                                        ? "text-emerald-800"
+                                        : "text-theme-primary"
+                                }`}
+                            >
+                                {t(step.titleKey)}
+                            </p>
+                            {showDoneBadge && step.done && (
+                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 shrink-0">
+                                    {t("dashboard.setupChecklist.doneBadge", "Erledigt")}
+                                </span>
+                            )}
+                        </div>
                     </div>
                     <p className="text-[11px] text-theme-light leading-snug mt-0.5">
                         {t(step.descKey)}
@@ -249,39 +251,37 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
                 variant="glass"
                 className="p-4 sm:p-5 border border-theme-subtle/60 bg-gradient-to-br from-white/90 to-theme-subtle/10 shadow-sm"
             >
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-theme-subtle/40 mb-3">
-                    <div className="flex items-center gap-2 min-w-0">
+                <div className="flex items-start sm:items-center justify-between gap-2 pb-3 border-b border-theme-subtle/40 mb-3">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 min-w-0 flex-1">
                         <h3 className="text-sm font-bold text-theme-primary">
                             {t("dashboard.firstStepsTitle")}
                         </h3>
-                        <span className="text-[11px] font-semibold text-theme-light bg-theme-subtle/30 px-2 py-0.5 rounded-full whitespace-nowrap">
+                        <span className="text-[11px] font-semibold text-theme-light bg-theme-subtle/30 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
                             {t("dashboard.stepsProgress", {
                                 completed: evaluation.completedCount,
                                 total: evaluation.totalCount,
                             })}
                         </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
                         <button
                             type="button"
                             onClick={handleOpenAll}
                             data-testid="open-full-checklist-button"
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold text-theme-primary hover:bg-theme-primary/10 transition-colors cursor-pointer"
+                            className="sm:ml-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold text-theme-primary hover:bg-theme-primary/10 transition-colors cursor-pointer shrink-0"
                         >
-                            <ListChecks size={14} />
+                            <ListChecks size={14} className="shrink-0" />
                             <span>{t("dashboard.setupChecklist.showAllBtn", "Alle anzeigen")}</span>
                         </button>
-                        <button
-                            type="button"
-                            onClick={handleDismiss}
-                            aria-label={t("dashboard.dismissChecklist")}
-                            title={t("dashboard.dismissChecklist")}
-                            className="p-1 rounded-lg text-theme-light hover:text-theme-secondary hover:bg-bg-app transition-colors cursor-pointer"
-                            data-testid="dismiss-checklist-button"
-                        >
-                            <X size={16} />
-                        </button>
                     </div>
+                    <button
+                        type="button"
+                        onClick={handleDismiss}
+                        aria-label={t("dashboard.dismissChecklist")}
+                        title={t("dashboard.dismissChecklist")}
+                        className="shrink-0 p-1 rounded-lg text-theme-light hover:text-theme-secondary hover:bg-bg-app transition-colors cursor-pointer"
+                        data-testid="dismiss-checklist-button"
+                    >
+                        <X size={16} />
+                    </button>
                 </div>
 
                 <div className="w-full h-1.5 rounded-full bg-theme-subtle/30 overflow-hidden mb-3">

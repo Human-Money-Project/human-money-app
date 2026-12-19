@@ -56,7 +56,7 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
             </div>
 
             <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                     <label className="text-[11px] font-bold text-theme-secondary">
                         {t('profile.name', 'Name')}
                     </label>
@@ -79,7 +79,7 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
             </div>
 
             <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                     <label className="text-[11px] font-bold text-theme-secondary">
                         {t('profile.organization', 'Organisation / Betrieb')}
                     </label>
@@ -94,7 +94,7 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
             </div>
 
             <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                     <label className="text-[11px] font-bold text-theme-secondary">
                         {t('profile.community', 'Gemeinschaft')}
                     </label>
@@ -109,7 +109,7 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
             </div>
 
             <div className="space-y-2">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                     <label className="text-[11px] font-bold text-theme-secondary">
                         {t('marketplace.avatarLabel', 'Profilbild / Logo')}
                     </label>
@@ -167,7 +167,7 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
             </div>
 
             <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                     <label
                         htmlFor="profile-gender"
                         className="text-[11px] font-bold text-theme-secondary"

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { QrCode, X, ZoomIn } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -125,14 +126,20 @@ export const QrCodeDisplay: React.FC<QrCodeDisplayProps> = ({
         return () => window.removeEventListener('keydown', onKeyDown);
     }, [zoomOpen]);
 
-    const renderGraphic = (svgStr: string, large = false) =>
-        renderAs === 'img' ? (
-            <img
-                src={`data:image/svg+xml;utf8,${encodeURIComponent(svgStr)}`}
-                alt={accessibleLabel}
-                className="w-full h-full object-contain"
-            />
-        ) : (
+    const renderGraphic = (svgStr: string, large = false) => {
+        if (renderAs === 'img') {
+            const imgSvg = /\bxmlns\s*=/i.test(svgStr)
+                ? svgStr
+                : svgStr.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+            return (
+                <img
+                    src={`data:image/svg+xml;utf8,${encodeURIComponent(imgSvg)}`}
+                    alt={accessibleLabel}
+                    className="w-full h-full object-contain"
+                />
+            );
+        }
+        return (
             <div
                 role="img"
                 aria-label={accessibleLabel}
@@ -140,6 +147,7 @@ export const QrCodeDisplay: React.FC<QrCodeDisplayProps> = ({
                 dangerouslySetInnerHTML={{ __html: svgStr }}
             />
         );
+    };
 
     return (
         <div
@@ -203,36 +211,41 @@ export const QrCodeDisplay: React.FC<QrCodeDisplayProps> = ({
                 </div>
             )}
 
-            {zoomOpen && hasSvg && safeSvg && (
-                <div
-                    role="dialog"
-                    aria-modal="true"
-                    aria-label={accessibleLabel}
-                    data-testid="qr-zoom-overlay"
-                    onClick={() => setZoomOpen(false)}
-                    className="fixed inset-0 z-[100] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
-                >
+            {zoomOpen && hasSvg && safeSvg && (() => {
+                const zoomOverlay = (
                     <div
-                        onClick={(e) => e.stopPropagation()}
-                        className="relative bg-white p-6 rounded-3xl shadow-2xl border border-slate-200 flex flex-col items-center gap-3 max-w-[92vw]"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label={accessibleLabel}
+                        data-testid="qr-zoom-overlay"
+                        onClick={() => setZoomOpen(false)}
+                        className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
                     >
-                        <button
-                            type="button"
-                            onClick={() => setZoomOpen(false)}
-                            aria-label={t('common.close', 'Close')}
-                            className="self-end p-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
-                        >
-                            <X size={18} />
-                        </button>
                         <div
-                            style={{ backgroundColor: bgColor, color: fgColor }}
-                            className="w-[min(82vw,420px)] h-[min(82vw,420px)] p-4 bg-white rounded-2xl flex items-center justify-center"
+                            onClick={(e) => e.stopPropagation()}
+                            className="relative bg-white p-6 rounded-3xl shadow-2xl border border-slate-200 flex flex-col items-center gap-3 max-w-[92vw]"
                         >
-                            {renderGraphic(safeSvg, true)}
+                            <button
+                                type="button"
+                                onClick={() => setZoomOpen(false)}
+                                aria-label={t('common.close', 'Close')}
+                                className="self-end p-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+                            >
+                                <X size={18} />
+                            </button>
+                            <div
+                                style={{ backgroundColor: bgColor, color: fgColor }}
+                                className="w-[min(82vw,420px)] h-[min(82vw,420px)] p-4 bg-white rounded-2xl flex items-center justify-center"
+                            >
+                                {renderGraphic(safeSvg, true)}
+                            </div>
                         </div>
                     </div>
-                </div>
-            )}
+                );
+                return typeof document !== 'undefined' && document.body
+                    ? createPortal(zoomOverlay, document.body)
+                    : zoomOverlay;
+            })()}
         </div>
     );
 };

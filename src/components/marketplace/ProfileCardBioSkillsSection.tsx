@@ -28,10 +28,10 @@ export const ProfileCardBioSkillsSection: React.FC<ProfileCardBioSkillsSectionPr
 
     return (
         <div className="space-y-4 pt-4 border-t border-theme-subtle/60">
-            <div className="flex items-center justify-between border-b border-theme-subtle pb-2">
-                <div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-theme-subtle pb-2">
+                <div className="min-w-0 flex-1">
                     <h3 className="text-xs font-black uppercase tracking-wider text-theme-secondary flex items-center gap-2">
-                        <Briefcase size={14} className="text-theme-primary" />
+                        <Briefcase size={14} className="text-theme-primary shrink-0" />
                         <span>{t('marketplace.sectionSkills', 'Fähigkeiten & Angebote')}</span>
                     </h3>
                     <p className="text-[11px] text-theme-light">
@@ -45,9 +45,9 @@ export const ProfileCardBioSkillsSection: React.FC<ProfileCardBioSkillsSectionPr
                     data-testid="add-skill-button"
                     onClick={onAddSkill}
                     disabled={skills.length >= 8}
-                    className="flex items-center gap-1"
+                    className="flex items-center gap-1 self-start sm:self-auto shrink-0"
                 >
-                    <Plus size={14} />
+                    <Plus size={14} className="shrink-0" />
                     <span>{t('marketplace.addSkillBtn', 'Fähigkeit hinzufügen')}</span>
                 </Button>
             </div>

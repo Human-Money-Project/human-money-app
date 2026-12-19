@@ -76,7 +76,7 @@ export const TechId: React.FC<TechIdProps> = ({
 
     return (
         <span
-            className={`inline-flex items-center max-w-full border border-theme-subtle/70 bg-bg-app/70 text-theme-secondary ${
+            className={`inline-flex items-center max-w-full min-w-0 overflow-hidden border border-theme-subtle/70 bg-bg-app/70 text-theme-secondary ${
                 compact
                     ? 'gap-1 rounded-md px-1.5 py-0 text-[10px]'
                     : 'gap-1.5 rounded-lg px-2 py-0.5 text-xs'
@@ -123,7 +123,7 @@ export const TechId: React.FC<TechIdProps> = ({
                 )
             ) : (
                 <span
-                    className={`font-mono font-semibold text-theme-secondary ${
+                    className={`font-mono font-semibold text-theme-secondary whitespace-nowrap shrink-0 ${
                         compact ? 'text-[9px] leading-tight' : 'text-[11px]'
                     }`}
                     data-testid="tech-id-value"

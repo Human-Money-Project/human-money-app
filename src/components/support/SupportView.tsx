@@ -51,7 +51,7 @@ export const SupportView: React.FC<SupportViewProps> = ({ onBack }) => {
                 </div>
 
                 {/* Main Card */}
-                <Card className="w-full p-8 md:p-10 text-center space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
+                <Card className="w-full p-5 sm:p-8 md:p-10 text-center space-y-6 sm:space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
                     <div className="space-y-4">
                         <h2 className="text-3xl font-black text-theme-secondary tracking-tight">
                             {t('common.supportTitle')}
@@ -65,9 +65,9 @@ export const SupportView: React.FC<SupportViewProps> = ({ onBack }) => {
                     <div className="pt-4">
                         <Button
                             onClick={handleOpenWebsite}
-                            className="px-8 py-5 rounded-3xl shadow-premium text-lg gap-2 inline-flex items-center group transition-all"
+                            className="px-5 sm:px-8 py-4 sm:py-5 rounded-3xl shadow-premium text-base sm:text-lg gap-2 inline-flex items-center justify-center whitespace-nowrap max-w-full group transition-all"
                         >
-                            <Globe size={20} className="group-hover:rotate-12 transition-transform duration-300" />
+                            <Globe size={20} className="shrink-0 group-hover:rotate-12 transition-transform duration-300" />
                             {t('common.supportCtaButton')}
                         </Button>
                     </div>

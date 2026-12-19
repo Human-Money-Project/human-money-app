@@ -88,7 +88,7 @@ export function ModalShell({
 
     const modalContent = (
         <div
-            className={`fixed inset-0 ${resolvedZIndexClass} flex items-center justify-center bg-black/50 backdrop-blur-sm p-4`}
+            className={`fixed inset-0 ${resolvedZIndexClass} flex items-center justify-center bg-black/50 backdrop-blur-sm p-2.5 sm:p-4`}
             onClick={handleBackdropClick}
         >
             <div
@@ -96,21 +96,21 @@ export function ModalShell({
                 aria-modal="true"
                 aria-label={ariaLabel}
                 aria-labelledby={!ariaLabel && title ? titleId : undefined}
-                className={`relative w-full ${maxWidthClass} max-h-[90dvh] flex flex-col rounded-3xl bg-bg-card border border-theme-subtle shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 ${className}`}
+                className={`relative w-full ${maxWidthClass} max-h-[90dvh] flex flex-col rounded-2xl sm:rounded-3xl bg-bg-card border border-theme-subtle shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 ${className}`}
             >
                 {onClose && !hideCloseButton && (
                     <button
                         type="button"
                         onClick={onClose}
                         aria-label={t('common.closeDialog', 'Dialog schließen')}
-                        className="absolute top-4 right-4 p-2 rounded-full text-theme-light hover:text-theme-primary hover:bg-theme-subtle/30 transition-colors z-10 cursor-pointer"
+                        className="absolute top-3 right-3 sm:top-4 sm:right-4 p-2 rounded-full text-theme-light hover:text-theme-primary hover:bg-theme-subtle/30 transition-colors z-10 cursor-pointer"
                     >
                         <X size={20} />
                     </button>
                 )}
 
                 {(title || description) && (
-                    <div className={`px-6 pt-6 pb-3 shrink-0 ${onClose && !hideCloseButton ? 'pr-14' : ''}`}>
+                    <div className={`px-4 sm:px-6 pt-4 sm:pt-6 pb-3 shrink-0 ${onClose && !hideCloseButton ? 'pr-12 sm:pr-14' : ''}`}>
                         {title && (
                             typeof title === 'string' ? (
                                 <h2 id={titleId} className="text-xl font-bold text-theme-primary mb-2">{title}</h2>
@@ -125,13 +125,13 @@ export function ModalShell({
                 )}
 
                 {children && (
-                    <div className="px-6 py-3 overflow-y-auto overflow-x-hidden flex-1 min-h-0">
+                    <div className="px-4 sm:px-6 py-3 overflow-y-auto overflow-x-hidden flex-1 min-h-0">
                         {children}
                     </div>
                 )}
 
                 {footer && (
-                    <div className="px-6 py-4 shrink-0 border-t border-theme-subtle/60 bg-white/50">
+                    <div className="px-4 sm:px-6 py-3 sm:py-4 shrink-0 border-t border-theme-subtle/60 bg-white/50">
                         {footer}
                     </div>
                 )}

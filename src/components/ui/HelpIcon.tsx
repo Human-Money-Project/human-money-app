@@ -69,7 +69,7 @@ export function HelpIcon({ topic, className = '', size = 16 }: HelpIconProps) {
 
     return (
         <>
-            <div className={`relative inline-flex items-center leading-none ${className}`}>
+            <span className={`relative inline-flex items-center leading-none ${className}`}>
                 <button
                     ref={buttonRef}
                     type="button"
@@ -83,7 +83,7 @@ export function HelpIcon({ topic, className = '', size = 16 }: HelpIconProps) {
                 >
                     <HelpCircle size={size} />
                 </button>
-            </div>
+            </span>
 
             {isHovered && coords && typeof document !== 'undefined' && document.body && createPortal(
                 <div

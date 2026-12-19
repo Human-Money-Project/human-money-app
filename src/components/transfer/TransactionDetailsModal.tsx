@@ -101,10 +101,12 @@ export function TransactionDetailsModal({
                         fallback={
                             canSaveAsContact && counterpartyDid ? (
                                 <div className="flex-1 min-w-0 space-y-3" onClick={(e) => e.stopPropagation()}>
-                                    <div className="p-3 bg-white border border-theme-subtle rounded-xl flex items-center justify-between gap-2">
-                                        <span className="text-xs font-bold text-theme-secondary flex items-center gap-1.5">
-                                            <User size={13} className="text-theme-light" />
-                                            {resolveIdentity(counterpartyDid, isSent ? null : record.senderProfileName)}
+                                    <div className="p-3 bg-white border border-theme-subtle rounded-xl flex flex-wrap items-center justify-between gap-2">
+                                        <span className="text-xs font-bold text-theme-secondary flex items-center gap-1.5 min-w-0 flex-1">
+                                            <User size={13} className="text-theme-light shrink-0" />
+                                            <span className="truncate">
+                                                {resolveIdentity(counterpartyDid, isSent ? null : record.senderProfileName)}
+                                            </span>
                                         </span>
                                         <button
                                             type="button"
@@ -137,7 +139,7 @@ export function TransactionDetailsModal({
 
                             {counterpartyDid && (
                                 <div className="p-3 bg-white border border-theme-subtle rounded-xl space-y-1.5">
-                                    <div className="flex items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
                                         <p className="text-[10px] font-bold text-theme-light uppercase tracking-wider flex items-center gap-1">
                                             <User size={12} />{' '}
                                             {isSent ? t('history.recipientDid') : t('history.senderDid')}
@@ -307,18 +309,18 @@ export function TransactionDetailsModal({
                             count: record.involvedSourcesDetails.length,
                         })}
                     </p>
-                    <div className="overflow-hidden border border-theme-subtle rounded-xl bg-white shadow-xs">
+                    <div className="overflow-x-auto border border-theme-subtle rounded-xl bg-white shadow-xs">
                         <table className="w-full text-xs text-left">
                             <thead className="bg-bg-app border-b border-theme-subtle">
                                 <tr>
-                                    <th className="px-3.5 py-2 font-bold text-theme-light uppercase text-[10px] tracking-wider">
+                                    <th className="px-2.5 sm:px-3.5 py-2 font-bold text-theme-light uppercase text-[10px] tracking-wider">
                                         {t('history.assetStandard')}
                                     </th>
-                                    <th className="px-3.5 py-2 font-bold text-theme-light uppercase text-[10px] tracking-wider text-right">
+                                    <th className="px-2.5 sm:px-3.5 py-2 font-bold text-theme-light uppercase text-[10px] tracking-wider text-right">
                                         {t('history.value')}
                                     </th>
                                     <Advanced>
-                                        <th className="px-3.5 py-2 font-bold text-theme-light uppercase text-[10px] tracking-wider">
+                                        <th className="px-2.5 sm:px-3.5 py-2 font-bold text-theme-light uppercase text-[10px] tracking-wider">
                                             {t('history.localId')}
                                         </th>
                                     </Advanced>
@@ -327,15 +329,15 @@ export function TransactionDetailsModal({
                             <tbody className="divide-y divide-theme-subtle/50">
                                 {record.involvedSourcesDetails.map((detail, idx) => (
                                     <tr key={idx} className="hover:bg-bg-app/40 transition-colors">
-                                        <td className="px-3.5 py-2 font-bold text-theme-secondary">
+                                        <td className="px-2.5 sm:px-3.5 py-2 font-bold text-theme-secondary">
                                             {detail.standardName}
                                         </td>
-                                        <td className="px-3.5 py-2 font-mono font-bold text-theme-primary text-right">
+                                        <td className="px-2.5 sm:px-3.5 py-2 font-mono font-bold text-theme-primary text-right whitespace-nowrap">
                                             {formatAmount(detail.amount, getDecimalFractionLength(detail.amount, false))} {detail.displayCurrency}
                                         </td>
                                         <Advanced>
                                             <td
-                                                className="px-3.5 py-2 font-mono text-theme-light opacity-60 text-[11px]"
+                                                className="px-2.5 sm:px-3.5 py-2 font-mono text-theme-light opacity-60 text-[11px] whitespace-nowrap"
                                                 title={detail.localInstanceId}
                                             >
                                                 {detail.localInstanceId.slice(0, 10)}...

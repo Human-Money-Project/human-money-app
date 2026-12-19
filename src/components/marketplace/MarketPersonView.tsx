@@ -497,7 +497,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                             )}
 
                             {/* Source indicators */}
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                                 {currentPerson.sources.map((src, i) => {
                                     if (src.kind === 'voucher') {
                                         return (
@@ -555,7 +555,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
 
                 {/* Pending ads hint */}
                 {currentPerson.adsPending > 0 && (
-                    <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 text-xs text-sky-850 flex items-center justify-between gap-3">
+                    <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 text-xs text-sky-850 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
                         <div className="flex items-center gap-2">
                             <Clock size={16} className="text-sky-600 shrink-0" />
                             <span>
@@ -673,7 +673,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                                 className="p-4 rounded-2xl bg-white border border-theme-subtle space-y-2 shadow-xs flex flex-col justify-between"
                             >
                                 <div className="space-y-1.5">
-                                    <div className="flex items-start justify-between gap-2">
+                                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                                         <h4 className="text-sm font-bold text-theme-secondary leading-snug">
                                             {skill.title}
                                         </h4>

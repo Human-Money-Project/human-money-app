@@ -234,7 +234,7 @@ export const ProfileCardVisibilitySection: React.FC<ProfileCardVisibilitySection
             data-testid="card-visibility-section"
         >
             {/* Compact 1-line status bar */}
-            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-4 py-2.5">
                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     {published ? (
                         <Globe size={16} className="text-theme-primary shrink-0" />
@@ -242,17 +242,17 @@ export const ProfileCardVisibilitySection: React.FC<ProfileCardVisibilitySection
                         <Lock size={16} className="text-theme-light shrink-0" />
                     )}
                     <span
-                        className="text-xs font-bold text-theme-secondary truncate"
+                        className="text-xs font-bold text-theme-secondary sm:truncate"
                         data-testid="card-sharing-summary-text"
                     >
                         {published
                             ? summaryText
                             : t('marketplace.cardLocalOnlyBarTitle', 'Bleibt nur auf diesem Gerät')}
                     </span>
-                    <HelpIcon topic="cardVisibility" size={14} />
+                    <HelpIcon topic="cardVisibility" size={14} className="shrink-0" />
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <label className="inline-flex items-center gap-2 px-2.5 py-1 rounded-xl bg-white border border-theme-subtle text-[11px] font-bold text-theme-secondary cursor-pointer hover:border-theme-primary/40 transition-colors select-none">
                         <input
                             type="checkbox"

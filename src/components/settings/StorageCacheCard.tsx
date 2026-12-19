@@ -12,9 +12,12 @@ import { clearAdImageCache } from '../marketplace/AdCard';
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 
-function formatByteSize(bytes: number): string {
-    if (!Number.isFinite(bytes) || bytes < 1024) {
-        return `${Math.max(0, Math.round(bytes))} B`;
+export function formatByteSize(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes <= 0) {
+        return '0 B';
+    }
+    if (bytes < 1024) {
+        return `${Math.round(bytes)} B`;
     }
     const units = ['KB', 'MB', 'GB', 'TB'];
     let value = bytes / 1024;

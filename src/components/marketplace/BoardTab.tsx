@@ -198,8 +198,8 @@ export const BoardTab: React.FC<BoardTabProps> = ({
             {!isBoardEmptyOverall && (
                 <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
                     {/* Search box & Radius select */}
-                    <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0 lg:max-w-xl">
-                        <div className="relative flex-1 min-w-[160px]">
+                    <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 flex-1 min-w-0 lg:max-w-xl">
+                        <div className="relative w-full sm:flex-1 sm:min-w-[180px]">
                             <Search
                                 size={16}
                                 className="absolute left-3.5 top-1/2 -translate-y-1/2 text-theme-light pointer-events-none"
@@ -216,7 +216,7 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                             <select
                                 value={effectiveFilterCategory}
                                 onChange={(e) => setFilterCategory(e.target.value as BoardCategoryFilter)}
-                                className="px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer shrink-0"
+                                className="w-full sm:w-auto pl-3 pr-8 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer shrink-0"
                                 data-testid="board-category-select"
                                 aria-label={t('marketplace.adCategoryLabel', 'Kategorie')}
                             >
@@ -232,7 +232,7 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                             <select
                                 value={effectiveMaxDistance === null ? '' : String(effectiveMaxDistance)}
                                 onChange={(e) => setEffectiveMaxDistance(e.target.value === '' ? null : Number(e.target.value))}
-                                className="px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer shrink-0"
+                                className="w-full sm:w-auto pl-3 pr-8 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer shrink-0"
                                 data-testid="board-radius-select"
                                 aria-label={t('marketplace.radiusLabel', 'Umkreis')}
                             >
@@ -248,7 +248,7 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                                     type="button"
                                     onClick={onOpenProfileEditor}
                                     data-testid="board-set-location-chip"
-                                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-light hover:text-theme-primary hover:border-theme-primary/30 transition-colors cursor-pointer shrink-0"
+                                    className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-light hover:text-theme-primary hover:border-theme-primary/30 transition-colors cursor-pointer shrink-0"
                                 >
                                     <MapPin size={13} aria-hidden="true" />
                                     <span>{t('marketplace.radiusSetLocationChip', 'Ort für Umkreis')}</span>
@@ -258,7 +258,7 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                     </div>
 
                     {/* Filter chips: Alle / Angebote / Gesuche / Termine */}
-                    <div className="inline-flex flex-wrap rounded-xl p-1 bg-bg-app border border-theme-subtle self-start lg:self-auto">
+                    <div className="grid grid-cols-2 sm:inline-flex gap-1 w-full sm:w-auto rounded-xl p-1 bg-bg-app border border-theme-subtle">
                         <button
                             type="button"
                             onClick={() => setFilterKind('all')}

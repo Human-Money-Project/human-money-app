@@ -202,7 +202,7 @@ export const NotificationBell: React.FC = () => {
                     role="dialog"
                     aria-label={t("common.notificationsTitle", "Neuigkeiten")}
                     data-testid="notification-bell-popover"
-                    className="fixed inset-x-3 top-16 w-auto sm:inset-auto sm:right-0 sm:top-auto sm:absolute sm:mt-2 sm:w-96 rounded-2xl bg-white border border-theme-subtle shadow-2xl z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+                    className="fixed inset-x-3 top-[calc(4.25rem+env(safe-area-inset-top,0px))] max-h-[calc(100dvh-5rem-env(safe-area-inset-top,0px))] w-auto sm:inset-auto sm:right-0 sm:top-auto sm:max-h-none sm:absolute sm:mt-2 sm:w-96 rounded-2xl bg-white border border-theme-subtle shadow-2xl z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150"
                 >
                     {/* Header */}
                     <div className="p-3.5 border-b border-theme-subtle/60 flex items-center justify-between gap-2 bg-bg-app/40">

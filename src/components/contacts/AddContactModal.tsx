@@ -428,17 +428,17 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
                                         {smartError}
                                     </p>
                                 )}
-                                <div className="flex flex-wrap items-center gap-2 pt-1">
+                                <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1">
                                     <Button
                                         type="button"
                                         variant="secondary"
                                         size="sm"
                                         onClick={handleSmartPasteClipboard}
                                         disabled={isProcessing}
-                                        className="gap-1.5"
+                                        className="w-full sm:w-auto justify-center gap-1.5"
                                         data-testid="smart-paste-clipboard-btn"
                                     >
-                                        <ClipboardPaste size={15} />
+                                        <ClipboardPaste size={15} className="shrink-0" />
                                         <span>{t('contacts.smartPasteClipboardBtn', 'Aus Zwischenablage')}</span>
                                     </Button>
                                     <Button
@@ -447,7 +447,7 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
                                         size="sm"
                                         onClick={() => handleImportPayload(pasteText)}
                                         disabled={isProcessing || !pasteText.trim()}
-                                        className="gap-1.5 ml-auto"
+                                        className="w-full sm:w-auto justify-center gap-1.5 sm:ml-auto"
                                         data-testid="smart-contact-submit"
                                     >
                                         <span>{isProcessing ? t('common.importing', 'Wird übernommen...') : t('contacts.smartSubmitBtn', 'Übernehmen')}</span>
@@ -618,19 +618,20 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
                         )}
                     </div>
 
-                    <div className="flex items-center justify-between gap-3 pt-2">
+                    <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 pt-2">
                         <button
                             type="button"
                             onClick={() => setView('tiles')}
-                            className="text-xs font-bold text-theme-light hover:text-theme-primary transition-colors"
+                            className="text-xs font-bold text-theme-light hover:text-theme-primary transition-colors self-start sm:self-auto"
                         >
                             ← {t('common.back', 'Zurück zur Auswahl')}
                         </button>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
                             <Button
                                 type="button"
                                 variant="outline"
                                 size="sm"
+                                className="w-full sm:w-auto justify-center"
                                 onClick={async () => {
                                     const { text, error } = await readFromClipboard();
                                     if (error || !text || !text.trim()) {
@@ -650,9 +651,9 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
                                 size="sm"
                                 disabled={isProcessing || !pasteText.trim()}
                                 onClick={() => handleImportPayload(pasteText)}
-                                className="gap-1.5"
+                                className="w-full sm:w-auto justify-center gap-1.5"
                             >
-                                {isProcessing && <RefreshCw size={13} className="animate-spin" />}
+                                {isProcessing && <RefreshCw size={13} className="animate-spin shrink-0" />}
                                 <span>{t('contacts.importCardBtn', 'Übernehmen')}</span>
                             </Button>
                         </div>
