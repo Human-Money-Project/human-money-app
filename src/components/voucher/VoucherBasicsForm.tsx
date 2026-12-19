@@ -166,8 +166,7 @@ export function VoucherBasicsForm({
               ) ?? null)
             : null;
     const requiresCosignatures =
-        !nonRedeemable &&
-        (minGuarantors > 0 || Object.values(requiredSignatures).some((count) => count > 0));
+        minGuarantors > 0 || Object.values(requiredSignatures).some((count) => count > 0);
     const onlyOwnServersSelectedForCosigned =
         requiresCosignatures &&
         !allowOfflineOnly &&
@@ -177,7 +176,7 @@ export function VoucherBasicsForm({
         ? extractServerHost(effectiveSelectedServer.writeUrl)
         : null;
 
-    const anchorSelectorSection = !nonRedeemable ? (
+    const anchorSelectorSection = (
         hasLiveOnline || hasOfflineCached ? (
             <div className="space-y-2 p-4 rounded-3xl border border-theme-subtle bg-white/70">
                 <div
@@ -497,7 +496,7 @@ export function VoucherBasicsForm({
                 )}
             </div>
         )
-    ) : null;
+    );
 
     return (
         <Card header={

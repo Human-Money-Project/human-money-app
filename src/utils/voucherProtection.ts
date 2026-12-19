@@ -27,10 +27,6 @@ export interface ResolveVoucherProtectionInput {
 export function resolveVoucherProtectionKind(
     input: ResolveVoucherProtectionInput,
 ): VoucherProtectionKind | null {
-    if (input.isTestVoucher) {
-        return null;
-    }
-
     const kind = input.l2BackendKind;
     if (kind === 'hmnn') {
         return input.pastL2Retention ? 'protection_expired' : 'notary_cell';
@@ -52,7 +48,6 @@ export function resolveVoucherProtectionKind(
 }
 
 export type CreationProtectionPreview =
-    | { kind: 'test' }
     | { kind: 'online_postbox'; mode: 'live' | 'cached'; host: string | null }
     | { kind: 'offline_only'; reason: 'no_service' | 'manual_choice' };
 
@@ -68,15 +63,10 @@ function extractHost(writeUrl: string): string {
  * Shared protection preview used by both the voucher creation form and its confirmation modal.
  */
 export function resolveCreationProtectionPreview(input: {
-    nonRedeemable: boolean;
     allowOfflineOnly: boolean;
     lockOverview?: LockProtectionOverviewDto | null;
     selectedLockPub?: string | null;
 }): CreationProtectionPreview {
-    if (input.nonRedeemable) {
-        return { kind: 'test' };
-    }
-
     const lockOverview = input.lockOverview ?? null;
     const hasLiveOnline = (lockOverview?.readyTrustedCount ?? 0) > 0;
     const hasOfflineCached = Boolean(lockOverview?.hasOfflineCachedAnchor);
@@ -119,7 +109,7 @@ export function resolveCreationProtectionPreview(input: {
 export type SelectedOfflineStatus = 'none' | 'all_offline' | 'mixed_with_offline';
 
 /**
- * Classifies whether the currently selected real (non-test) vouchers include offline-only vouchers.
+ * Classifies whether the currently selected vouchers include offline-only vouchers.
  */
 export function classifySelectedOfflineStatus(
     selectedMap: Map<string, string>,
@@ -129,15 +119,13 @@ export function classifySelectedOfflineStatus(
         return 'none';
     }
 
-    const realSelected = availableVouchers.filter(
-        (v) => !v.isTestVoucher && selectedMap.has(v.localInstanceId),
-    );
-    if (realSelected.length === 0) {
+    const selected = availableVouchers.filter((v) => selectedMap.has(v.localInstanceId));
+    if (selected.length === 0) {
         return 'none';
     }
 
     let offlineCount = 0;
-    for (const v of realSelected) {
+    for (const v of selected) {
         const kind = resolveVoucherProtectionKind({
             isTestVoucher: v.isTestVoucher,
             hasLayer2Anchor: v.hasLayer2Anchor,
@@ -151,5 +139,5 @@ export function classifySelectedOfflineStatus(
     if (offlineCount === 0) {
         return 'none';
     }
-    return offlineCount === realSelected.length ? 'all_offline' : 'mixed_with_offline';
+    return offlineCount === selected.length ? 'all_offline' : 'mixed_with_offline';
 }

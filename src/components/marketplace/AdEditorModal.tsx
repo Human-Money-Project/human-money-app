@@ -24,7 +24,7 @@ import {
 } from '../../utils/adEventFormat';
 import { isFreePricingLabel } from '../../utils/adPricing';
 
-type PriceMode = 'none' | 'free' | 'negotiable' | 'minuto' | 'freetaler' | 'freetext';
+type PriceMode = 'none' | 'free' | 'negotiable' | 'freetaler' | 'freetext';
 
 const parsePricingPreset = (raw?: string | null): { mode: PriceMode; amount: string; customText: string } => {
     const trimmed = (raw || '').trim();
@@ -41,10 +41,6 @@ const parsePricingPreset = (raw?: string | null): { mode: PriceMode; amount: str
         lower === 'trattabile'
     ) {
         return { mode: 'negotiable', amount: '', customText: '' };
-    }
-    const minutoMatch = trimmed.match(/^([0-9]+(?:[.,][0-9]+)?)\s*Minuto$/i);
-    if (minutoMatch) {
-        return { mode: 'minuto', amount: minutoMatch[1], customText: '' };
     }
     const ftMatch = trimmed.match(/^([0-9]+(?:[.,][0-9]+)?)\s*FreeTaler$/i);
     if (ftMatch) {
@@ -518,7 +514,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                             ? t('marketplace.adTitlePlaceholderOffer', 'z. B. Brennholz, Fahrrad-Hilfe')
                             : kind === 'request'
                                 ? t('marketplace.adTitlePlaceholderRequest', 'z. B. Suche Leiter für Samstag')
-                                : t('marketplace.adTitlePlaceholderEvent', 'z. B. Minuto-Stammtisch im Café')}
+                                : t('marketplace.adTitlePlaceholderEvent', 'z. B. Tausch-Stammtisch im Café')}
                         maxLength={80}
                         required
                         data-testid="ad-title-input"
@@ -604,28 +600,6 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                         <button
                             type="button"
                             onClick={() => {
-                                if (priceMode === 'minuto') {
-                                    setPriceMode('none');
-                                    setPriceAmount('');
-                                    setPricing('');
-                                } else {
-                                    setPriceMode('minuto');
-                                    const amt = priceAmount.trim();
-                                    setPricing(amt ? `${amt} Minuto` : '');
-                                }
-                            }}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                                priceMode === 'minuto'
-                                    ? 'bg-theme-primary text-white border-theme-primary'
-                                    : 'bg-white text-theme-secondary border-theme-subtle hover:border-theme-primary/40'
-                            }`}
-                            data-testid="price-chip-minuto"
-                        >
-                            {t('marketplace.priceChipMinuto', 'Minuto')}
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => {
                                 if (priceMode === 'freetaler') {
                                     setPriceMode('none');
                                     setPriceAmount('');
@@ -645,38 +619,35 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                         >
                             {t('marketplace.priceChipFreetaler', 'FreeTaler')}
                         </button>
-                        <Advanced>
-                            <button
-                                type="button"
-                                onClick={() => setPriceMode('freetext')}
-                                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                                    priceMode === 'freetext'
-                                        ? 'bg-theme-primary text-white border-theme-primary'
-                                        : 'bg-white text-theme-secondary border-theme-subtle hover:border-theme-primary/40'
-                                }`}
-                                data-testid="price-chip-freetext"
-                            >
-                                {t('marketplace.priceChipFreetext', 'Freitext')}
-                            </button>
-                        </Advanced>
+                        <button
+                            type="button"
+                            onClick={() => setPriceMode('freetext')}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                                priceMode === 'freetext'
+                                    ? 'bg-theme-primary text-white border-theme-primary'
+                                    : 'bg-white text-theme-secondary border-theme-subtle hover:border-theme-primary/40'
+                            }`}
+                            data-testid="price-chip-freetext"
+                        >
+                            {t('marketplace.priceChipFreetext', 'Freitext')}
+                        </button>
                     </div>
 
-                    {(priceMode === 'minuto' || priceMode === 'freetaler') && (
+                    {priceMode === 'freetaler' && (
                         <div className="flex items-center gap-2">
                             <Input
                                 value={priceAmount}
                                 onChange={(e) => {
                                     const val = e.target.value;
                                     setPriceAmount(val);
-                                    const unit = priceMode === 'minuto' ? 'Minuto' : 'FreeTaler';
-                                    setPricing(val.trim() ? `${val.trim()} ${unit}` : '');
+                                    setPricing(val.trim() ? `${val.trim()} FreeTaler` : '');
                                 }}
                                 placeholder={t('marketplace.adPriceAmountPlaceholder', 'z. B. 10')}
                                 className="max-w-[160px]"
                                 data-testid="ad-price-amount-input"
                             />
                             <span className="text-xs font-bold text-theme-secondary">
-                                {priceMode === 'minuto' ? 'Minuto' : 'FreeTaler'}
+                                FreeTaler
                             </span>
                         </div>
                     )}
@@ -700,18 +671,31 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                         </div>
                     )}
 
-                    <Advanced>
+                    {priceMode === 'freetext' ? (
                         <Input
                             value={pricing}
                             onChange={(e) => {
                                 setPriceMode('freetext');
                                 setPricing(e.target.value);
                             }}
-                            placeholder={t('marketplace.adPricingPlaceholder', 'z. B. 10 Minuto / 1 Std. oder VB')}
+                            placeholder={t('marketplace.adPricingPlaceholder', 'z. B. 1 Std. Hilfe, Tausch gegen Honig')}
                             maxLength={40}
                             data-testid="ad-pricing-input"
                         />
-                    </Advanced>
+                    ) : (
+                        <Advanced>
+                            <Input
+                                value={pricing}
+                                onChange={(e) => {
+                                    setPriceMode('freetext');
+                                    setPricing(e.target.value);
+                                }}
+                                placeholder={t('marketplace.adPricingPlaceholder', 'z. B. 1 Std. Hilfe, Tausch gegen Honig')}
+                                maxLength={40}
+                                data-testid="ad-pricing-input"
+                            />
+                        </Advanced>
+                    )}
                 </div>
 
                 {/* 5. Duration: Expert mode only for Offer/Request (Events expire automatically after event date) */}

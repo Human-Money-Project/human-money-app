@@ -13936,7 +13936,7 @@
     }
   },
   "marketplace.adPricingPlaceholder": {
-    "source_text": "e.g. 30 Minuto, exchange for honey",
+    "source_text": "e.g. 1 hr help, exchange for honey",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -15862,16 +15862,6 @@
       "it": "ai-translated"
     }
   },
-  "marketplace.priceChipMinuto": {
-    "source_text": "Minuto",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "marketplace.priceChipNegotiable": {
     "source_text": "Negotiable",
     "status": {
@@ -16564,7 +16554,7 @@
     }
   },
   "marketplace.skillPricingPlaceholder": {
-    "source_text": "Price/exchange (e.g. 45 Minuto/hr)",
+    "source_text": "Price/exchange (e.g. 1 hr help)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",

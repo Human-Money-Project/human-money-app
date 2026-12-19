@@ -311,7 +311,6 @@ describe('UX Glossary Linting (docs/UX_GLOSSARY.md)', () => {
             'conflict.errorPrefix',
             'marketplace.counterTotal',
             'marketplace.priceChipFreetaler',
-            'marketplace.priceChipMinuto',
             'profile.emailPlaceholder',
             'profile.gpsButton',
             'profile.phonePlaceholder',

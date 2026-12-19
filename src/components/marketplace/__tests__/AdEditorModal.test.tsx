@@ -60,8 +60,9 @@ describe('AdEditorModal Component', () => {
       target: { value: 'Brauche Ratschenkasten für Samstag' },
     });
 
-    // Price chip + numeric amount -> "25 Minuto"
-    fireEvent.click(screen.getByTestId('price-chip-minuto'));
+    // Price chip + numeric amount -> "25 FreeTaler"
+    expect(screen.queryByTestId('price-chip-minuto')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('price-chip-freetaler'));
     fireEvent.change(screen.getByTestId('ad-price-amount-input'), { target: { value: '25' } });
 
     // Open More details disclosure to toggle isRemote
@@ -76,7 +77,7 @@ describe('AdEditorModal Component', () => {
       category: 'other',
       title: 'Suche Werkzeugkoffer',
       text: 'Brauche Ratschenkasten für Samstag',
-      pricing: '25 Minuto',
+      pricing: '25 FreeTaler',
       durationDays: 90,
       allowInquiries: false,
       isRemote: true,
@@ -766,7 +767,8 @@ describe('AdEditorModal Component', () => {
 
     expect(screen.getByTestId('ad-price-amount-input')).toHaveValue('12.5');
     fireEvent.change(screen.getByTestId('ad-price-amount-input'), { target: { value: '15' } });
-    fireEvent.click(screen.getByTestId('price-chip-minuto'));
+    fireEvent.click(screen.getByTestId('price-chip-freetext'));
+    fireEvent.change(screen.getByTestId('ad-pricing-input'), { target: { value: '20 RegioTaler' } });
     fireEvent.click(screen.getByTestId('price-chip-free'));
     fireEvent.click(screen.getByTestId('price-chip-free'));
     fireEvent.click(screen.getByTestId('price-chip-negotiable'));
@@ -778,8 +780,8 @@ describe('AdEditorModal Component', () => {
       }));
     });
 
-    // Clear custom preset via clear button
-    const customAd: FrontendMyAd = { ...adWithFt, id: 'ad-custom-clear', pricing: 'Tausch nach Absprache' };
+    // Legacy "30 Minuto" ad falls back cleanly to freetext mode with clear button
+    const customAd: FrontendMyAd = { ...adWithFt, id: 'ad-custom-clear', pricing: '30 Minuto' };
     rerender(
       <AdEditorModal
         isOpen={true}
@@ -789,6 +791,7 @@ describe('AdEditorModal Component', () => {
       />
     );
 
+    expect(screen.getByTestId('ad-pricing-input')).toHaveValue('30 Minuto');
     fireEvent.click(screen.getByTestId('price-chip-custom-clear'));
     fireEvent.click(screen.getByTestId('ad-submit-button'));
 

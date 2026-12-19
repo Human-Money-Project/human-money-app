@@ -417,9 +417,14 @@ pub(super) fn estimate_deletable_ms(
             valid_until_dt = rounded;
         }
     }
+    let retention = if std_def.immutable.features.test_only {
+        human_money_core::DEFAULT_TEST_L2_HISTORY_RETENTION
+    } else {
+        human_money_core::DEFAULT_L2_HISTORY_RETENTION
+    };
     let deletable_dt = human_money_core::services::utils::add_iso8601_duration(
         valid_until_dt,
-        human_money_core::DEFAULT_L2_HISTORY_RETENTION,
+        retention,
     )
     .unwrap_or(valid_until_dt);
     u64::try_from(deletable_dt.timestamp_millis().max(0)).unwrap_or(fallback_ms)

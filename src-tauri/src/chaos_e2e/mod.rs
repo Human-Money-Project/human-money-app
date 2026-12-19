@@ -338,11 +338,7 @@ impl ChaosUniverse {
 
         let regio_toml = build_signed_regio_chaos_toml()?;
         let standards = load_all_standard_tomls(None, None);
-        let minuto_toml = BUNDLED_VOUCHER_STANDARD_ENTRIES
-            .iter()
-            .find(|(slug, _)| *slug == "minuto_v1")
-            .map(|(_, s)| (*s).to_string())
-            .ok_or_else(|| "missing bundled minuto_v1".to_string())?;
+        let minuto_toml = human_money_core::BUILTIN_MINUTO_V1_TOML.to_string();
         let freetaler_toml = BUNDLED_VOUCHER_STANDARD_ENTRIES
             .iter()
             .find(|(slug, _)| *slug == "freetaler_v1")

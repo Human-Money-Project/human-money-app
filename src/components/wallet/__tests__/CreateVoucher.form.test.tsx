@@ -50,12 +50,38 @@ amount_decimal_places = 4`,
   const mockOnVoucherCreated = vi.fn();
   const mockOnCancel = vi.fn();
 
+  const mockReadyLockOverview = {
+    status: 'ready',
+    readyTrustedCount: 1,
+    expectedSource: 'live',
+    servers: [
+      {
+        lockPub: '11'.repeat(32),
+        adminPub: '22'.repeat(32),
+        writeUrl: 'https://postbox.example/sync.php',
+        readUrl: 'https://postbox.example/d',
+        source: 'public',
+        trusted: true,
+        status: 'ok',
+        allowPowTickets: true,
+        maxRetentionQuarter: 8200,
+        probedAtSecs: 1_760_000_000,
+      },
+    ],
+    hasOfflineCachedAnchor: false,
+    unresolvedIntentsCount: 0,
+    pendingRestoreReconciliation: false,
+  };
+
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
     (invoke as Mock).mockImplementation((cmd: string, _args?: Record<string, unknown>) => {
       if (cmd === 'get_voucher_standards') {
         return Promise.resolve(mockStandards);
+      }
+      if (cmd === 'get_lock_protection_overview') {
+        return Promise.resolve(mockReadyLockOverview);
       }
       if (cmd === 'get_user_profile') {
         return Promise.resolve({
@@ -117,7 +143,7 @@ amount_decimal_places = 4`,
     expect(screen.queryByTestId('voucher-validity-toggle')).not.toBeInTheDocument();
     expect(screen.queryByTestId('creator-gender-select')).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByTestId('creator-profile-edit-btn'));
+    await userEvent.click(await screen.findByTestId('creator-profile-edit-btn'));
 
     expect(await screen.findByLabelText(/First Name \(Required\)/i)).toBeInTheDocument();
     expect(await screen.findByLabelText(/Last Name \(Required\)/i)).toBeInTheDocument();
@@ -169,6 +195,7 @@ amount_decimal_places = 4`,
   it('focuses the first invalid field when form is submitted with missing creator/amount fields', async () => {
     (invoke as Mock).mockImplementation((cmd: string) => {
       if (cmd === 'get_voucher_standards') return Promise.resolve(mockStandards);
+      if (cmd === 'get_lock_protection_overview') return Promise.resolve(mockReadyLockOverview);
       if (cmd === 'get_user_profile') return Promise.resolve({});
       if (cmd === 'parse_standard_toml') {
         return Promise.resolve({
@@ -230,7 +257,7 @@ amount_decimal_places = 4`,
       expect(summary).toHaveTextContent('John Doe, Test City');
     });
 
-    await userEvent.click(screen.getByTestId('creator-profile-edit-btn'));
+    await userEvent.click(await screen.findByTestId('creator-profile-edit-btn'));
     expect(await screen.findByLabelText(/First Name \(Required\)/i)).toHaveValue('John');
     expect(screen.getByLabelText(/Last Name \(Required\)/i)).toHaveValue('Doe');
   });
@@ -282,6 +309,7 @@ amount_decimal_places = 4`,
 
     (invoke as Mock).mockImplementation((cmd: string) => {
       if (cmd === 'get_voucher_standards') return Promise.resolve(mockStandards);
+      if (cmd === 'get_lock_protection_overview') return Promise.resolve(mockReadyLockOverview);
       if (cmd === 'get_user_profile') {
         return Promise.resolve({
           firstName: 'John',
@@ -328,6 +356,7 @@ amount_decimal_places = 4`,
   it('hides creator gender for guarantor-only rules and submits simple-mode Test voucher with gender "0"', async () => {
     (invoke as Mock).mockImplementation((cmd: string) => {
       if (cmd === 'get_voucher_standards') return Promise.resolve(mockStandards);
+      if (cmd === 'get_lock_protection_overview') return Promise.resolve(mockReadyLockOverview);
       if (cmd === 'get_user_profile') {
         return Promise.resolve({
           firstName: 'John',
@@ -397,6 +426,7 @@ amount_decimal_places = 4`,
   it('shows and validates creator gender when standard rules require creator gender', async () => {
     (invoke as Mock).mockImplementation((cmd: string) => {
       if (cmd === 'get_voucher_standards') return Promise.resolve(mockStandards);
+      if (cmd === 'get_lock_protection_overview') return Promise.resolve(mockReadyLockOverview);
       if (cmd === 'get_user_profile') {
         return Promise.resolve({
           firstName: 'John',
@@ -513,7 +543,7 @@ amount_decimal_places = 4`,
       <CreateVoucher onVoucherCreated={mockOnVoucherCreated} onCancel={mockOnCancel} />
     );
 
-    await userEvent.click(screen.getByTestId('creator-profile-edit-btn'));
+    await userEvent.click(await screen.findByTestId('creator-profile-edit-btn'));
     expect(await screen.findByTestId('geo-empty-recommendation')).toBeInTheDocument();
 
     await userEvent.selectOptions(await screen.findByLabelText(/Voucher Type/i), 'freetaler_v1');
@@ -646,7 +676,7 @@ amount_decimal_places = 4`,
     // Trigger online place search error in simple mode and verify visible feedback
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('Offline geocode error'));
     try {
-      await userEvent.click(screen.getByTestId('creator-profile-edit-btn'));
+      await userEvent.click(await screen.findByTestId('creator-profile-edit-btn'));
       const searchInput = await screen.findByTestId('geo-place-search-input');
       await userEvent.type(searchInput, 'Gebesee');
       const onlineBtn = await screen.findByTestId('geo-online-search-btn');

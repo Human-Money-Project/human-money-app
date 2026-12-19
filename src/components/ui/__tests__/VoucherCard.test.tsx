@@ -68,7 +68,7 @@ describe('VoucherCard view-mode expand button', () => {
     expect(screen.getAllByRole('button').some((el) => el.getAttribute('aria-pressed') === 'false')).toBe(true);
   });
 
-  it('shows Online protection, Offline voucher, and Notary protection badges in simple mode, and hides on test or quarantined vouchers', () => {
+  it('shows Online protection, Offline voucher, and Notary protection badges in simple mode including test vouchers, and hides on quarantined vouchers', () => {
     const { rerender } = render(
       <UiModeProvider initialMode="simple">
         <VoucherCard voucher={{ ...baseVoucher, l2BackendKind: 'sync_lock', hasLayer2Anchor: true }} mode="view" />
@@ -98,7 +98,14 @@ describe('VoucherCard view-mode expand button', () => {
         <VoucherCard voucher={{ ...baseVoucher, isTestVoucher: true, l2BackendKind: 'none', hasLayer2Anchor: false }} mode="view" />
       </UiModeProvider>,
     );
-    expect(screen.queryByTestId('voucher-card-l2-badge')).not.toBeInTheDocument();
+    expect(screen.getByTestId('voucher-card-l2-badge')).toHaveAttribute('data-protection-kind', 'offline_only');
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <VoucherCard voucher={{ ...baseVoucher, isTestVoucher: true, l2BackendKind: 'sync_lock', hasLayer2Anchor: true }} mode="view" />
+      </UiModeProvider>,
+    );
+    expect(screen.getByTestId('voucher-card-l2-badge')).toHaveAttribute('data-protection-kind', 'online_postbox');
 
     rerender(
       <UiModeProvider initialMode="simple">

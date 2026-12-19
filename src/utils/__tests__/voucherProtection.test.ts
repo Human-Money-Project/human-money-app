@@ -44,7 +44,16 @@ describe('voucherProtection helpers', () => {
                 hasLayer2Anchor: false,
                 l2BackendKind: 'none',
             }),
-        ).toBeNull();
+        ).toBe('offline_only');
+
+        expect(
+            resolveVoucherProtectionKind({
+                isTestVoucher: true,
+                hasLayer2Anchor: true,
+                l2BackendKind: 'sync_lock',
+                pastL2Retention: false,
+            }),
+        ).toBe('online_postbox');
 
         expect(
             resolveVoucherProtectionKind({
@@ -108,18 +117,9 @@ describe('voucherProtection helpers', () => {
         expect(resolveVoucherProtectionKind({ isTestVoucher: false })).toBeNull();
     });
 
-    it('resolves creation protection preview for test, no-service, manual offline, live host, and offline-cached cases', () => {
+    it('resolves creation protection preview for no-service, manual offline, live host, and offline-cached cases', () => {
         expect(
             resolveCreationProtectionPreview({
-                nonRedeemable: true,
-                allowOfflineOnly: false,
-                lockOverview: null,
-            }),
-        ).toEqual({ kind: 'test' });
-
-        expect(
-            resolveCreationProtectionPreview({
-                nonRedeemable: false,
                 allowOfflineOnly: false,
                 lockOverview: {
                     status: 'none',
@@ -159,7 +159,6 @@ describe('voucherProtection helpers', () => {
 
         expect(
             resolveCreationProtectionPreview({
-                nonRedeemable: false,
                 allowOfflineOnly: true,
                 lockOverview: liveOverview,
             }),
@@ -167,7 +166,6 @@ describe('voucherProtection helpers', () => {
 
         expect(
             resolveCreationProtectionPreview({
-                nonRedeemable: false,
                 allowOfflineOnly: false,
                 lockOverview: liveOverview,
             }),
@@ -185,28 +183,29 @@ describe('voucherProtection helpers', () => {
 
         expect(
             resolveCreationProtectionPreview({
-                nonRedeemable: false,
                 allowOfflineOnly: false,
                 lockOverview: cachedOverview,
             }),
         ).toEqual({ kind: 'online_postbox', mode: 'cached', host: null });
     });
 
-    it('classifies selected vouchers as none, all_offline, or mixed_with_offline while ignoring test vouchers', () => {
+    it('classifies selected vouchers (including test vouchers) as none, all_offline, or mixed_with_offline', () => {
         const online = makeVoucher('v-online', { hasLayer2Anchor: true, l2BackendKind: 'sync_lock' });
         const offline = makeVoucher('v-offline', { hasLayer2Anchor: false, l2BackendKind: 'none' });
-        const testV = makeVoucher('v-test', { isTestVoucher: true, hasLayer2Anchor: false, l2BackendKind: 'none' });
-        const all = [online, offline, testV];
+        const testOffline = makeVoucher('v-test-off', { isTestVoucher: true, hasLayer2Anchor: false, l2BackendKind: 'none' });
+        const testOnline = makeVoucher('v-test-on', { isTestVoucher: true, hasLayer2Anchor: true, l2BackendKind: 'sync_lock' });
+        const all = [online, offline, testOffline, testOnline];
 
         expect(classifySelectedOfflineStatus(new Map(), all)).toBe('none');
-        expect(classifySelectedOfflineStatus(new Map([['v-test', '10']]), all)).toBe('none');
+        expect(classifySelectedOfflineStatus(new Map([['v-test-off', '10']]), all)).toBe('all_offline');
+        expect(classifySelectedOfflineStatus(new Map([['v-test-on', '10']]), all)).toBe('none');
         expect(classifySelectedOfflineStatus(new Map([['v-online', '10']]), all)).toBe('none');
         expect(classifySelectedOfflineStatus(new Map([['v-offline', '10']]), all)).toBe('all_offline');
         expect(
             classifySelectedOfflineStatus(
                 new Map([
                     ['v-online', '10'],
-                    ['v-offline', '10'],
+                    ['v-test-off', '10'],
                 ]),
                 all,
             ),

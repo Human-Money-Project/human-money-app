@@ -1087,6 +1087,9 @@ describe('Dashboard Component', () => {
             'data-protection-kind',
             'notary_cell',
         );
-        expect(rows[3].querySelector('[data-testid="dashboard-voucher-protection-badge"]')).toBeNull();
+        expect(rows[3].querySelector('[data-testid="dashboard-voucher-protection-badge"]')).toHaveAttribute(
+            'data-protection-kind',
+            'offline_only',
+        );
     });
 });

@@ -1229,12 +1229,12 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
         expect(screen.queryByRole('button', { name: /Check online|Online-Status prüfen/i })).not.toBeInTheDocument();
         r5.unmount();
 
-        // Test voucher hides both badge and row
+        // Test voucher with online postbox shows both badge and protection row with host
         vi.mocked(voucherService.getDetails).mockResolvedValueOnce({
             ...mockAnchoredDetails,
             isTestVoucher: true,
-            l2BackendKind: 'none',
-            voucher: { ...mockAnchoredDetails.voucher, layer2Anchor: null },
+            l2BackendKind: 'sync_lock',
+            protectionServiceHost: 'postbox.example',
         });
         render(
             <UiModeProvider initialMode="simple">
@@ -1242,8 +1242,13 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
             </UiModeProvider>,
         );
         await screen.findAllByText(/FreeTaler/);
-        expect(screen.queryByTestId('voucher-details-protection-badge')).not.toBeInTheDocument();
-        expect(screen.queryByTestId('voucher-details-protection-row')).not.toBeInTheDocument();
+        expect(screen.getByTestId('voucher-details-protection-badge')).toHaveAttribute(
+            'data-protection-kind',
+            'online_postbox',
+        );
+        expect(screen.getByTestId('voucher-details-protection-row')).toHaveTextContent(
+            /postbox\.example/,
+        );
     });
 
     it('uses past-tense protection wording on archived vouchers instead of "active"', async () => {

@@ -374,12 +374,10 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                     </div>
                     {(() => {
                         const preview = resolveCreationProtectionPreview({
-                            nonRedeemable,
                             allowOfflineOnly,
                             lockOverview,
                             selectedLockPub,
                         });
-                        if (preview.kind === 'test') return null;
                         const label = t('voucher.details.protectionLabel');
                         let value: ReactNode;
                         if (preview.kind === 'online_postbox') {

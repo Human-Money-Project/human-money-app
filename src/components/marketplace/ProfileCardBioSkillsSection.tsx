@@ -113,7 +113,7 @@ export const ProfileCardBioSkillsSection: React.FC<ProfileCardBioSkillsSectionPr
                                 maxLength={160}
                             />
                             <Input
-                                placeholder={t('marketplace.skillPricingPlaceholder', 'Preis / Richtwert, z. B. 1 Minuto/Std. (optional, max 40)')}
+                                placeholder={t('marketplace.skillPricingPlaceholder', 'Preis / Richtwert, z. B. 1 Std. Hilfe (optional, max 40)')}
                                 value={skill.pricing || ''}
                                 data-testid={`skill-pricing-${index}`}
                                 onChange={(e) => onSkillChange(index, 'pricing', e.target.value)}

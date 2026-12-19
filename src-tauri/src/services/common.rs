@@ -173,18 +173,12 @@ pub(crate) fn are_dids_equal(a: &str, b: &str) -> bool {
 }
 
 /// Built-in voucher standard TOMLs embedded directly in the binary (works identically on Desktop & Android).
-pub(crate) const BUNDLED_VOUCHER_STANDARD_ENTRIES: &[(&str, &str)] = &[
-    (
-        "minuto_v1",
-        include_str!("../../../voucher_standards/minuto_v1/standard.toml"),
-    ),
-    (
-        "freetaler_v1",
-        include_str!("../../../voucher_standards/freetaler_v1/standard.toml"),
-    ),
-];
+pub(crate) const BUNDLED_VOUCHER_STANDARD_ENTRIES: &[(&str, &str)] = &[(
+    "freetaler_v1",
+    include_str!("../../../voucher_standards/freetaler_v1/standard.toml"),
+)];
 
-/// Loads built-in (`minuto_v1`, `freetaler_v1`), caller-supplied, and custom voucher standard TOMLs.
+/// Loads built-in (`freetaler_v1`), caller-supplied, and custom voucher standard TOMLs.
 pub(crate) fn load_all_standard_tomls(
     app: Option<&tauri::AppHandle>,
     extra: Option<&HashMap<String, String>>,
@@ -199,6 +193,13 @@ pub(crate) fn load_all_standard_tomls(
     }
     #[cfg(test)]
     {
+        if let Ok((minuto_def, _)) =
+            VoucherStandardDefinition::from_toml(human_money_core::BUILTIN_MINUTO_V1_TOML)
+        {
+            built_in_uuids.insert(minuto_def.immutable.identity.uuid.clone());
+            map.entry(minuto_def.immutable.identity.uuid)
+                .or_insert_with(|| human_money_core::BUILTIN_MINUTO_V1_TOML.to_string());
+        }
         let reg_uuid = human_money_core::test_utils::REGULAR_TEST_STANDARD
             .0
             .immutable
@@ -1501,27 +1502,41 @@ mod tests {
 
     #[test]
     fn test_app_builtin_standard_tomls_match_core_bytes_and_parse_v1() {
-        let app_minuto = include_str!("../../../voucher_standards/minuto_v1/standard.toml");
-        let app_freetaler = include_str!("../../../voucher_standards/freetaler_v1/standard.toml");
         assert_eq!(
-            app_minuto,
-            human_money_core::BUILTIN_MINUTO_V1_TOML,
-            "App minuto_v1/standard.toml must stay byte-identical to Core"
+            BUNDLED_VOUCHER_STANDARD_ENTRIES.len(),
+            1,
+            "App must only bundle the neutral freetaler_v1 test standard"
         );
+        let (slug, app_freetaler) = BUNDLED_VOUCHER_STANDARD_ENTRIES[0];
+        assert_eq!(slug, "freetaler_v1");
         assert_eq!(
             app_freetaler,
             human_money_core::BUILTIN_FREETALER_V1_TOML,
             "App freetaler_v1/standard.toml must stay byte-identical to Core"
         );
-        let (minuto_def, _) = VoucherStandardDefinition::from_toml(app_minuto)
-            .expect("bundled minuto_v1 TOML must verify cleanly");
-        assert!(!minuto_def.immutable.features.test_only);
-        assert_eq!(minuto_def.mutable.revision, 1);
-
         let (freetaler_def, _) = VoucherStandardDefinition::from_toml(app_freetaler)
             .expect("bundled freetaler_v1 TOML must verify cleanly");
         assert!(freetaler_def.immutable.features.test_only);
         assert_eq!(freetaler_def.mutable.revision, 1);
+        assert_eq!(
+            freetaler_def.immutable.issuance.validity_duration_range,
+            vec!["P7D".to_string(), "P3M".to_string()]
+        );
+        assert_eq!(
+            freetaler_def
+                .immutable
+                .issuance
+                .issuance_minimum_validity_duration,
+            "P1D"
+        );
+        assert_eq!(
+            freetaler_def
+                .mutable
+                .app_config
+                .default_validity_duration
+                .as_deref(),
+            Some("P3M")
+        );
     }
 
     #[test]

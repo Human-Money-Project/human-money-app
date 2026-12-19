@@ -3572,3 +3572,38 @@ fn stale_relocated_url_failure_does_not_poison_healthy_live_probe_cache() {
     ));
     assert!(!warm_cache.get(&lock_hex).unwrap().passed);
 }
+
+#[test]
+fn estimate_deletable_ms_uses_p7d_for_test_only_and_p6m_for_regular_standards() {
+    let now_secs = 1_767_225_600u64; // 2026-01-01T00:00:00Z
+    let now_dt = chrono::DateTime::from_timestamp(now_secs as i64, 0).unwrap();
+
+    let ft_ms = estimate_deletable_ms(
+        now_secs,
+        Some(human_money_core::BUILTIN_FREETALER_V1_TOML),
+        Some("P3M"),
+    );
+    let ft_expected_dt = human_money_core::services::utils::add_iso8601_duration(
+        human_money_core::services::utils::add_iso8601_duration(now_dt, "P3M").unwrap(),
+        human_money_core::DEFAULT_TEST_L2_HISTORY_RETENTION,
+    )
+    .unwrap();
+    assert_eq!(ft_ms, ft_expected_dt.timestamp_millis() as u64);
+
+    let minuto_ms = estimate_deletable_ms(
+        now_secs,
+        Some(human_money_core::BUILTIN_MINUTO_V1_TOML),
+        Some("P3Y"),
+    );
+    let minuto_valid_until = human_money_core::services::utils::round_up_date(
+        human_money_core::services::utils::add_iso8601_duration(now_dt, "P3Y").unwrap(),
+        "P1Y",
+    )
+    .unwrap();
+    let minuto_expected_dt = human_money_core::services::utils::add_iso8601_duration(
+        minuto_valid_until,
+        human_money_core::DEFAULT_L2_HISTORY_RETENTION,
+    )
+    .unwrap();
+    assert_eq!(minuto_ms, minuto_expected_dt.timestamp_millis() as u64);
+}

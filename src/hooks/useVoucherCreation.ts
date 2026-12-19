@@ -312,7 +312,7 @@ export function useVoucherCreation() {
 
     const hasOnlineProtection =
         (lockOverview?.readyTrustedCount ?? 0) > 0 || Boolean(lockOverview?.hasOfflineCachedAnchor);
-    const requiresOfflineOnlyConfirm = !effectiveNonRedeemable && !hasOnlineProtection;
+    const requiresOfflineOnlyConfirm = !hasOnlineProtection;
 
     useEffect(() => {
         if (!requiresOfflineOnlyConfirm) {
@@ -393,10 +393,7 @@ export function useVoucherCreation() {
                 cleanedEntries[0][1] <= minSigs
             );
         const normalizedSelectedLockPub = selectedLockPub?.trim() || null;
-        const resolvedLockPub =
-            !effectiveNonRedeemable && !effectiveOfflineOnly
-                ? normalizedSelectedLockPub
-                : null;
+        const resolvedLockPub = !effectiveOfflineOnly ? normalizedSelectedLockPub : null;
 
         return {
             validityDuration,

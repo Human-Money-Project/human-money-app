@@ -141,6 +141,28 @@ vi.mock('../services/settingsService', () => ({
             ...patch,
         })),
         prewarmL2Checkout: vi.fn().mockResolvedValue(undefined),
+        getLockProtectionOverview: vi.fn().mockResolvedValue({
+            status: 'ready',
+            readyTrustedCount: 1,
+            expectedSource: 'live',
+            servers: [
+                {
+                    lockPub: '11'.repeat(32),
+                    adminPub: '22'.repeat(32),
+                    writeUrl: 'https://starter.example/sync.php',
+                    readUrl: 'https://starter.example/d',
+                    source: 'public',
+                    trusted: true,
+                    status: 'ok',
+                    allowPowTickets: true,
+                    maxRetentionQuarter: 8200,
+                    probedAtSecs: 1_760_000_000,
+                },
+            ],
+            hasOfflineCachedAnchor: false,
+            unresolvedIntentsCount: 0,
+            pendingRestoreReconciliation: false,
+        }),
         getReachPreset: vi.fn().mockResolvedValue({
             ownListMaxHops: 2,
             cardMaxHops: 2,
@@ -422,7 +444,7 @@ describe('Beginner User Tasks (Integration Flows)', () => {
         const textInput = screen.getByTestId('ad-text-input');
         fireEvent.change(textInput, { target: { value: 'Verschiedene samenfeste Sorten aus Freilandkultur.' } });
 
-        fireEvent.click(screen.getByTestId('price-chip-minuto'));
+        fireEvent.click(screen.getByTestId('price-chip-freetaler'));
         fireEvent.change(screen.getByTestId('ad-price-amount-input'), { target: { value: '15' } });
 
         // Submit Ad
@@ -435,7 +457,7 @@ describe('Beginner User Tasks (Integration Flows)', () => {
                     kind: 'offer',
                     title: 'Bio-Saatgut und Tomatenpflanzen',
                     text: 'Verschiedene samenfeste Sorten aus Freilandkultur.',
-                    pricing: '15 Minuto',
+                    pricing: '15 FreeTaler',
                     durationDays: 90,
                     allowInquiries: true,
                 })
@@ -756,6 +778,9 @@ describe('Beginner User Tasks (Integration Flows)', () => {
         fireEvent.change(amountInput, { target: { value: '25' } });
 
         const submitButton = container.querySelector('form button[type="submit"]') as HTMLButtonElement;
+        await waitFor(() => {
+            expect(submitButton).not.toBeDisabled();
+        });
         fireEvent.click(submitButton);
 
         await waitFor(() => {
@@ -763,6 +788,7 @@ describe('Beginner User Tasks (Integration Flows)', () => {
             expect(dialog).toBeInTheDocument();
             expect(dialog.textContent).toContain('25');
             expect(dialog.textContent).toContain('Taler');
+            expect(dialog.textContent).toContain('starter.example');
         });
         expect(invoke).not.toHaveBeenCalledWith('create_voucher', expect.anything());
     });

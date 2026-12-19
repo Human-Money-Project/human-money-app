@@ -720,7 +720,7 @@ mod launch_queue_tests {
     fn s11_f7_standards_isolation_log_sanitization_and_bounded_tail() {
         let dir_guard = TempDirGuard(temp_test_dir("s11_f7_utils"));
         let dir = &dir_guard.0;
-        let valid_toml = include_str!("../../../voucher_standards/minuto_v1/standard.toml");
+        let valid_toml = human_money_core::BUILTIN_MINUTO_V1_TOML;
 
         std::fs::create_dir_all(dir.join("zeta_std")).unwrap();
         std::fs::write(dir.join("zeta_std/standard.toml"), valid_toml).unwrap();
@@ -921,7 +921,7 @@ mod launch_queue_tests {
         assert_eq!(hash_rev1, hash_rev3);
 
         // 1. Fresh dir -> seeds bundled entries cleanly
-        let second_entry = super::BUNDLED_VOUCHER_STANDARD_ENTRIES[1];
+        let second_entry = ("demo_minuto", human_money_core::BUILTIN_MINUTO_V1_TOML);
         let (parsed_second, _) =
             human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(second_entry.1)
                 .unwrap();

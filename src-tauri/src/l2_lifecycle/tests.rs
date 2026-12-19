@@ -226,6 +226,7 @@ fn test_guarantor_claim_bundle_roundtrip() {
     v_data.creator_profile.id = Some(issuer_id.clone());
     v_data.nominal_value.amount = "100.00".into();
     v_data.nominal_value.unit = ft_def.immutable.blueprint.unit.clone();
+    v_data.validity_duration = Some("P3M".into());
     v_data.layer2_anchor = Some(anchor_id);
     let voucher = svc_issuer
         .create_new_voucher(&ft_toml, v_data, Some(pw))

@@ -91,7 +91,6 @@ pub(crate) async fn create_new_voucher_impl(
         };
 
         let auto_anchor_plan_opt = if explicit_anchor_bytes.is_none()
-            && !v_data.non_redeemable_test_voucher
             && !data.explicit_offline_only
         {
             let is_cosigned = v_data.required_signatures.values().any(|&c| c > 0)
@@ -176,8 +175,7 @@ pub(crate) async fn create_new_voucher_impl(
         voucher_data.layer2_anchor = None;
     }
 
-    if !voucher_data.non_redeemable_test_voucher
-        && anchor_bytes.is_none()
+    if anchor_bytes.is_none()
         && !data.allow_offline_only
         && !data.explicit_offline_only
     {
@@ -1277,11 +1275,7 @@ mod tests {
     };
 
     fn load_minuto_standard_toml() -> String {
-        std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../voucher_standards/minuto_v1/standard.toml"
-        ))
-        .unwrap()
+        human_money_core::BUILTIN_MINUTO_V1_TOML.to_string()
     }
 
     fn make_server_entry(seed: u8, url: &str) -> (ServerEntry, SigningKey) {
@@ -3401,5 +3395,104 @@ mod tests {
         assert!(atk
             .issues
             .contains(&GUARANTOR_ISSUE_CREATOR_CONTROLS_QUORUM.to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_voucher_gets_l2_sync_lock_anchor_with_p7d_retention_and_fails_closed_without_server()
+    {
+        let pw = "pw-test-voucher-l2";
+        let (dir_guard, mut svc, _, creator_id, _) =
+            setup_creator_and_guarantor("vouchers_test_l2_p7d", pw);
+        assert!(dir_guard.0.exists());
+        let ft_toml = human_money_core::BUILTIN_FREETALER_V1_TOML.to_string();
+
+        // 1. Without any lock server and without offline confirmation, a test voucher fails closed.
+        let unconfirmed = {
+            let state = AppState::new(svc);
+            let mut data = make_freetaler_voucher_data(
+                &human_money_core::models::profile::PublicProfile {
+                    id: Some(creator_id.clone()),
+                    ..Default::default()
+                },
+                "10.00",
+                false,
+                false,
+            );
+            data.non_redeemable_test_voucher = true;
+            data.validity_duration = Some("P3M".into());
+            let err = create_new_voucher_impl(ft_toml.clone(), data, Some(pw.into()), &state)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "error.voucher.l2AnchorUnavailable");
+            state.service.into_inner().unwrap()
+        };
+        svc = unconfirmed;
+
+        // 2. With a reusable trusted series anchor template, the test voucher receives an L2 sync_lock
+        // anchor, reports protection_service_host, and uses P7D (not P6M) history retention.
+        let nonce = [0x55u8; 32];
+        let creator_root_pub = svc
+            .with_wallet_and_identity(|_, id| {
+                human_money_core::services::l2_gateway::derive_anchor_root_signing_key(id, &nonce)
+                    .map(|k| k.verifying_key().to_bytes())
+            })
+            .unwrap()
+            .unwrap();
+        let (s1, s_sk) = make_server_entry(41, "https://test-postbox.example");
+        let manifest = AnchorManifest {
+            server: s1,
+            creator_root_pub,
+            issued_at_ms: 1_760_000_000_000,
+            retain_until_quarter: encode_quarter(2035, 4).unwrap(),
+        };
+        let anchor_id = manifest.anchor_id().unwrap();
+        let mut ticket = human_money_core::models::layer2_api::GenesisTicket {
+            anchor_id,
+            retain_until_quarter: manifest.retain_until_quarter,
+            issued_at: 1_760_000_000,
+            lock_pub: manifest.server.lock_pub,
+            bound_root_slot: None,
+            sig: [0u8; 64],
+        };
+        use ed25519_dalek::Signer;
+        ticket.sig = s_sk.sign(&ticket.digest()).to_bytes();
+        svc.register_l2_anchor_template_with_nonce(manifest, vec![ticket], Some(&nonce), Some(pw))
+            .unwrap();
+        let state = AppState::new(svc);
+        let mut data = make_freetaler_voucher_data(
+            &human_money_core::models::profile::PublicProfile {
+                id: Some(creator_id),
+                ..Default::default()
+            },
+            "10.00",
+            false,
+            false,
+        );
+        data.non_redeemable_test_voucher = true;
+        data.validity_duration = Some("P3M".into());
+        let created = create_new_voucher_impl(ft_toml, data, Some(pw.into()), &state)
+            .await
+            .expect("test voucher with reusable anchor must succeed");
+        assert!(created.is_test_voucher);
+        assert_eq!(created.voucher.layer2_anchor, Some(hex::encode(anchor_id)));
+        assert_eq!(created.l2_backend_kind, "sync_lock");
+        assert_eq!(
+            created.protection_service_host.as_deref(),
+            Some("test-postbox.example")
+        );
+
+        let valid_until_dt =
+            chrono::DateTime::parse_from_rfc3339(&created.voucher.valid_until)
+                .unwrap()
+                .with_timezone(&chrono::Utc);
+        let deletable_dt = chrono::DateTime::parse_from_rfc3339(
+            created.voucher.transactions[0]
+                .deletable_at
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+        assert_eq!(deletable_dt - valid_until_dt, chrono::Duration::days(7));
     }
 }
