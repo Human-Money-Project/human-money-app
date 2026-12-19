@@ -166,12 +166,6 @@ export const marketService = {
         });
     },
 
-    getRustSyncConfig: async (password?: string): Promise<string> => {
-        return await invoke<string>("get_rust_sync_config", {
-            password: password || undefined,
-        });
-    },
-
     finalizeSyncSetup: async (
         baseUrl: string,
         password?: string,

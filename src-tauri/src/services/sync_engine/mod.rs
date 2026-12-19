@@ -10,7 +10,7 @@ pub(crate) use admin::sync_channel_members_impl;
 pub use admin::{
     complete_own_sync_relocation_impl, compute_admin_sync_members_with_stats,
     compute_channel_members_hash, delete_sync_admin_impl, finalize_sync_setup_impl,
-    get_rust_sync_config_impl, get_sync_admin_status_impl, prepare_sync_setup_impl,
+    get_sync_admin_status_impl, prepare_sync_setup_impl,
     prepare_sync_setup_with_base_url_impl, revoke_own_sync_server_impl, test_sync_connection_impl,
     update_sync_admin_config_impl,
 };
@@ -2999,9 +2999,18 @@ pub(crate) mod tests {
             &state,
         )
         .unwrap();
-        let toml_cfg = get_rust_sync_config_impl(Some(password.to_string()), &state).unwrap();
-        assert!(toml_cfg.contains(&draft.admin_pubkey));
-        assert!(toml_cfg.contains(&draft.data_dir));
+        let rust_zip_bytes = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            &draft.rust_zip_base64,
+        )
+        .expect("prepare_sync_setup_impl must produce valid base64 Rust ZIP bytes");
+        assert!(
+            rust_zip_bytes.starts_with(b"PK\x03\x04"),
+            "decoded Rust setup artifact must be a PKZIP archive"
+        );
+        let rust_zip_text = String::from_utf8_lossy(&rust_zip_bytes);
+        assert!(rust_zip_text.contains(&draft.admin_pubkey));
+        assert!(rust_zip_text.contains(&draft.data_dir));
         let zip_bytes = base64::Engine::decode(
             &base64::engine::general_purpose::STANDARD,
             &draft.zip_base64,
@@ -3266,7 +3275,16 @@ pub(crate) mod tests {
         assert_eq!(draft.max_members, 300);
         assert_eq!(draft.max_total_storage_mb, 2048);
         assert_eq!(draft.max_user_storage_mb, 25);
-        let toml = &draft.rust_config_toml;
+        let rust_zip_bytes = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            &draft.rust_zip_base64,
+        )
+        .expect("prepare_sync_setup_impl must produce valid base64 Rust ZIP bytes");
+        assert!(
+            rust_zip_bytes.starts_with(b"PK\x03\x04"),
+            "decoded Rust setup artifact must be a PKZIP archive"
+        );
+        let toml = String::from_utf8_lossy(&rust_zip_bytes);
         assert!(toml.contains("max_total_storage_mb = 2048"));
         assert!(toml.contains("max_admin_members = 300"));
         assert!(toml.contains("max_admin_user_storage_mb = 25"));

@@ -127,7 +127,6 @@ vi.mock('../../../services/marketService', () => ({
     savePublicSync: vi.fn(),
     probeContactSyncs: vi.fn().mockResolvedValue([]),
     prepareSyncSetup: vi.fn(),
-    getRustSyncConfig: vi.fn().mockResolvedValue(''),
     setCardMaxHops: vi.fn().mockResolvedValue(2),
   },
 }));
@@ -334,7 +333,7 @@ describe('SettingsView Component', () => {
     expect(document.getElementById('settings-sync-section')).toBeInTheDocument();
     expect(document.getElementById('settings-reach-section')).toBeInTheDocument();
     expect(screen.getByText('Add Postbox')).toBeInTheDocument();
-    expect(screen.getByText(/Host Own Service/i)).toBeInTheDocument();
+    expect(screen.getByText(/Own Postbox|Eigenes Postfach/i)).toBeInTheDocument();
 
     // 3. Advanced tab (Network Protection, Standards, Storage & Cache; no host duplicate)
     const advancedTab = screen.getByText('Advanced');

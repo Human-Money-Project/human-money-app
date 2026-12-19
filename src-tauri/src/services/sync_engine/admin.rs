@@ -657,14 +657,6 @@ pub fn prepare_sync_setup_with_base_url_impl(
         public_base_url_opt,
     );
     let rust_zip_base64 = base64::engine::general_purpose::STANDARD.encode(&rust_zip_bytes);
-    let rust_config_toml = crate::sync_zip::generate_rust_sync_config_toml(
-        &admin_pubkey,
-        &data_dir,
-        max_mem,
-        max_storage_mb,
-        max_user_mb,
-        public_base_url_opt,
-    );
 
     Ok(FrontendSyncSetupDraft {
         descriptor: stored_admin.descriptor.into(),
@@ -677,42 +669,7 @@ pub fn prepare_sync_setup_with_base_url_impl(
         policy: card_policy,
         zip_base64,
         rust_zip_base64,
-        rust_config_toml,
     })
-}
-
-pub fn get_rust_sync_config_impl(
-    password: Option<String>,
-    state: &AppState,
-) -> Result<String, FrontendError> {
-    let mut service =
-        state.authorize_and_lock(crate::state::RequiredAccess::Full, password.as_deref())?;
-    if let Some(admin) = load_stored_sync_admin_opt(&mut service, password.as_deref())? {
-        let write_url_trimmed = admin.descriptor.write_url.trim();
-        let public_url_hint = (!write_url_trimmed.is_empty()).then_some(write_url_trimmed);
-        return Ok(crate::sync_zip::generate_rust_sync_config_toml(
-            &admin.descriptor.drop_pub,
-            &admin.data_dir,
-            admin.max_members,
-            admin.max_total_storage_mb,
-            admin.max_user_storage_mb,
-            public_url_hint,
-        ));
-    }
-
-    let master_seed = get_wallet_master_seed(&mut service, password.as_deref())?;
-    let drop_index = 0u32;
-    let (_admin_sk, _admin_vk, admin_pubkey) =
-        humoco_market::derive_drop_admin_keypair(&master_seed, drop_index);
-    let data_dir = humoco_market::derive_drop_data_dir(&master_seed, drop_index);
-    Ok(crate::sync_zip::generate_rust_sync_config_toml(
-        &admin_pubkey,
-        &data_dir,
-        300,
-        2048,
-        25,
-        None,
-    ))
 }
 
 pub async fn finalize_sync_setup_impl(

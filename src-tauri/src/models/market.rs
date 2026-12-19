@@ -660,8 +660,6 @@ pub struct FrontendSyncSetupDraft {
     pub zip_base64: String,
     #[serde(default)]
     pub rust_zip_base64: String,
-    #[serde(default)]
-    pub rust_config_toml: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

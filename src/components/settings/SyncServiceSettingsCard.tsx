@@ -127,18 +127,21 @@ export const SyncServiceSettingsCard: React.FC<SyncServiceSettingsCardProps> = (
 
                 <Advanced>
                     <SegmentedTabs
+                        fullWidth
                         activeTab={activeTab}
                         onChange={(id) => setActiveTab(id as 'connected' | 'host')}
                         tabs={[
                             {
                                 id: 'connected',
                                 label: t('settings.syncTabConnected'),
-                                icon: <Users size={16} />,
+                                icon: <Users size={14} />,
+                                testId: 'sync-tab-connected',
                             },
                             {
                                 id: 'host',
                                 label: t('settings.syncTabHost'),
-                                icon: <Server size={16} />,
+                                icon: <Server size={14} />,
+                                testId: 'sync-tab-host',
                             },
                         ]}
                     />
@@ -167,8 +170,6 @@ export const SyncServiceSettingsCard: React.FC<SyncServiceSettingsCardProps> = (
                                     onHostQuotasChange={admin.setHostQuotas}
                                     hostWebspaceUrl={admin.hostWebspaceUrl}
                                     onHostWebspaceUrlChange={admin.setHostWebspaceUrl}
-                                    isCopyingRustConfig={admin.isCopyingRustConfig}
-                                    onCopyRustConfig={admin.handleCopyRustConfig}
                                     onConnectAsMember={admin.handleConnectAsMemberFromHost}
                                     onFeedback={admin.setFeedback}
                                     onActivated={admin.setAdminStatus}
@@ -181,12 +182,10 @@ export const SyncServiceSettingsCard: React.FC<SyncServiceSettingsCardProps> = (
                                     hostQuotas={admin.hostQuotas}
                                     onHostQuotasChange={admin.setHostQuotas}
                                     isUpdatingPolicy={admin.isUpdatingPolicy}
-                                    isCopyingRustConfig={admin.isCopyingRustConfig}
                                     isRevokingServer={admin.isRevokingServer}
                                     isCompletingRelocation={admin.isCompletingRelocation}
                                     isDeletingAdmin={admin.isDeletingAdmin}
                                     onUpdateHostPolicy={admin.handleUpdateHostPolicy}
-                                    onCopyRustConfig={admin.handleCopyRustConfig}
                                     onRevokeServer={admin.handleRevokeServer}
                                     onCompleteRelocation={admin.handleCompleteRelocation}
                                     onDeleteHost={admin.handleDeleteHost}

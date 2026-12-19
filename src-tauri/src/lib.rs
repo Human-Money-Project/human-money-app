@@ -862,7 +862,6 @@ pub fn run() {
             clear_app_notices,
             // Sync Services
             prepare_sync_setup,
-            get_rust_sync_config,
             finalize_sync_setup,
             test_sync_connection,
             get_sync_admin_status,

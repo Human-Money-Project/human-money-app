@@ -21596,16 +21596,6 @@
       "it": "ai-translated"
     }
   },
-  "settings.syncHostCopyRustConfig": {
-    "source_text": "Copy Rust config.toml",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "settings.syncHostDelete": {
     "source_text": "Delete Service",
     "status": {
@@ -21686,8 +21676,18 @@
       "it": "ai-translated"
     }
   },
+  "settings.syncHostDownloadRustZip": {
+    "source_text": "Download Rust postbox ZIP (postbox-rust-setup.zip)",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "settings.syncHostDownloadZip": {
-    "source_text": "Download postbox-setup.zip",
+    "source_text": "Download PHP webspace ZIP (postbox-setup.zip)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -21837,7 +21837,7 @@
     }
   },
   "settings.syncHostNextStepRust": {
-    "source_text": "Rust postbox (postbox-rust-setup.zip): Extract on your Linux server and run \"docker compose up -d\" or \"sudo bash install.sh\" (or copy config.toml alone).",
+    "source_text": "Rust postbox (postbox-rust-setup.zip, includes pre-filled config.toml): Extract on your Linux host. Running \"sudo bash install.sh\" prompts for your domain; for \"docker compose up -d\", set your domain in Caddyfile and config.toml first.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22075,16 +22075,6 @@
       "it": "ai-translated"
     }
   },
-  "settings.syncHostRustConfigCopied": {
-    "source_text": "Rust configuration (config.toml) copied to clipboard.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "settings.syncHostRustReleaseButton": {
     "source_text": "Rust Postbox Release",
     "status": {
@@ -22126,7 +22116,7 @@
     }
   },
   "settings.syncHostSetupStep2Desc": {
-    "source_text": "Enter the web address of your webspace folder. The protocol (https://) and filename (sync.php) are automatically recognized and completed in the background.",
+    "source_text": "Enter the web address of your postbox. The protocol (https://) and endpoint path are automatically recognized and completed in the background.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22986,7 +22976,7 @@
     }
   },
   "settings.syncTabConnected": {
-    "source_text": "Connected Services & Features",
+    "source_text": "Connected",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22996,7 +22986,7 @@
     }
   },
   "settings.syncTabHost": {
-    "source_text": "Host Own Service / Admin",
+    "source_text": "Own Postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",

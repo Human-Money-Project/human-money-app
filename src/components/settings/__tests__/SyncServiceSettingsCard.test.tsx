@@ -72,7 +72,6 @@ vi.mock('../../../services/marketService', () => ({
         removePublicSync: vi.fn(),
         deletePublicSyncAccount: vi.fn(),
         prepareSyncSetup: vi.fn(),
-        getRustSyncConfig: vi.fn(),
         testSyncConnection: vi.fn(),
         finalizeSyncSetup: vi.fn(),
         updateSyncAdminConfig: vi.fn(),
@@ -171,8 +170,11 @@ describe('SyncServiceSettingsCard Component', () => {
         );
 
         expect(screen.getByText(/^(Online-Postfach|Postbox)$/i)).toBeInTheDocument();
-        expect(screen.getByText(/Verbundene Dienste|Connected Services/i)).toBeInTheDocument();
-        expect(screen.getByText(/Eigenen Dienst bereitstellen|Host Own Service/i)).toBeInTheDocument();
+        expect(screen.getByText(/^(Online-Postfach|Postbox)$/i)).toBeInTheDocument();
+        const tablist = screen.getByRole('tablist');
+        expect(tablist).toHaveClass('flex-wrap', 'w-full');
+        expect(screen.getByTestId('sync-tab-connected')).toHaveTextContent(/^(Verbunden|Connected)$/i);
+        expect(screen.getByTestId('sync-tab-host')).toHaveTextContent(/^(Eigenes Postfach|Own Postbox)$/i);
 
         // Check channel labels (Allow Backups duplicate removed in APP-UX-09 P6)
         expect(screen.getByText(/Postfach aktivieren|Enable Digital Postbox/i)).toBeInTheDocument();
@@ -264,7 +266,6 @@ describe('SyncServiceSettingsCard Component', () => {
                 hop2Min: 2,
             },
             zipBase64: globalThis.btoa('PK\x03\x04test'),
-            rustConfigToml: '',
         });
 
         render(
@@ -276,18 +277,18 @@ describe('SyncServiceSettingsCard Component', () => {
             </UiModeProvider>
         );
 
-        const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
+        const hostTabBtn = screen.getByRole('tab', { name: /Eigenes Postfach|Own Postbox/i });
         fireEvent.click(hostTabBtn);
 
         await waitFor(() => {
-            expect(screen.getByRole('button', { name: /postbox-setup\.zip herunterladen|Download postbox-setup\.zip/i })).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: /PHP-Webspace-ZIP herunterladen|Download PHP webspace ZIP/i })).toBeInTheDocument();
         });
 
         expect(screen.getByLabelText(/Gesamtspeicher \(MB\)|Total Storage \(MB\)/i)).toHaveValue(2048);
         expect(screen.getByLabelText(/Max\. Mitglieder|Max Members/i)).toHaveValue(300);
         expect(screen.getByLabelText(/Limit pro Nutzer \(MB\)|Limit per User \(MB\)/i)).toHaveValue(25);
 
-        const downloadBtn = screen.getByRole('button', { name: /postbox-setup\.zip herunterladen|Download postbox-setup\.zip/i });
+        const downloadBtn = screen.getByRole('button', { name: /PHP-Webspace-ZIP herunterladen|Download PHP webspace ZIP/i });
         fireEvent.click(downloadBtn);
 
         await waitFor(() => {
@@ -342,7 +343,7 @@ describe('SyncServiceSettingsCard Component', () => {
             </UiModeProvider>
         );
 
-        const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
+        const hostTabBtn = screen.getByRole('tab', { name: /Eigenes Postfach|Own Postbox/i });
         fireEvent.click(hostTabBtn);
 
         await waitFor(() => {
@@ -351,6 +352,7 @@ describe('SyncServiceSettingsCard Component', () => {
             expect(screen.getByText(/10 \/ 50 MB/)).toBeInTheDocument();
             expect(screen.getByText(/Zugriffsregeln.*aktualisieren|Update Access Rules on Server/i)).toBeInTheDocument();
             expect(screen.getByText(/Dienst löschen|Delete/i)).toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: /Copy Rust config\.toml|Rust config\.toml kopieren/i })).not.toBeInTheDocument();
         });
     });
 
@@ -398,7 +400,7 @@ describe('SyncServiceSettingsCard Component', () => {
             </UiModeProvider>
         );
 
-        const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
+        const hostTabBtn = screen.getByRole('tab', { name: /Eigenes Postfach|Own Postbox/i });
         fireEvent.click(hostTabBtn);
 
         await waitFor(() => {
@@ -454,7 +456,7 @@ describe('SyncServiceSettingsCard Component', () => {
             </UiModeProvider>
         );
 
-        const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
+        const hostTabBtn = screen.getByRole('tab', { name: /Eigenes Postfach|Own Postbox/i });
         fireEvent.click(hostTabBtn);
 
         // Find the host url input
@@ -692,30 +694,7 @@ describe('SyncServiceSettingsCard Component', () => {
         });
     });
 
-    it('copies Rust config.toml from the Host setup wizard', async () => {
-        const sampleToml = '[server]\nadmin_pubkey = "abcd"\n';
-        vi.mocked(marketService.prepareSyncSetup).mockResolvedValue({
-            descriptor: {
-                writeUrl: '',
-                readUrl: '',
-                dropPub: 'abcd',
-            },
-            syncIndex: 0,
-            dataDir: 'd-1234',
-            adminPubkey: 'abcd',
-            maxMembers: 300,
-            maxTotalStorageMb: 2048,
-            maxUserStorageMb: 25,
-            policy: {
-                directMin: 2,
-                hop2Enabled: true,
-                bridgeMin: 2,
-                hop2Min: 2,
-            },
-            zipBase64: '',
-            rustConfigToml: sampleToml,
-        });
-
+    it('omits standalone Copy Rust config.toml button and renders both ZIP buttons in host wizard', async () => {
         render(
             <UiModeProvider initialMode="expert">
                 <SyncServiceSettingsCard
@@ -725,27 +704,17 @@ describe('SyncServiceSettingsCard Component', () => {
             </UiModeProvider>
         );
 
-        const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
+        const hostTabBtn = screen.getByTestId('sync-tab-host');
         fireEvent.click(hostTabBtn);
 
-        const urlInput = await screen.findByPlaceholderText(/https:\/\/your-domain\.com\/sync|https:\/\/dein-webspace\.de\/sync/i);
-        fireEvent.change(urlInput, { target: { value: 'https://toml.humoco.test' } });
-
-        const copyTomlBtn = screen.getByRole('button', { name: /Copy Rust config\.toml/i });
-        fireEvent.click(copyTomlBtn);
-
-        await waitFor(() => {
-            expect(marketService.prepareSyncSetup).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    publicBaseUrl: 'https://toml.humoco.test/sync.php',
-                }),
-                'mock-wallet-pw'
-            );
-            expect(copyToClipboard).toHaveBeenCalledWith(sampleToml);
-        });
+        const phpZipBtn = await screen.findByTestId('host-download-php-zip-btn');
+        const rustZipBtn = screen.getByTestId('host-download-rust-zip-btn');
+        expect(phpZipBtn).toHaveClass('max-w-full', 'whitespace-normal');
+        expect(rustZipBtn).toHaveClass('max-w-full', 'whitespace-normal');
+        expect(screen.queryByRole('button', { name: /Copy Rust config\.toml|Rust config\.toml kopieren/i })).not.toBeInTheDocument();
     });
 
-    it('renders concise PHP ZIP and Rust config.toml setup instructions in host wizard', async () => {
+    it('renders concise PHP ZIP and Rust ZIP setup instructions in host wizard', async () => {
         render(
             <UiModeProvider initialMode="expert">
                 <SyncServiceSettingsCard
@@ -755,12 +724,13 @@ describe('SyncServiceSettingsCard Component', () => {
             </UiModeProvider>
         );
 
-        const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
+        const hostTabBtn = screen.getByTestId('sync-tab-host');
         fireEvent.click(hostTabBtn);
 
         expect(await screen.findByText(/Next steps before entering the URL below:/i)).toBeInTheDocument();
         expect(screen.getByText(/PHP webspace \(postbox-setup\.zip\)/i)).toBeInTheDocument();
-        expect(screen.getByText(/Rust postbox \(postbox-rust-setup\.zip\).*config\.toml/i)).toBeInTheDocument();
+        expect(screen.getByText(/Rust postbox \(postbox-rust-setup\.zip.*config\.toml.*Caddyfile/i)).toBeInTheDocument();
+        expect(screen.queryByText(/copy config\.toml alone/i)).not.toBeInTheDocument();
     });
 
     it('H13: keeps delete confirmation dialog open and renders remote error when remote delete fails', async () => {
@@ -870,7 +840,7 @@ describe('SyncServiceSettingsCard Component', () => {
             </UiModeProvider>
         );
 
-        const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
+        const hostTabBtn = screen.getByRole('tab', { name: /Eigenes Postfach|Own Postbox/i });
         fireEvent.click(hostTabBtn);
 
         expect(await screen.findByText('Server migration to new host')).toBeInTheDocument();
@@ -1230,7 +1200,7 @@ describe('SyncServiceSettingsCard Component', () => {
             </UiModeProvider>
         );
 
-        fireEvent.click(screen.getByText(/Eigenen Dienst bereitstellen|Host Own Service/i));
+        fireEvent.click(screen.getByText(/Eigenes Postfach|Own Postbox/i));
 
         await waitFor(() => {
             expect(screen.getByTestId('sync-host-server-version')).toHaveTextContent('v0.1.5 (php)');
@@ -1291,7 +1261,7 @@ describe('SyncServiceSettingsCard Component', () => {
             </UiModeProvider>
         );
 
-        fireEvent.click(screen.getByText(/Eigenen Dienst bereitstellen|Host Own Service/i));
+        fireEvent.click(screen.getByText(/Eigenes Postfach|Own Postbox/i));
 
         await waitFor(() => {
             expect(screen.getByTestId('sync-host-server-version')).toHaveTextContent('v0.1.6 (rust)');
@@ -1337,7 +1307,7 @@ describe('SyncServiceSettingsCard Component', () => {
             </UiModeProvider>
         );
 
-        fireEvent.click(screen.getByText(/Eigenen Dienst bereitstellen|Host Own Service/i));
+        fireEvent.click(screen.getByText(/Eigenes Postfach|Own Postbox/i));
         await screen.findByText(/0 \/ 0 MB/);
         expect(container.innerHTML).not.toContain('NaN%');
 
@@ -1413,7 +1383,7 @@ describe('SyncServiceSettingsCard Component', () => {
             </UiModeProvider>
         );
 
-        fireEvent.click(screen.getByText(/Eigenen Dienst bereitstellen|Host Own Service/i));
+        fireEvent.click(screen.getByText(/Eigenes Postfach|Own Postbox/i));
         await screen.findByText(/0 \/ 500 MB/);
 
         const storageInput = document.getElementById('admin-maxTotalStorageMb') as HTMLInputElement;
@@ -1487,7 +1457,7 @@ describe('SyncServiceSettingsCard Component', () => {
             </UiModeProvider>
         );
 
-        expect(screen.queryByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i })).not.toBeInTheDocument();
+        expect(screen.queryByRole('tab', { name: /Eigenes Postfach|Own Postbox/i })).not.toBeInTheDocument();
 
         await waitFor(() => {
             expect(screen.getByText('https://pending.example')).toBeInTheDocument();
@@ -1563,7 +1533,7 @@ describe('SyncServiceSettingsCard Component', () => {
         expect(alertEl).toHaveTextContent(/404/i);
 
         // Host tab: Copy friend link copies shortened writeUrl (NOT readUrl)
-        fireEvent.click(screen.getByRole('tab', { name: /Host Own Service/i }));
+        fireEvent.click(screen.getByRole('tab', { name: /Own Postbox|Eigenes Postfach/i }));
         fireEvent.click(screen.getByRole('button', { name: /Copy Link for Friends/i }));
         await waitFor(() => {
             expect(copyToClipboard).toHaveBeenCalledWith('https://alice.example');
@@ -1725,7 +1695,7 @@ describe('SyncServiceSettingsCard Component', () => {
             syncIndex: 3,
             dataDir: 'd',
             zipBase64: globalThis.btoa('PK-mock'),
-            rustConfigToml: 'sync_index = 3',
+            rustZipBase64: globalThis.btoa('PK-rust-mock'),
             adminPubkey: 'd'.repeat(64),
             maxMembers: 300,
             maxTotalStorageMb: 2048,
@@ -1774,11 +1744,12 @@ describe('SyncServiceSettingsCard Component', () => {
             </UiModeProvider>
         );
 
-        fireEvent.click(await screen.findByRole('tab', { name: /Host Own Service/i }));
+        fireEvent.click(await screen.findByRole('tab', { name: /Own Postbox|Eigenes Postfach/i }));
         const idxInput = await screen.findByTestId('host-sync-index-input');
         fireEvent.change(idxInput, { target: { value: '3' } });
 
-        fireEvent.click(screen.getByRole('button', { name: /Copy Rust config\.toml/i }));
+        vi.mocked(save).mockResolvedValue(null);
+        fireEvent.click(screen.getByTestId('host-download-rust-zip-btn'));
         await waitFor(() => {
             expect(marketService.prepareSyncSetup).toHaveBeenCalledWith(
                 expect.objectContaining({ syncIndex: 3 }),
@@ -2034,7 +2005,6 @@ describe('SyncServiceSettingsCard Component', () => {
             },
             zipBase64: globalThis.btoa('PK-php'),
             rustZipBase64: globalThis.btoa('PK-rust-starter'),
-            rustConfigToml: 'enable_admin_ui = true',
         });
 
         render(
@@ -2046,7 +2016,7 @@ describe('SyncServiceSettingsCard Component', () => {
             </UiModeProvider>
         );
 
-        const hostTabBtn = screen.getByRole('tab', { name: /Eigenen Dienst bereitstellen|Host Own Service/i });
+        const hostTabBtn = screen.getByRole('tab', { name: /Eigenes Postfach|Own Postbox/i });
         fireEvent.click(hostTabBtn);
 
         const urlInput = await screen.findByPlaceholderText(/https:\/\/your-domain\.com\/sync|https:\/\/dein-webspace\.de\/sync/i);

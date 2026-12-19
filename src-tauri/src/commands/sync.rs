@@ -35,14 +35,6 @@ pub fn prepare_sync_setup(
 }
 
 #[tauri::command]
-pub fn get_rust_sync_config(
-    password: Option<String>,
-    state: State<'_, AppState>,
-) -> Result<String, FrontendError> {
-    sync_engine::get_rust_sync_config_impl(password, &state)
-}
-
-#[tauri::command]
 pub async fn finalize_sync_setup(
     base_url: String,
     takeover_admin: Option<bool>,

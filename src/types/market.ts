@@ -260,7 +260,6 @@ export interface FrontendSyncSetupDraft {
     policy: FrontendMemberPolicyDto;
     zipBase64: string;
     rustZipBase64?: string;
-    rustConfigToml?: string;
 }
 
 export interface FrontendSyncRelocationState {

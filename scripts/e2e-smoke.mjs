@@ -243,12 +243,12 @@ async function main() {
         console.log('[4/5] Deploying & connecting 2 real sync servers (PHP :18081 on Alice, Rust :18082 on Bob)...');
         // PHP Sync 1 on Alice
         await clickByPattern('alice', /Abgleich & Sichtbarkeit/i);
-        await waitForText('alice', /Eigenen Dienst bereitstellen/i);
-        await clickByPattern('alice', /Eigenen Dienst bereitstellen/i);
-        await waitForText('alice', /postbox-setup\.zip herunterladen/i);
+        await waitForText('alice', /Eigenes Postfach/i);
+        await clickByPattern('alice', /Eigenes Postfach/i);
+        await waitForText('alice', /PHP-Webspace-ZIP herunterladen/i);
         const zipPath = path.join(BASE_DIR, 'exchange', 'alice-sync.zip');
         pilot('queue-save', 'alice', zipPath);
-        await clickByPattern('alice', /postbox-setup\.zip herunterladen/i);
+        await clickByPattern('alice', /PHP-Webspace-ZIP herunterladen/i);
         await maybeConfirmPasswordModal('alice');
         const zipDeadline = Date.now() + 10000;
         while (Date.now() < zipDeadline && !fs.existsSync(zipPath)) await sleep(150);
@@ -268,19 +268,21 @@ async function main() {
         await clickByPattern('bob', /button "Einstellungen"/);
         await waitForText('bob', /Abgleich & Sichtbarkeit/i);
         await clickByPattern('bob', /Abgleich & Sichtbarkeit/i);
-        await waitForText('bob', /Eigenen Dienst bereitstellen/i);
-        await clickByPattern('bob', /Eigenen Dienst bereitstellen/i);
-        await waitForText('bob', /Rust config\.toml kopieren/i);
-        await clickByPattern('bob', /Rust config\.toml kopieren/i);
+        await waitForText('bob', /Eigenes Postfach/i);
+        await clickByPattern('bob', /Eigenes Postfach/i);
+        await waitForText('bob', /Rust-Postfach-ZIP herunterladen/i);
+        const rustZipPath = path.join(BASE_DIR, 'exchange', 'bob-rust-sync.zip');
+        pilot('queue-save', 'bob', rustZipPath);
+        await clickByPattern('bob', /Rust-Postfach-ZIP herunterladen/i);
         await maybeConfirmPasswordModal('bob');
-        let rustToml = '';
-        const clipDeadline = Date.now() + 8000;
-        while (Date.now() < clipDeadline) {
-            rustToml = pilot('clipboard-get', 'bob');
-            if (rustToml.includes('[server]') && rustToml.includes('admin_pubkey')) break;
-            await sleep(150);
-        }
-        assert.ok(rustToml.includes('admin_pubkey'), `Rust config.toml not copied to virtual clipboard: ${rustToml}`);
+        const rustZipDeadline = Date.now() + 10000;
+        while (Date.now() < rustZipDeadline && !fs.existsSync(rustZipPath)) await sleep(150);
+        assert.ok(fs.existsSync(rustZipPath) && fs.statSync(rustZipPath).size > 500, 'bob-rust-sync.zip not created');
+        const rustToml = execFileSync('unzip', ['-p', rustZipPath, 'config.toml'], { encoding: 'utf8' });
+        assert.ok(
+            rustToml.includes('[server]') && rustToml.includes('admin_pubkey'),
+            `config.toml inside postbox-rust-setup.zip missing expected fields: ${rustToml}`
+        );
         const tomlPath = path.join(BASE_DIR, 'exchange', 'bob-sync.toml');
         fs.writeFileSync(tomlPath, rustToml);
 

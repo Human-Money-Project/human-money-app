@@ -13,13 +13,11 @@ import { marketService } from '../../../services/marketService';
 import { settingsService } from '../../../services/settingsService';
 import { protectCommandOptions } from '../../../services/commandPolicy';
 import { useSession, type ProtectActionOptions } from '../../../context/SessionContext';
-import { copyToClipboard } from '../../../utils/clipboard';
 import { runSyncBackupPass } from '../../../sync/syncBridge';
 import { notifySyncStatusUpdated, SYNC_STATUS_UPDATED_EVENT } from '../../../utils/syncEvents';
 import { translateError } from '../../../utils/errorHelper';
 import { useRateLimitCooldown } from '../../../hooks/useRateLimitCooldown';
 import { isSyncListJsonUrl } from '../../../utils/syncUrl';
-import { normalizeSyncUrlInput } from '../../../utils/humocoUri';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import type { SyncListConnectTarget } from './StarterSyncConfirmModal';
 import {
@@ -83,7 +81,6 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         maxUserStorageMb: 25,
     });
     const [hostWebspaceUrl, setHostWebspaceUrl] = useSessionDraft(HOST_SYNC_DRAFT_KEY);
-    const [isCopyingRustConfig, setIsCopyingRustConfig] = useState(false);
     const [isUpdatingPolicy, setIsUpdatingPolicy] = useState(false);
     const [isDeletingAdmin, setIsDeletingAdmin] = useState(false);
     const [isRevokingServer, setIsRevokingServer] = useState(false);
@@ -707,24 +704,6 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         await handleToggleSyncPause(discovered);
     };
 
-    const handleCopyRustConfig = (useWizardPolicy: boolean, syncIndex = 0) =>
-        runProtected(setIsCopyingRustConfig, async (pwd) => {
-            let toml = '';
-            if (useWizardPolicy) {
-                const rawUrl = hostWebspaceUrl.trim();
-                const publicBaseUrl =
-                    rawUrl.length > 0 ? normalizeSyncUrlInput(rawUrl) || rawUrl : undefined;
-                const draft = await marketService.prepareSyncSetup(
-                    { policy: hostPolicy, syncIndex, publicBaseUrl, ...normalizeHostQuotas(hostQuotas) },
-                    pwd
-                );
-                toml = draft?.rustConfigToml || '';
-            }
-            if (!toml) toml = await marketService.getRustSyncConfig(pwd);
-            await copyToClipboard(toml);
-            setFeedback({ type: 'success', message: t('settings.syncHostRustConfigCopied') });
-        }, protectCommandOptions('get_rust_sync_config'));
-
     const handleUpdateHostPolicy = () =>
         runProtected(setIsUpdatingPolicy, async (pwd) => {
             const updated = await marketService.updateSyncAdminConfig(
@@ -806,11 +785,11 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         adminStatus, setAdminStatus,
         hostPolicy, setHostPolicy: setHostPolicyDraft, hostQuotas, setHostQuotas: setHostQuotasDraft,
         hostWebspaceUrl, setHostWebspaceUrl,
-        isCopyingRustConfig, isUpdatingPolicy, isDeletingAdmin, isRevokingServer, isCompletingRelocation,
+        isUpdatingPolicy, isDeletingAdmin, isRevokingServer, isCompletingRelocation,
         handleProbeAndAdd, handleActivateDiscoveredSync, handleTogglePublicDrop, handleRemovePublicSync, handleDeletePublicSyncAccount,
         handleConnectAsMemberFromHost, handleAdoptReplacementUrl,
         handleCheckPublicDropAuth, handleProbeContactSyncs, handleToggleDiscoveredDrop,
         handleMoveSync, handleToggleSyncPause, handleResetSyncPriority,
-        handleCopyRustConfig, handleUpdateHostPolicy, handleDeleteHost, handleRevokeServer, handleCompleteRelocation,
+        handleUpdateHostPolicy, handleDeleteHost, handleRevokeServer, handleCompleteRelocation,
     };
 }

@@ -9,7 +9,6 @@ import {
     Users,
     Shield,
     RefreshCw,
-    FileCode,
     AlertTriangle,
     Trash2,
     Download,
@@ -90,12 +89,10 @@ export interface HostSyncAdminPanelProps {
     hostQuotas: HostQuotasState;
     onHostQuotasChange: (updater: (prev: HostQuotasState) => HostQuotasState) => void;
     isUpdatingPolicy: boolean;
-    isCopyingRustConfig: boolean;
     isRevokingServer: boolean;
     isCompletingRelocation?: boolean;
     isDeletingAdmin: boolean;
     onUpdateHostPolicy: () => void;
-    onCopyRustConfig: (useWizardPolicy: boolean) => void;
     onRevokeServer: (opts: {
         clearRevocation: boolean;
         effectiveAt?: number;
@@ -118,12 +115,10 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
     hostQuotas,
     onHostQuotasChange,
     isUpdatingPolicy,
-    isCopyingRustConfig,
     isRevokingServer,
     isCompletingRelocation = false,
     isDeletingAdmin,
     onUpdateHostPolicy,
-    onCopyRustConfig,
     onRevokeServer,
     onCompleteRelocation,
     onDeleteHost,
@@ -603,17 +598,6 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
 
             {/* Management Actions */}
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-theme-subtle/50">
-                <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => onCopyRustConfig(false)}
-                    disabled={isCopyingRustConfig}
-                    className="gap-1.5 text-xs"
-                >
-                    <FileCode size={13} />
-                    <span>{t('settings.syncHostCopyRustConfig')}</span>
-                </Button>
                 {showPhpUpdateAction && (
                     <Button
                         type="button"

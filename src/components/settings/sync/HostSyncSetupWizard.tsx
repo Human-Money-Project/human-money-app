@@ -1,7 +1,7 @@
 // src/components/settings/sync/HostSyncSetupWizard.tsx
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Server, Shield, FileArchive, FileCode, RefreshCw } from 'lucide-react';
+import { Server, Shield, FileArchive, RefreshCw } from 'lucide-react';
 import { FrontendMemberPolicyDto, FrontendSyncAdminStatus } from '../../../types';
 import { marketService } from '../../../services/marketService';
 import { protectCommandOptions } from '../../../services/commandPolicy';
@@ -30,8 +30,6 @@ export interface HostSyncSetupWizardProps {
     onHostQuotasChange: (updater: (prev: HostQuotasState) => HostQuotasState) => void;
     hostWebspaceUrl: string;
     onHostWebspaceUrlChange: (val: string) => void;
-    isCopyingRustConfig: boolean;
-    onCopyRustConfig: (useWizardPolicy: boolean, syncIndex?: number) => void;
     onConnectAsMember?: (writeUrl: string) => Promise<boolean>;
     onFeedback: (feedback: SyncFeedback | null) => void;
     onActivated: (admin: FrontendSyncAdminStatus) => void;
@@ -49,7 +47,7 @@ const isOwnServerAlreadyActiveErr = (err: unknown): boolean => {
 };
 
 /**
- * Two-step wizard for generating setup artifacts (PHP ZIP / Rust config.toml) and verifying a new hosted sync endpoint.
+ * Two-step wizard for generating setup artifacts (PHP ZIP / Rust starter ZIP) and verifying a new hosted sync endpoint.
  */
 export const HostSyncSetupWizard: React.FC<HostSyncSetupWizardProps> = ({
     hostPolicy,
@@ -58,8 +56,6 @@ export const HostSyncSetupWizard: React.FC<HostSyncSetupWizardProps> = ({
     onHostQuotasChange,
     hostWebspaceUrl,
     onHostWebspaceUrlChange,
-    isCopyingRustConfig,
-    onCopyRustConfig,
     onConnectAsMember,
     onFeedback,
     onActivated,
@@ -267,9 +263,10 @@ export const HostSyncSetupWizard: React.FC<HostSyncSetupWizardProps> = ({
                         size="sm"
                         onClick={() => handleDownloadSetupZip('php')}
                         disabled={isDownloadingPhpZip || isDownloadingRustZip}
-                        className="gap-2"
+                        data-testid="host-download-php-zip-btn"
+                        className="gap-2 max-w-full whitespace-normal text-left"
                     >
-                        <FileArchive size={14} className="text-theme-primary" />
+                        <FileArchive size={14} className="text-theme-primary shrink-0" />
                         <span>{isDownloadingPhpZip ? t('common.saving') : t('settings.syncHostDownloadZip')}</span>
                     </Button>
 
@@ -280,22 +277,10 @@ export const HostSyncSetupWizard: React.FC<HostSyncSetupWizardProps> = ({
                         onClick={() => handleDownloadSetupZip('rust')}
                         disabled={isDownloadingPhpZip || isDownloadingRustZip}
                         data-testid="host-download-rust-zip-btn"
-                        className="gap-2"
+                        className="gap-2 max-w-full whitespace-normal text-left"
                     >
-                        <FileArchive size={14} className="text-theme-primary" />
+                        <FileArchive size={14} className="text-theme-primary shrink-0" />
                         <span>{isDownloadingRustZip ? t('common.saving') : t('settings.syncHostDownloadRustZip')}</span>
-                    </Button>
-
-                    <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => onCopyRustConfig(true, syncIndex)}
-                        disabled={isCopyingRustConfig}
-                        className="gap-2"
-                    >
-                        <FileCode size={14} className="text-theme-primary" />
-                        <span>{t('settings.syncHostCopyRustConfig')}</span>
                     </Button>
                 </div>
 
@@ -313,7 +298,7 @@ export const HostSyncSetupWizard: React.FC<HostSyncSetupWizardProps> = ({
                         <li>
                             {t(
                                 'settings.syncHostNextStepRust',
-                                'Rust postbox (postbox-rust-setup.zip): Extract on your Linux server and run "docker compose up -d" or "sudo bash install.sh" (or copy config.toml alone).'
+                                'Rust postbox (postbox-rust-setup.zip, includes pre-filled config.toml): Extract on your Linux host. Running "sudo bash install.sh" prompts for your domain; for "docker compose up -d", set your domain in Caddyfile and config.toml first.'
                             )}
                         </li>
                         <li>
