@@ -92,9 +92,15 @@ where
     let req = apply_signed_headers(client.put(&url), &signed)
         .header("Content-Type", "application/json")
         .body(body_json);
-    let resp = send_sync_request(req, "uploading post_acl").await?;
+    let resp = req.send().await.map_err(|e| {
+        SyncClientError::Transport(format!("Network error uploading post_acl: {}", e))
+    })?;
+    if resp.status().as_u16() == 410 {
+        return Err(parse_revoked_410_error(resp, "uploading post_acl").await);
+    }
+    let ok = super::http::map_unexpected_status(resp, "uploading post_acl").await?;
     let parsed: WirePutPostAclResponse = read_response_json_bounded(
-        resp,
+        ok,
         MAX_JSON_META_BODY_BYTES,
         "uploading post_acl",
         "Failed to parse post_acl response",

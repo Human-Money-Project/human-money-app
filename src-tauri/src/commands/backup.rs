@@ -102,6 +102,7 @@ pub async fn restore_wallet_backup(
     new_password: String,
     local_instance_id: String,
     replace_folder_name: Option<String>,
+    resolved_sync_targets: Option<Vec<crate::models::ResolvedSyncTargetDto>>,
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<FrontendRestoreOutcomeDto, FrontendError> {
@@ -115,6 +116,7 @@ pub async fn restore_wallet_backup(
         &new_password,
         local_instance_id,
         replace_folder_name.as_deref(),
+        resolved_sync_targets.as_deref(),
         &state,
         &app,
     )

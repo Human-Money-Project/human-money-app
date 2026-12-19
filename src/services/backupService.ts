@@ -10,6 +10,7 @@ import {
     FrontendAutoBackupStatusDto,
     FrontendBackupSyncResult,
     SyncBackupProbeResultDto,
+    ResolvedSyncTargetDto,
     MnemonicIdentityPreviewDto,
     FrontendRestoreReconcileResultDto,
 } from "../types";
@@ -72,6 +73,7 @@ export interface RestoreBackupArgs {
     newPassword: string;
     localInstanceId: string;
     replaceFolderName?: string | null;
+    resolvedSyncTargets?: ResolvedSyncTargetDto[] | null;
 }
 
 export const backupService = {
@@ -129,6 +131,7 @@ export const backupService = {
             newPassword: args.newPassword,
             localInstanceId: args.localInstanceId,
             replaceFolderName: args.replaceFolderName ?? null,
+            resolvedSyncTargets: args.resolvedSyncTargets ?? null,
         });
     },
 

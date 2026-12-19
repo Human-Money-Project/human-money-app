@@ -254,7 +254,54 @@ pub(super) async fn probe_voucher_static_lock(
                     any_server_answered = true;
                     responded_404 = true;
                 }
-                Err(_) => {}
+                Err(_) => {
+                    // Dead/relocated cached locator fallback: fetch live sync info once and follow verified relocation.
+                    if let Ok(Ok(info)) = tokio::time::timeout(
+                        Duration::from_secs(3),
+                        sync_client::fetch_sync_info(client, &srv.write_url),
+                    )
+                    .await
+                    {
+                        if let Some(ref rev) = info.revocation {
+                            if let Some(new_probe) =
+                                crate::l2_lifecycle::try_follow_relocation_notice(
+                                    client,
+                                    probe_cache,
+                                    srv,
+                                    rev,
+                                )
+                                .await
+                            {
+                                learned_probes.push(new_probe);
+                                if let Some((_, upgraded_read_url)) =
+                                    resolve_verified_server_locator(srv, probe_cache)
+                                {
+                                    if upgraded_read_url != verified_read_url {
+                                        match sync_client::fetch_static_lock_entry(
+                                            client,
+                                            &upgraded_read_url,
+                                            rel_path,
+                                        )
+                                        .await
+                                        {
+                                            Ok(Some(entry)) => {
+                                                any_server_answered = true;
+                                                if entry.slot == target.slot {
+                                                    candidate_entries.push(entry);
+                                                }
+                                            }
+                                            Ok(None) => {
+                                                any_server_answered = true;
+                                                responded_404 = true;
+                                            }
+                                            Err(_) => {}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -365,10 +412,37 @@ pub(super) async fn probe_voucher_static_lock_with_relocation(
     learned_probes: &mut Vec<FrontendLockServerProbeResult>,
     password: Option<&str>,
 ) -> Option<StaticSlotProbeResult> {
-    let target = desc.target?;
+    let mut target = desc.target?;
     let before_learned = learned_probes.len();
-    let probe =
+    let mut probe =
         probe_voucher_static_lock(client, &target, probe_cache, offenders, learned_probes).await;
+
+    if !probe.any_server_answered {
+        if let Ok(Some(refreshed)) =
+            crate::l2_lifecycle::refresh_manifest_locators_from_known_sources(
+                state,
+                session,
+                client,
+                &desc.anchor_id,
+                None,
+                password,
+            )
+            .await
+        {
+            let _ = state.with_session(session, |service| {
+                if let Ok(lc) = state.get_or_load_internal_lifecycle(service, password) {
+                    for (k, v) in lc.l2_probe_cache {
+                        probe_cache.insert(k, v);
+                    }
+                }
+                Ok::<(), FrontendError>(())
+            });
+            target.server = refreshed.server;
+            probe =
+                probe_voucher_static_lock(client, &target, probe_cache, offenders, learned_probes)
+                    .await;
+        }
+    }
 
     if learned_probes.len() > before_learned {
         let new_probes = &learned_probes[before_learned..];

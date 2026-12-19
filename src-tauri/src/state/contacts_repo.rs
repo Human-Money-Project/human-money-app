@@ -1556,10 +1556,17 @@ pub fn apply_revocation_notice_to_address_book(
                     .any(|(or, ow)| *or == rep_r || (!rep_w.is_empty() && *ow == rep_w));
 
                 if !is_self_redirect && !already_present {
+                    let same_drop_pub = !ep.drop_pub.trim().is_empty()
+                        && drop_pub_matches(&ep.drop_pub, &rep.drop_pub);
                     let new_desc = crate::models::FrontendSyncDescriptor {
                         write_url: rep.write_url.clone(),
                         read_url: rep.read_url.clone(),
-                        slot_id: None, // Force index resolution on new server until contact's new SdCard arrives
+                        // Keep the existing slot_id on same-operator relocation so outbox routing keeps working.
+                        slot_id: if same_drop_pub {
+                            ep.slot_id.clone()
+                        } else {
+                            None
+                        },
                         drop_pub: rep.drop_pub.clone(),
                         status: "unverified".to_string(),
                         ..Default::default()

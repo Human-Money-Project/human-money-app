@@ -589,17 +589,89 @@ fn collect_flush_context(
                             }
                         }
                     }
-                    if let Some(hint) = poll_cache.club_slot_discovery.get(&can_rcpt) {
-                        push_recipient_target(
-                            &mut targets_by_recipient,
-                            &can_rcpt,
-                            hint.descriptor.clone(),
-                        );
+                    if let Some(hints) = poll_cache.club_slot_discovery.get(&can_rcpt) {
+                        for hint in hints {
+                            push_recipient_target(
+                                &mut targets_by_recipient,
+                                &can_rcpt,
+                                hint.descriptor.clone(),
+                            );
+                        }
                     }
                 }
 
+                // Build active same-operator relocation map and revoked URL set from security_policy + own_sync.
+                let mut active_by_drop_pub: std::collections::HashMap<String, (String, String)> =
+                    std::collections::HashMap::new();
+                let mut revoked_write_urls: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+                let mut record_active = |dp: &str, w: &str, r: &str| {
+                    let clean_dp = dp.trim().to_ascii_lowercase();
+                    let nw = normalize_sync_url(w);
+                    let nr = normalize_sync_url(r);
+                    if clean_dp.len() == 64
+                        && !clean_dp.bytes().all(|b| b == b'0')
+                        && !nw.is_empty()
+                        && !nr.is_empty()
+                    {
+                        active_by_drop_pub
+                            .entry(clean_dp)
+                            .or_insert_with(|| (w.trim().to_string(), r.trim().to_string()));
+                    }
+                };
+                if let Ok(policy) = state.get_or_load_security_policy(service, password) {
+                    for d in &policy.market_selected_syncs {
+                        if is_endpoint_revoked(&d.status) {
+                            let nw = normalize_sync_url(&d.write_url);
+                            if !nw.is_empty() {
+                                revoked_write_urls.insert(nw);
+                            }
+                        } else if !crate::services::sync_endpoints::is_endpoint_deprecating(
+                            &d.status,
+                        ) {
+                            record_active(&d.drop_pub, &d.write_url, &d.read_url);
+                        }
+                    }
+                    for ps in &policy.public_syncs {
+                        if is_endpoint_revoked(&ps.status) {
+                            let nw = normalize_sync_url(&ps.write_url);
+                            if !nw.is_empty() {
+                                revoked_write_urls.insert(nw);
+                            }
+                        } else if ps.enabled
+                            && !crate::services::sync_endpoints::is_endpoint_deprecating(&ps.status)
+                        {
+                            record_active(&ps.drop_pub, &ps.write_url, &ps.read_url);
+                        }
+                    }
+                }
+                if let Ok(Some(own)) = state.get_or_load_own_sync_descriptor(service, password) {
+                    record_active(&own.drop_pub, &own.write_url, &own.read_url);
+                }
+
                 for targets in targets_by_recipient.values_mut() {
-                    targets.sort_by_key(|t| {
+                    let mut remapped: Vec<DropDescriptor> = Vec::with_capacity(targets.len());
+                    for mut t in targets.drain(..) {
+                        let norm_w = normalize_sync_url(&t.write_url);
+                        let clean_dp = t.drop_pub.trim().to_ascii_lowercase();
+                        if let Some((active_w, active_r)) = active_by_drop_pub.get(&clean_dp) {
+                            if normalize_sync_url(active_w) != norm_w {
+                                // Remap stale URL to active same-operator server while preserving slot_id.
+                                t.write_url = active_w.clone();
+                                t.read_url = active_r.clone();
+                            }
+                        } else if revoked_write_urls.contains(&norm_w) {
+                            continue;
+                        }
+                        let new_norm_w = normalize_sync_url(&t.write_url);
+                        if !remapped
+                            .iter()
+                            .any(|e| normalize_sync_url(&e.write_url) == new_norm_w)
+                        {
+                            remapped.push(t);
+                        }
+                    }
+                    remapped.sort_by_key(|t| {
                         let norm = normalize_sync_url(&t.write_url);
                         let cooling =
                             u8::from(state.is_origin_cooling_down(&t.write_url, now_instant));
@@ -607,6 +679,7 @@ fn collect_flush_context(
                             health_by_write_url.get(&norm).copied().unwrap_or((1, 0));
                         (cooling, tier, fails)
                     });
+                    *targets = remapped;
                 }
 
                 let (value_outflow_blocked, blocked_offender_dids) =
@@ -628,6 +701,72 @@ fn collect_flush_context(
             },
         )
         .map_err(|e| e.message)
+}
+
+pub(super) async fn try_follow_post_410_relocation(
+    client: &reqwest::Client,
+    old_target: &DropDescriptor,
+    notice: &sync_client::SyncRevocationNotice,
+    slot_lower: &str,
+    explicit_open_token: Option<[u8; 16]>,
+    card_open_token: Option<[u8; 16]>,
+    my_ed_sk: &ed25519_dalek::SigningKey,
+    recipient_pk: &ed25519_dalek::VerifyingKey,
+    raw_entry: &[u8],
+) -> Option<(String, String, sync_client::PostDepositResponse)> {
+    let old_pub = old_target.drop_pub.trim().to_ascii_lowercase();
+    if old_pub.len() != 64 || old_pub.bytes().all(|b| b == b'0') {
+        return None;
+    }
+    if !crate::services::sync_endpoints::drop_pub_matches(&old_pub, &notice.drop_pub) {
+        return None;
+    }
+    let rep = notice.replacement.as_ref()?;
+    if !crate::services::sync_endpoints::drop_pub_matches(&old_pub, &rep.drop_pub) {
+        return None;
+    }
+    if normalize_sync_url(&rep.write_url) == normalize_sync_url(&old_target.write_url) {
+        return None;
+    }
+    sync_client::validate_sync_url(&rep.write_url).ok()?;
+    sync_client::validate_sync_read_url(&rep.read_url).ok()?;
+    sync_client::verify_revocation_notice(notice, &old_pub, &old_target.write_url).ok()?;
+
+    let info = sync_client::fetch_sync_info(client, &rep.write_url)
+        .await
+        .ok()?;
+    if info.revocation.is_some()
+        || !crate::services::sync_endpoints::drop_pub_matches(&old_pub, &info.drop_pub)
+    {
+        return None;
+    }
+
+    // Retry at most 1 hop against replacement.write_url with the same slot_lower.
+    if let Some(tok) = explicit_open_token {
+        if let Ok(ok) =
+            sync_client::post_deposit(client, &rep.write_url, slot_lower, &tok, raw_entry).await
+        {
+            return Some((rep.write_url.clone(), rep.read_url.clone(), ok));
+        }
+    }
+    if let Ok(Some(fresh)) = sync_client::get_post_salt(client, &rep.write_url, slot_lower).await {
+        if let Ok(ticket) = derive_personal_post_ticket(my_ed_sk, recipient_pk, &fresh.salt) {
+            if let Ok(ok) =
+                sync_client::post_deposit(client, &rep.write_url, slot_lower, &ticket, raw_entry)
+                    .await
+            {
+                return Some((rep.write_url.clone(), rep.read_url.clone(), ok));
+            }
+        }
+    }
+    if let Some(tok) = card_open_token {
+        if let Ok(ok) =
+            sync_client::post_deposit(client, &rep.write_url, slot_lower, &tok, raw_entry).await
+        {
+            return Some((rep.write_url.clone(), rep.read_url.clone(), ok));
+        }
+    }
+    None
 }
 
 fn sync_error_to_deposit_code(err: &crate::sync_client::SyncClientError) -> &'static str {
@@ -979,6 +1118,58 @@ pub(crate) async fn flush_post_slots_impl(
                 }
             }
 
+            let mut effective_health_url = target.write_url.clone();
+            if let Some(Err(sync_client::SyncClientError::ServerRevoked {
+                notice: Some(ref notice),
+                ..
+            })) = deposit_res
+            {
+                if let Some((new_w, new_r, ok_resp)) = try_follow_post_410_relocation(
+                    &client,
+                    &target,
+                    notice,
+                    &slot_lower,
+                    explicit_open_token,
+                    card_open_token,
+                    &flush_ctx.id_ctx.my_ed_sk,
+                    recipient_pk,
+                    &raw_entry,
+                )
+                .await
+                {
+                    let _ = state.with_session(session, |service| {
+                        let mut batch = crate::state::ProfileBatchCommit::new();
+                        let _ =
+                            crate::services::sync_engine::apply_verified_relocation_to_local_stores(
+                                state,
+                                service,
+                                password,
+                                &target.write_url,
+                                &target.read_url,
+                                &new_w,
+                                &new_r,
+                                &target.drop_pub,
+                                flush_ctx.now_secs,
+                                &mut batch,
+                            );
+                        let _ = batch.commit(state, service, password);
+                        Ok(())
+                    });
+                    // Keep in-memory salt cache consistent with persisted cache eviction.
+                    let old_prefix = format!("{}|", normalize_sync_url(&target.write_url));
+                    let before_len = flush_ctx.poll_cache.peer_post_salt_cache.len();
+                    flush_ctx
+                        .poll_cache
+                        .peer_post_salt_cache
+                        .retain(|k, _| !k.starts_with(&old_prefix));
+                    if flush_ctx.poll_cache.peer_post_salt_cache.len() != before_len {
+                        salt_cache_dirty = true;
+                    }
+                    effective_health_url = new_w;
+                    deposit_res = Some(Ok(ok_resp));
+                }
+            }
+
             match deposit_res {
                 Some(Ok(_)) => {
                     deposited_for_entry += 1;
@@ -989,7 +1180,7 @@ pub(crate) async fn flush_post_slots_impl(
                     *recipient_uploaded_counts_by_tag
                         .entry(entry.entry.tag16)
                         .or_insert(0) += 1;
-                    health_updates.push((target.write_url.clone(), true));
+                    health_updates.push((effective_health_url, true));
                 }
                 Some(Err(err)) => {
                     if err.http_status() == Some(410)

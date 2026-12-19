@@ -526,6 +526,8 @@ export function useRestoreBackupFlow({
                     activeCollision && collisionChoice === 'replace'
                         ? activeCollision.folderName
                         : null,
+                resolvedSyncTargets:
+                    resolvedSyncTargets.length > 0 ? resolvedSyncTargets : null,
             });
             setRestoreOutcome(outcome);
             setMethod('completed');

@@ -4242,3 +4242,100 @@ fn plan08_record_contact_sync_health_batch_skips_redundant_90s_idle_writes() {
     let contacts_fail = state.load_contacts(&mut service, Some(password)).unwrap();
     assert_eq!(contacts_fail[0].syncs[0].status, "unreachable");
 }
+
+#[test]
+fn apply_revocation_notice_preserves_slot_id_only_on_same_drop_pub() {
+    let same_pub = "aa".repeat(32);
+    let other_pub = "bb".repeat(32);
+    let slot = "cc".repeat(32);
+    let mut ab = crate::models::FrontendAddressBook::default();
+    ab.contacts.insert(
+        "did:key:zSame".to_string(),
+        crate::models::FrontendContact {
+            did: "did:key:zSame".to_string(),
+            profile: FrontendUserProfile::default(),
+            tags: vec![],
+            added_at: "100".to_string(),
+            notes: None,
+            trust_level: None,
+            desired_hops: None,
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            syncs: vec![crate::models::FrontendSyncDescriptor {
+                write_url: "https://old.example.org/sync.php".to_string(),
+                read_url: "https://old.example.org/d".to_string(),
+                slot_id: Some(slot.clone()),
+                drop_pub: same_pub.clone(),
+                status: "active".to_string(),
+                ..Default::default()
+            }],
+        },
+    );
+    let same_notice = crate::sync_client::SyncRevocationNotice {
+        drop_pub: same_pub.clone(),
+        write_url: "https://old.example.org/sync.php".to_string(),
+        issued_at: 1000,
+        effective_at: 2000,
+        reason: Some("relocated".to_string()),
+        replacement: Some(crate::sync_client::SyncReplacementTarget {
+            write_url: "https://new.example.org/sync.php".to_string(),
+            read_url: "https://new.example.org/d".to_string(),
+            drop_pub: same_pub.clone(),
+        }),
+        signature: "00".repeat(64),
+    };
+    assert!(super::apply_revocation_notice_to_address_book(
+        &mut ab,
+        "https://old.example.org/d",
+        &same_notice,
+        2500
+    ));
+    assert_eq!(
+        ab.contacts["did:key:zSame"].syncs[0].slot_id.as_deref(),
+        Some(slot.as_str()),
+        "same-drop_pub relocation must preserve slot_id"
+    );
+
+    let mut ab_diff = crate::models::FrontendAddressBook::default();
+    ab_diff.contacts.insert(
+        "did:key:zDiff".to_string(),
+        crate::models::FrontendContact {
+            did: "did:key:zDiff".to_string(),
+            profile: FrontendUserProfile::default(),
+            tags: vec![],
+            added_at: "100".to_string(),
+            notes: None,
+            trust_level: None,
+            desired_hops: None,
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            syncs: vec![crate::models::FrontendSyncDescriptor {
+                write_url: "https://old.example.org/sync.php".to_string(),
+                read_url: "https://old.example.org/d".to_string(),
+                slot_id: Some(slot),
+                drop_pub: same_pub.clone(),
+                status: "active".to_string(),
+                ..Default::default()
+            }],
+        },
+    );
+    let diff_notice = crate::sync_client::SyncRevocationNotice {
+        replacement: Some(crate::sync_client::SyncReplacementTarget {
+            write_url: "https://other.example.org/sync.php".to_string(),
+            read_url: "https://other.example.org/d".to_string(),
+            drop_pub: other_pub,
+        }),
+        ..same_notice
+    };
+    assert!(super::apply_revocation_notice_to_address_book(
+        &mut ab_diff,
+        "https://old.example.org/d",
+        &diff_notice,
+        2500
+    ));
+    assert_eq!(
+        ab_diff.contacts["did:key:zDiff"].syncs[0].slot_id,
+        None,
+        "different-drop_pub relocation must clear slot_id"
+    );
+}

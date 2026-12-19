@@ -1960,6 +1960,17 @@ pub async fn complete_own_sync_relocation_impl(
             if let Some(lc) = updated_lifecycle {
                 batch.internal_lifecycle(lc);
             }
+            super::channel_reader::apply_verified_relocation_to_contacts_and_caches(
+                service,
+                pw,
+                &old_write_url,
+                &old_read_url,
+                &canonical_new_write,
+                &new_read_url,
+                &fresh_admin.descriptor.drop_pub,
+                sync_client::current_unix_timestamp(),
+                &mut batch,
+            );
             batch
                 .commit(state, service, pw)
                 .map_err(FrontendError::from)?;

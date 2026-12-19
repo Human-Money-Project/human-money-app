@@ -29,6 +29,201 @@ pub(crate) struct PollOutcome {
     pub discovered_wot_slot_lists: Vec<(String, String, String)>, // (read_url, slot_id, single_sd_jwt)
 }
 
+pub(crate) fn apply_verified_relocation_to_contacts_and_caches(
+    service: &mut human_money_core::app_service::AppService,
+    password: Option<&str>,
+    old_write_url: &str,
+    old_read_url: &str,
+    new_write_url: &str,
+    new_read_url: &str,
+    drop_pub: &str,
+    now_secs: u64,
+    batch: &mut ProfileBatchCommit,
+) {
+    let norm_old_write = normalize_sync_url(old_write_url);
+    let norm_old_read = normalize_sync_url(old_read_url);
+    let norm_new_write = normalize_sync_url(new_write_url);
+    let norm_new_read = normalize_sync_url(new_read_url);
+    let clean_pub = drop_pub.trim().to_ascii_lowercase();
+    if clean_pub.is_empty() || clean_pub.bytes().all(|b| b == b'0') {
+        return;
+    }
+
+    if let Ok(Some(mut ab)) = load_store_opt(service, STORE_ADDRESS_BOOK, password) {
+        let mut ab_changed = false;
+        for contact in ab.contacts.values_mut() {
+            let mut idx_to_replace: Option<(usize, FrontendSyncDescriptor)> = None;
+            let mut idx_to_remove: Option<usize> = None;
+            let already_has_new = contact.syncs.iter().any(|o| {
+                (!norm_new_read.is_empty() && normalize_sync_url(&o.read_url) == norm_new_read)
+                    || (!norm_new_write.is_empty()
+                        && normalize_sync_url(&o.write_url) == norm_new_write)
+            });
+            for (idx, ep) in contact.syncs.iter().enumerate() {
+                let matches_url = (!norm_old_read.is_empty()
+                    && normalize_sync_url(&ep.read_url) == norm_old_read)
+                    || (!norm_old_write.is_empty()
+                        && normalize_sync_url(&ep.write_url) == norm_old_write);
+                if matches_url && drop_pub_matches(&ep.drop_pub, &clean_pub) {
+                    if already_has_new {
+                        idx_to_remove = Some(idx);
+                    } else {
+                        let mut next = ep.clone();
+                        next.write_url = new_write_url.to_string();
+                        next.read_url = new_read_url.to_string();
+                        let _ = clear_revocation(&mut next, "active", now_secs);
+                        next.status = "active".to_string();
+                        next.sunset_at = None;
+                        next.revocation_reason = None;
+                        next.replacement = None;
+                        idx_to_replace = Some((idx, next));
+                    }
+                    break;
+                }
+            }
+            if let Some((idx, next)) = idx_to_replace {
+                contact.syncs[idx] = next;
+                ab_changed = true;
+            } else if let Some(rm_idx) = idx_to_remove {
+                contact.syncs.remove(rm_idx);
+                ab_changed = true;
+            }
+        }
+        if ab_changed {
+            batch.contacts(ab);
+        }
+    }
+
+    if let Ok(Some(mut poll_cache)) = load_store_opt(service, STORE_POST_POLL_CACHE, password) {
+        let mut cache_changed = false;
+        for hints in poll_cache.club_slot_discovery.values_mut() {
+            for hint in hints.iter_mut() {
+                let matches_url = (!norm_old_read.is_empty()
+                    && normalize_sync_url(&hint.descriptor.read_url) == norm_old_read)
+                    || (!norm_old_write.is_empty()
+                        && normalize_sync_url(&hint.descriptor.write_url) == norm_old_write);
+                if matches_url && drop_pub_matches(&hint.descriptor.drop_pub, &clean_pub) {
+                    hint.descriptor.write_url = new_write_url.to_string();
+                    hint.descriptor.read_url = new_read_url.to_string();
+                    hint.observed_at = now_secs;
+                    cache_changed = true;
+                }
+            }
+        }
+        if !norm_old_write.is_empty() {
+            let prefix = format!("{}|", norm_old_write);
+            let before = poll_cache.peer_post_salt_cache.len();
+            poll_cache
+                .peer_post_salt_cache
+                .retain(|k, _| !k.starts_with(&prefix));
+            if poll_cache.peer_post_salt_cache.len() != before {
+                cache_changed = true;
+            }
+        }
+        if cache_changed {
+            batch.post_poll_cache(poll_cache);
+        }
+    }
+}
+
+/// Applies a verified same-operator postbox relocation atomically across `security_policy`,
+/// own signed `SdCard`, `STORE_ADDRESS_BOOK` (preserving `slot_id`), `club_slot_discovery`,
+/// and `peer_post_salt_cache`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_verified_relocation_to_local_stores(
+    state: &AppState,
+    service: &mut human_money_core::app_service::AppService,
+    password: Option<&str>,
+    old_write_url: &str,
+    old_read_url: &str,
+    new_write_url: &str,
+    new_read_url: &str,
+    drop_pub: &str,
+    now_secs: u64,
+    batch: &mut ProfileBatchCommit,
+) -> Option<SecurityPolicy> {
+    let norm_old_write = normalize_sync_url(old_write_url);
+    let norm_old_read = normalize_sync_url(old_read_url);
+    let clean_pub = drop_pub.trim().to_ascii_lowercase();
+    if clean_pub.is_empty() || clean_pub.bytes().all(|b| b == b'0') {
+        return None;
+    }
+
+    let mut updated_policy_local = None;
+    if let Ok(mut fresh_policy) = state.get_or_load_security_policy(service, password) {
+        let mut policy_changed = false;
+        for d in &mut fresh_policy.market_selected_syncs {
+            let matches_url = (!norm_old_read.is_empty()
+                && normalize_sync_url(&d.read_url) == norm_old_read)
+                || (!norm_old_write.is_empty()
+                    && normalize_sync_url(&d.write_url) == norm_old_write);
+            if matches_url && drop_pub_matches(&d.drop_pub, &clean_pub) {
+                log::info!(
+                    "Auto-migrated relocated same-operator sync endpoint {} -> {}",
+                    d.write_url,
+                    new_write_url
+                );
+                d.write_url = new_write_url.to_string();
+                d.read_url = new_read_url.to_string();
+                let _ = clear_revocation(d, "active", now_secs);
+                d.status = "active".to_string();
+                d.sunset_at = None;
+                d.revocation_reason = None;
+                d.replacement = None;
+                policy_changed = true;
+            }
+        }
+        for ps in &mut fresh_policy.public_syncs {
+            let matches_url = (!norm_old_read.is_empty()
+                && normalize_sync_url(&ps.read_url) == norm_old_read)
+                || (!norm_old_write.is_empty()
+                    && normalize_sync_url(&ps.write_url) == norm_old_write);
+            if matches_url && drop_pub_matches(&ps.drop_pub, &clean_pub) {
+                ps.write_url = new_write_url.to_string();
+                ps.read_url = new_read_url.to_string();
+                ps.enabled = true;
+                let fallback = if ps.authorized_channels.is_empty() {
+                    "pending_auth"
+                } else {
+                    "active"
+                };
+                let _ = clear_revocation(ps, fallback, now_secs);
+                ps.status = fallback.to_string();
+                ps.sunset_at = None;
+                ps.revocation_reason = None;
+                ps.replacement = None;
+                policy_changed = true;
+            }
+        }
+        if policy_changed {
+            if let Some(prof) = super::admin::build_resigned_own_card_profile_for_policy(
+                state,
+                service,
+                &fresh_policy,
+                password,
+            ) {
+                batch.own_market_profile(prof);
+            }
+            updated_policy_local = Some(fresh_policy.clone());
+            batch.security_policy(fresh_policy);
+        }
+    }
+
+    apply_verified_relocation_to_contacts_and_caches(
+        service,
+        password,
+        old_write_url,
+        old_read_url,
+        new_write_url,
+        new_read_url,
+        &clean_pub,
+        now_secs,
+        batch,
+    );
+
+    updated_policy_local
+}
+
 pub(crate) fn channel_max_bytes_key(write_url: &str, channel: &str) -> String {
     format!("{}:{}", normalize_sync_url(write_url), channel)
 }
@@ -265,7 +460,20 @@ pub(crate) async fn check_revocations(
                     let mut batch = ProfileBatchCommit::new();
                     let mut updated_policy_local: Option<SecurityPolicy> = None;
 
-                    if let Ok(mut fresh_policy) =
+                    if let Some((ref new_w, ref new_r)) = verified_relocation {
+                        updated_policy_local = apply_verified_relocation_to_local_stores(
+                            state,
+                            service,
+                            password,
+                            &norm_write,
+                            &norm_target,
+                            new_w,
+                            new_r,
+                            &notice.drop_pub,
+                            now_secs,
+                            &mut batch,
+                        );
+                    } else if let Ok(mut fresh_policy) =
                         state.get_or_load_security_policy(service, password)
                     {
                         let mut policy_changed = false;
@@ -273,30 +481,15 @@ pub(crate) async fn check_revocations(
                             if normalize_sync_url(&d.read_url) == norm_target
                                 && drop_pub_matches(&d.drop_pub, &notice.drop_pub)
                             {
-                                if let Some((ref new_w, ref new_r)) = verified_relocation {
-                                    log::info!(
-                                        "Auto-migrated relocated same-operator sync endpoint {} -> {}",
-                                        d.write_url,
-                                        new_w
-                                    );
-                                    d.write_url = new_w.clone();
-                                    d.read_url = new_r.clone();
-                                    let _ = clear_revocation(d, "active", now_secs);
-                                    d.status = "active".to_string();
-                                    d.sunset_at = None;
-                                    d.revocation_reason = None;
-                                    d.replacement = None;
-                                } else {
-                                    let was_dep_or_rev = crate::services::sync_endpoints::is_endpoint_deprecating(&d.status)
-                                        || is_endpoint_revoked(&d.status);
-                                    apply_revocation_notice(d, &notice, now_secs);
-                                    if !was_dep_or_rev
-                                        && crate::services::sync_endpoints::is_endpoint_deprecating(&d.status)
-                                    {
-                                        newly_deprecating = true;
-                                    }
-                                    revoked_own_syncs.push(d.clone());
+                                let was_dep_or_rev = crate::services::sync_endpoints::is_endpoint_deprecating(&d.status)
+                                    || is_endpoint_revoked(&d.status);
+                                apply_revocation_notice(d, &notice, now_secs);
+                                if !was_dep_or_rev
+                                    && crate::services::sync_endpoints::is_endpoint_deprecating(&d.status)
+                                {
+                                    newly_deprecating = true;
                                 }
+                                revoked_own_syncs.push(d.clone());
                                 policy_changed = true;
                             }
                         }
@@ -304,44 +497,28 @@ pub(crate) async fn check_revocations(
                             if normalize_sync_url(&ps.read_url) == norm_target
                                 && drop_pub_matches(&ps.drop_pub, &notice.drop_pub)
                             {
-                                if let Some((ref new_w, ref new_r)) = verified_relocation {
-                                    ps.write_url = new_w.clone();
-                                    ps.read_url = new_r.clone();
-                                    ps.enabled = true;
-                                    let fallback = if ps.authorized_channels.is_empty() {
-                                        "pending_auth"
-                                    } else {
-                                        "active"
-                                    };
-                                    let _ = clear_revocation(ps, fallback, now_secs);
-                                    ps.status = fallback.to_string();
-                                    ps.sunset_at = None;
-                                    ps.revocation_reason = None;
-                                    ps.replacement = None;
-                                } else {
-                                    let was_dep_or_rev = crate::services::sync_endpoints::is_endpoint_deprecating(&ps.status)
-                                        || is_endpoint_revoked(&ps.status);
-                                    apply_revocation_notice(ps, &notice, now_secs);
-                                    if !was_dep_or_rev
-                                        && crate::services::sync_endpoints::is_endpoint_deprecating(&ps.status)
-                                    {
-                                        newly_deprecating = true;
-                                    }
-                                    if is_endpoint_revoked(&ps.status) {
-                                        ps.enabled = false;
-                                    }
-                                    revoked_own_syncs.push(FrontendSyncDescriptor {
-                                        write_url: ps.write_url.clone(),
-                                        read_url: ps.read_url.clone(),
-                                        slot_id: None,
-                                        drop_pub: ps.drop_pub.clone(),
-                                        status: ps.status.clone(),
-                                        sunset_at: ps.sunset_at,
-                                        revocation_reason: ps.revocation_reason.clone(),
-                                        replacement: ps.replacement.clone(),
-                                        ..Default::default()
-                                    });
+                                let was_dep_or_rev = crate::services::sync_endpoints::is_endpoint_deprecating(&ps.status)
+                                    || is_endpoint_revoked(&ps.status);
+                                apply_revocation_notice(ps, &notice, now_secs);
+                                if !was_dep_or_rev
+                                    && crate::services::sync_endpoints::is_endpoint_deprecating(&ps.status)
+                                {
+                                    newly_deprecating = true;
                                 }
+                                if is_endpoint_revoked(&ps.status) {
+                                    ps.enabled = false;
+                                }
+                                revoked_own_syncs.push(FrontendSyncDescriptor {
+                                    write_url: ps.write_url.clone(),
+                                    read_url: ps.read_url.clone(),
+                                    slot_id: None,
+                                    drop_pub: ps.drop_pub.clone(),
+                                    status: ps.status.clone(),
+                                    sunset_at: ps.sunset_at,
+                                    revocation_reason: ps.revocation_reason.clone(),
+                                    replacement: ps.replacement.clone(),
+                                    ..Default::default()
+                                });
                                 policy_changed = true;
                             }
                         }
@@ -378,23 +555,25 @@ pub(crate) async fn check_revocations(
                         }
                     }
 
-                    match load_store_opt(service, STORE_ADDRESS_BOOK, password) {
-                        Ok(Some(mut ab)) => {
-                            if apply_revocation_notice_to_address_book(
-                                &mut ab,
-                                &norm_target,
-                                &notice,
-                                now_secs,
-                            ) {
-                                batch.contacts(ab);
+                    if verified_relocation.is_none() {
+                        match load_store_opt(service, STORE_ADDRESS_BOOK, password) {
+                            Ok(Some(mut ab)) => {
+                                if apply_revocation_notice_to_address_book(
+                                    &mut ab,
+                                    &norm_target,
+                                    &notice,
+                                    now_secs,
+                                ) {
+                                    batch.contacts(ab);
+                                }
                             }
-                        }
-                        Ok(None) => {}
-                        Err(e) => {
-                            log::warn!(
-                                "Failed to load address book during revocation check: {}",
-                                e
-                            );
+                            Ok(None) => {}
+                            Err(e) => {
+                                log::warn!(
+                                    "Failed to load address book during revocation check: {}",
+                                    e
+                                );
+                            }
                         }
                     }
 

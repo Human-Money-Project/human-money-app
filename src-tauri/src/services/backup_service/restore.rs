@@ -149,6 +149,7 @@ pub(crate) async fn finalize_restored_wallet_and_reconcile_l2(
     tmp_restore_dir: &Path,
     state: &AppState,
     app_opt: Option<&tauri::AppHandle>,
+    resolved_sync_targets: Option<&[crate::models::ResolvedSyncTargetDto]>,
 ) -> Result<(FrontendRestoreOutcomeDto, crate::session::SessionToken), FrontendError> {
     let mut replace_lock = replace_folder_name
         .map(|old_folder| state.acquire_profile_lock(old_folder))
@@ -256,6 +257,16 @@ pub(crate) async fn finalize_restored_wallet_and_reconcile_l2(
     let restored_standards_count =
         restore_custom_standards_to_dir(standards_dir, &custom_standards)?;
 
+    if let Some(targets) = resolved_sync_targets.filter(|t| !t.is_empty()) {
+        apply_verified_resolved_sync_targets_before_reconcile(
+            state,
+            &restored_session,
+            new_password,
+            targets,
+        )
+        .await;
+    }
+
     let filter_ids = (!outcome.voucher_ids_to_check.is_empty())
         .then_some(outcome.voucher_ids_to_check.as_slice());
     let summary = crate::services::l2_anchor_service::reconcile_vouchers_via_static_locks(
@@ -350,6 +361,7 @@ pub(crate) async fn restore_wallet_backup_impl(
     new_password: &str,
     local_instance_id: String,
     replace_folder_name: Option<&str>,
+    resolved_sync_targets: Option<&[crate::models::ResolvedSyncTargetDto]>,
     state: &AppState,
     app: &tauri::AppHandle,
 ) -> Result<FrontendRestoreOutcomeDto, FrontendError> {
@@ -388,9 +400,121 @@ pub(crate) async fn restore_wallet_backup_impl(
         &tmp_restore_dir,
         state,
         Some(app),
+        resolved_sync_targets,
     )
     .await?;
     Ok(outcome)
+}
+
+async fn apply_verified_resolved_sync_targets_before_reconcile(
+    state: &AppState,
+    session: &crate::session::SessionToken,
+    password: &str,
+    resolved_targets: &[crate::models::ResolvedSyncTargetDto],
+) {
+    let candidates: Vec<(String, String, String, String, String)> = match state.with_session(
+        session,
+        |service| {
+            let Ok(policy) = state.get_or_load_security_policy(service, Some(password)) else {
+                return Ok(Vec::new());
+            };
+            let mut out = Vec::new();
+            for tgt in resolved_targets {
+                let dp = tgt.drop_pub.trim().to_ascii_lowercase();
+                if dp.len() != 64 || dp.bytes().all(|b| b == b'0') {
+                    continue;
+                }
+                let new_w = crate::services::common::normalize_sync_url(&tgt.write_url);
+                let new_r = crate::services::common::normalize_sync_url(&tgt.read_url);
+                if new_w.is_empty() || new_r.is_empty() {
+                    continue;
+                }
+                for d in &policy.market_selected_syncs {
+                    if crate::services::sync_endpoints::drop_pub_matches(&d.drop_pub, &dp)
+                        && (crate::services::common::normalize_sync_url(&d.write_url) != new_w
+                            || crate::services::common::normalize_sync_url(&d.read_url) != new_r)
+                    {
+                        out.push((
+                            d.write_url.clone(),
+                            d.read_url.clone(),
+                            tgt.write_url.clone(),
+                            tgt.read_url.clone(),
+                            dp.clone(),
+                        ));
+                    }
+                }
+                for ps in &policy.public_syncs {
+                    if crate::services::sync_endpoints::drop_pub_matches(&ps.drop_pub, &dp)
+                        && (crate::services::common::normalize_sync_url(&ps.write_url) != new_w
+                            || crate::services::common::normalize_sync_url(&ps.read_url) != new_r)
+                    {
+                        out.push((
+                            ps.write_url.clone(),
+                            ps.read_url.clone(),
+                            tgt.write_url.clone(),
+                            tgt.read_url.clone(),
+                            dp.clone(),
+                        ));
+                    }
+                }
+            }
+            Ok(out)
+        },
+    ) {
+        Ok(Some(list)) => list,
+        _ => return,
+    };
+
+    if candidates.is_empty() {
+        return;
+    }
+
+    let client = crate::sync_client::create_sync_probe_client();
+    let now_secs = crate::sync_client::current_unix_timestamp();
+    let mut verified_updates = Vec::new();
+    for (old_w, old_r, new_w, new_r, dp) in candidates {
+        if crate::sync_client::validate_sync_url(&new_w).is_err()
+            || crate::sync_client::validate_sync_read_url(&new_r).is_err()
+        {
+            continue;
+        }
+        let Ok(Ok(info)) = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            crate::sync_client::fetch_sync_info(&client, &new_w),
+        )
+        .await
+        else {
+            continue;
+        };
+        if info.revocation.is_some()
+            || !crate::services::sync_endpoints::drop_pub_matches(&dp, &info.drop_pub)
+        {
+            continue;
+        }
+        verified_updates.push((old_w, old_r, new_w, new_r, dp));
+    }
+
+    if !verified_updates.is_empty() {
+        let _ = state.with_session(session, |service| {
+            let mut batch = crate::state::ProfileBatchCommit::new();
+            for (old_w, old_r, new_w, new_r, dp) in &verified_updates {
+                let _ = crate::services::sync_engine::apply_verified_relocation_to_local_stores(
+                    state,
+                    service,
+                    Some(password),
+                    old_w,
+                    old_r,
+                    new_w,
+                    new_r,
+                    dp,
+                    now_secs,
+                    &mut batch,
+                );
+            }
+            let _ = batch.commit(state, service, Some(password));
+            Ok(())
+        });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

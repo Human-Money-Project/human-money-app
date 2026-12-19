@@ -378,6 +378,7 @@ async fn complete_found_sync_backup(
         tmp_restore_dir,
         state,
         app_opt,
+        None,
     )
     .await
     {

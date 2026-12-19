@@ -181,7 +181,7 @@ pub struct StoredPostPollCache {
     #[serde(default)]
     pub inbox_etags_by_write_url: std::collections::BTreeMap<String, String>,
     #[serde(default)]
-    pub club_slot_discovery: std::collections::BTreeMap<String, StoredClubSlotHint>,
+    pub club_slot_discovery: std::collections::BTreeMap<String, Vec<StoredClubSlotHint>>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]

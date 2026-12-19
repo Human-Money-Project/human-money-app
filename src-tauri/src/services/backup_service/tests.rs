@@ -436,6 +436,7 @@ async fn export_and_finalize_restore_for_test(
         &base_dir.join(format!("{tag}_tmp")),
         &state,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -2143,6 +2144,7 @@ async fn test_replace_local_profile_and_reset_password_via_backup() {
         &tmp_restore_dir,
         &state,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -2664,6 +2666,7 @@ async fn s07_f7_f8_restore_rejects_metadata_spoof_replace_and_preserves_unrelate
         &tmp_restore_dir,
         &state,
         None,
+        None,
     )
     .await
     .expect_err("S07-F7: replacing another user's folder via poisoned profile_metadata.json must fail closed");
@@ -2694,6 +2697,7 @@ async fn s07_f7_f8_restore_rejects_metadata_spoof_replace_and_preserves_unrelate
         &standards_dir,
         &tmp_restore_dir,
         &state,
+        None,
         None,
     )
     .await;

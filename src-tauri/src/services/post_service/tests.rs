@@ -8004,3 +8004,88 @@ async fn flush_post_slots_prunes_deposited_control_entry_and_records_tombstone()
         "pruned Control entry must record its tag16 tombstone"
     );
 }
+
+#[test]
+fn club_slot_discovery_supports_multi_hint_vec_roundtrip() {
+    let mut cache = crate::state::StoredPostPollCache::default();
+    let hints = vec![
+        crate::state::StoredClubSlotHint {
+            did: "carol:test".to_string(),
+            descriptor: humoco_market::DropDescriptor {
+                write_url: "https://pb1-new.example/sync".to_string(),
+                read_url: "https://pb1-new.example/d".to_string(),
+                slot_id: Some("11".repeat(32)),
+                drop_pub: "aa".repeat(32),
+            },
+            observed_at: 200,
+        },
+        crate::state::StoredClubSlotHint {
+            did: "carol:test".to_string(),
+            descriptor: humoco_market::DropDescriptor {
+                write_url: "https://pb2.example/sync".to_string(),
+                read_url: "https://pb2.example/d".to_string(),
+                slot_id: Some("22".repeat(32)),
+                drop_pub: "bb".repeat(32),
+            },
+            observed_at: 100,
+        },
+    ];
+    cache
+        .club_slot_discovery
+        .insert("carol:test".to_string(), hints);
+    let json = serde_json::to_vec(&cache).expect("serialize poll cache");
+    let decoded: crate::state::StoredPostPollCache =
+        serde_json::from_slice(&json).expect("deserialize poll cache");
+    assert_eq!(decoded.club_slot_discovery["carol:test"].len(), 2);
+    assert_eq!(
+        decoded.club_slot_discovery["carol:test"][0]
+            .descriptor
+            .write_url,
+        "https://pb1-new.example/sync"
+    );
+    assert_eq!(
+        decoded.club_slot_discovery["carol:test"][1]
+            .descriptor
+            .write_url,
+        "https://pb2.example/sync"
+    );
+}
+
+#[tokio::test]
+async fn try_follow_post_410_relocation_rejects_forged_drop_pub() {
+    let client = crate::sync_client::create_sync_http_client();
+    let old_target = humoco_market::DropDescriptor {
+        write_url: "https://old.example/sync".to_string(),
+        read_url: "https://old.example/d".to_string(),
+        slot_id: Some("11".repeat(32)),
+        drop_pub: "aa".repeat(32),
+    };
+    let forged = crate::sync_client::SyncRevocationNotice {
+        drop_pub: "ff".repeat(32), // forged mismatch!
+        write_url: "https://old.example/sync".to_string(),
+        issued_at: 1_750_000_000,
+        effective_at: 1_750_000_000,
+        reason: Some("hijack".to_string()),
+        replacement: Some(crate::sync_client::SyncReplacementTarget {
+            write_url: "https://evil.example/sync".to_string(),
+            read_url: "https://evil.example/d".to_string(),
+            drop_pub: "aa".repeat(32),
+        }),
+        signature: "00".repeat(64),
+    };
+    let sk = ed25519_dalek::SigningKey::from_bytes(&[0x33; 32]);
+    let pk = sk.verifying_key();
+    let res = super::outbox::try_follow_post_410_relocation(
+        &client,
+        &old_target,
+        &forged,
+        &"11".repeat(32),
+        None,
+        None,
+        &sk,
+        &pk,
+        &[0x01; 16],
+    )
+    .await;
+    assert!(res.is_none(), "forged drop_pub 410 notice must be rejected");
+}

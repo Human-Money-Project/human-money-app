@@ -19,6 +19,7 @@ pub use card_sync::{
     discover_available_syncs_impl, probe_contact_syncs_impl, set_selected_upload_syncs_impl,
     set_selected_upload_syncs_with_options_impl,
 };
+pub(crate) use channel_reader::apply_verified_relocation_to_local_stores;
 pub use channel_reader::{
     delete_public_sync_account_impl, probe_public_sync_impl, remove_public_sync_impl,
     save_public_sync_impl,
@@ -524,8 +525,25 @@ pub async fn sync_market_channels_with_options(
                         },
                         observed_at: now_secs,
                     };
-                    if poll_cache.club_slot_discovery.get(&can_did) != Some(&hint) {
-                        poll_cache.club_slot_discovery.insert(can_did, hint);
+                    let norm_write = normalize_sync_url(&hint.descriptor.write_url);
+                    let entry_vec = poll_cache
+                        .club_slot_discovery
+                        .entry(can_did)
+                        .or_default();
+                    let prev_vec = entry_vec.clone();
+                    if let Some(existing) = entry_vec
+                        .iter_mut()
+                        .find(|h| normalize_sync_url(&h.descriptor.write_url) == norm_write)
+                    {
+                        if existing != &hint {
+                            *existing = hint;
+                        }
+                    } else {
+                        entry_vec.push(hint);
+                    }
+                    entry_vec.sort_by(|a, b| b.observed_at.cmp(&a.observed_at));
+                    entry_vec.truncate(3);
+                    if *entry_vec != prev_vec {
                         cache_dirty = true;
                     }
                 }
@@ -533,7 +551,7 @@ pub async fn sync_market_channels_with_options(
                     if let Some(oldest_key) = poll_cache
                         .club_slot_discovery
                         .iter()
-                        .min_by_key(|(_, v)| v.observed_at)
+                        .min_by_key(|(_, v)| v.iter().map(|h| h.observed_at).max().unwrap_or(0))
                         .map(|(k, _)| k.clone())
                     {
                         poll_cache.club_slot_discovery.remove(&oldest_key);

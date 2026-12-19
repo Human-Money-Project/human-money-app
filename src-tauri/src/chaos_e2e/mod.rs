@@ -2050,6 +2050,7 @@ impl ChaosUniverse {
             &tmp_restore_dir,
             &dev_b_state,
             None,
+            None,
         )
         .await;
 
