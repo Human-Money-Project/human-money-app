@@ -186,10 +186,12 @@ describe('SyncServiceSettingsCard Component', () => {
     it('toggles channel switch and calls settingsService.patchUiPreferences', async () => {
         const onUpdated = vi.fn();
         render(
-            <SyncServiceSettingsCard
-                config={createDefaultConfig()}
-                onConfigUpdated={onUpdated}
-            />
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard
+                    config={createDefaultConfig()}
+                    onConfigUpdated={onUpdated}
+                />
+            </UiModeProvider>
         );
 
         const mailboxToggle = screen.getByLabelText(/Postfach aktivieren|postbox/i);
@@ -1014,10 +1016,12 @@ describe('SyncServiceSettingsCard Component', () => {
         setSelectedMock.mockResolvedValue([]);
 
         render(
-            <SyncServiceSettingsCard
-                config={cfg}
-                onConfigUpdated={vi.fn()}
-            />
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard
+                    config={cfg}
+                    onConfigUpdated={vi.fn()}
+                />
+            </UiModeProvider>
         );
 
         await waitFor(() => {
@@ -1109,10 +1113,12 @@ describe('SyncServiceSettingsCard Component', () => {
         setSelectedMock.mockResolvedValue([]);
 
         render(
-            <SyncServiceSettingsCard
-                config={cfg}
-                onConfigUpdated={vi.fn()}
-            />
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard
+                    config={cfg}
+                    onConfigUpdated={vi.fn()}
+                />
+            </UiModeProvider>
         );
 
         await waitFor(() => {

@@ -79,13 +79,11 @@ export function CreatorSection({
                 </InfoRow>
               );
             })()}
-            <Advanced>
+            {creator.geo && creator.geo.length > 0 && (
               <InfoRow label={t('voucher.geoLabel', 'Einlöse-Region')} icon={MapPin}>
-                {creator.geo && creator.geo.length > 0
-                  ? creator.geo.map((entry) => formatGeoChipLabel(entry, t)).join(' · ')
-                  : '—'}
+                {creator.geo.map((entry) => formatGeoChipLabel(entry, t)).join(' · ')}
               </InfoRow>
-            </Advanced>
+            )}
           </div>
           <div className="space-y-6">
             <InfoRow label={t('voucher.orgCommunityLabel')} icon={Building2}>

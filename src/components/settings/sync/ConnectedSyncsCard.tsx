@@ -31,6 +31,7 @@ import { translateError } from '../../../utils/errorHelper';
 import { Button } from '../../ui/Button';
 import { Input } from '../../ui/Input';
 import { InfoHint } from '../../ui/InfoHint';
+import { Advanced } from '../../ui/Advanced';
 import { ConfirmationModal } from '../../ui/ConfirmationModal';
 import { QrScannerModal } from '../../ui/QrScannerModal';
 import { SyncChannelPanel } from './SyncChannelPanel';
@@ -40,6 +41,7 @@ import {
     ChannelSettingsState,
     SyncFeedback,
     SyncProbeResult,
+    formatAuthorizedChannels,
     getDiscoveredDropBadge,
     isSafeExternalSyncUrl,
     isSameSyncEndpoint,
@@ -238,11 +240,6 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
         <div className="space-y-6 animate-in fade-in duration-200">
             <InfoHint topic="connection" />
 
-            <SyncChannelPanel
-                channelSettings={channelSettings}
-                onChannelSettingChange={onChannelSettingChange}
-            />
-
             {/* Manual Sync URL Input */}
             <div className="p-4 bg-white rounded-2xl border border-theme-subtle shadow-xs space-y-3">
                 <div>
@@ -375,17 +372,19 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                 </div>
 
                 {showResetPriority && onResetSyncPriority && (
-                    <div className="flex justify-end">
-                        <button
-                            type="button"
-                            onClick={onResetSyncPriority}
-                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-theme-primary hover:underline"
-                            data-testid="reset-sync-priority-btn"
-                        >
-                            <RotateCcw size={11} />
-                            <span>{t('settings.syncPriorityReset')}</span>
-                        </button>
-                    </div>
+                    <Advanced>
+                        <div className="flex justify-end">
+                            <button
+                                type="button"
+                                onClick={onResetSyncPriority}
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-theme-primary hover:underline"
+                                data-testid="reset-sync-priority-btn"
+                            >
+                                <RotateCcw size={11} />
+                                <span>{t('settings.syncPriorityReset')}</span>
+                            </button>
+                        </div>
+                    </Advanced>
                 )}
 
                 {unifiedList.length === 0 ? (
@@ -395,11 +394,19 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                 ) : (
                     <div className="space-y-2">
                         {unifiedList.map((drop, idx) => {
-                            const { status, badgeColor, statusText, statusTooltip } = getDiscoveredDropBadge(
+                            const expertBadge = getDiscoveredDropBadge(
                                 drop,
                                 t,
                                 isCoolingDown ? cooldownSeconds : 0,
+                                true,
                             );
+                            const simpleBadge = getDiscoveredDropBadge(
+                                drop,
+                                t,
+                                isCoolingDown ? cooldownSeconds : 0,
+                                false,
+                            );
+                            const { status } = expertBadge;
                             const displayUrl = drop.descriptor.writeUrl || drop.descriptor.readUrl;
                             const matchingPublic = resolveMatchingPublicSync(drop);
                             const isPublic = drop.kind === 'public' || matchingPublic !== null;
@@ -471,12 +478,23 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                                         {t('settings.syncBadgeTrustLevel', { level: drop.trustLevel })}
                                                     </span>
                                                 )}
-                                                <span
-                                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${badgeColor}`}
-                                                    title={statusTooltip}
+                                                <Advanced
+                                                    fallback={
+                                                        <span
+                                                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${simpleBadge.badgeColor}`}
+                                                            title={simpleBadge.statusTooltip}
+                                                        >
+                                                            {simpleBadge.statusText}
+                                                        </span>
+                                                    }
                                                 >
-                                                    {statusText}
-                                                </span>
+                                                    <span
+                                                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${expertBadge.badgeColor}`}
+                                                        title={expertBadge.statusTooltip}
+                                                    >
+                                                        {expertBadge.statusText}
+                                                    </span>
+                                                </Advanced>
                                                 {drop.quotaExceeded && (
                                                     <span
                                                         data-testid={`unified-sync-quota-badge-${idx}`}
@@ -490,11 +508,16 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                                 {formatShortSyncUrl(displayUrl)}
                                             </span>
                                             {matchingPublic && (matchingPublic.authorizedChannels || []).length > 0 && (
-                                                <span className="text-[10px] text-theme-light block mt-0.5">
-                                                    {t('settings.syncPublicChannelsLabel', {
-                                                        channels: (matchingPublic.authorizedChannels || []).join(', '),
-                                                    })}
-                                                </span>
+                                                <Advanced>
+                                                    <span className="text-[10px] text-theme-light block mt-0.5">
+                                                        {t('settings.syncPublicChannelsLabel', {
+                                                            channels: formatAuthorizedChannels(
+                                                                matchingPublic.authorizedChannels || [],
+                                                                t,
+                                                            ),
+                                                        })}
+                                                    </span>
+                                                </Advanced>
                                             )}
                                             {matchingPublic && status === 'pending_auth' && (matchingPublic.authorizedChannels || []).length === 0 && (
                                                 <span className="text-[10px] text-theme-light block mt-0.5">
@@ -527,7 +550,7 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                                 </button>
                                             )}
                                             {onMoveSync && (
-                                                <>
+                                                <Advanced>
                                                     <button
                                                         type="button"
                                                         disabled={idx === 0}
@@ -548,7 +571,7 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                                     >
                                                         <ArrowDown size={13} />
                                                     </button>
-                                                </>
+                                                </Advanced>
                                             )}
                                             {canPauseToggle && (onToggleSyncPause || onToggleDiscoveredDrop || onTogglePublicDrop) && (
                                                 <Button
@@ -633,28 +656,30 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                     )}
 
                                     {matchingPublic && matchingPublic.accessPubkey && status !== 'pending_auth' && (
-                                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-theme-subtle/40 text-[11px] text-theme-light">
-                                            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                                                <code
-                                                    className="font-mono text-[10px] bg-bg-app px-1.5 py-0.5 rounded border border-theme-subtle/60 text-theme-secondary"
-                                                    data-testid={`public-sync-access-key-preview-${idx}`}
+                                        <Advanced>
+                                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-theme-subtle/40 text-[11px] text-theme-light">
+                                                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                                    <code
+                                                        className="font-mono text-[10px] bg-bg-app px-1.5 py-0.5 rounded border border-theme-subtle/60 text-theme-secondary"
+                                                        data-testid={`public-sync-access-key-preview-${idx}`}
+                                                    >
+                                                        {`${matchingPublic.accessPubkey.slice(0, 10)}…${matchingPublic.accessPubkey.slice(-6)}`}
+                                                    </code>
+                                                    <span>{t('settings.syncPublicCopyKeyHint')}</span>
+                                                </div>
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    onClick={() => handleCopyKey(matchingPublic)}
+                                                    data-testid={`public-sync-copy-key-active-${idx}`}
+                                                    className="gap-1.5 text-[11px] h-7 px-2.5 shrink-0"
                                                 >
-                                                    {`${matchingPublic.accessPubkey.slice(0, 10)}…${matchingPublic.accessPubkey.slice(-6)}`}
-                                                </code>
-                                                <span>{t('settings.syncPublicCopyKeyHint')}</span>
+                                                    {isCopied ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+                                                    <span>{t('settings.syncPublicCopyKey')}</span>
+                                                </Button>
                                             </div>
-                                            <Button
-                                                type="button"
-                                                variant="outline"
-                                                size="sm"
-                                                onClick={() => handleCopyKey(matchingPublic)}
-                                                data-testid={`public-sync-copy-key-active-${idx}`}
-                                                className="gap-1.5 text-[11px] h-7 px-2.5 shrink-0"
-                                            >
-                                                {isCopied ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
-                                                <span>{t('settings.syncPublicCopyKey')}</span>
-                                            </Button>
-                                        </div>
+                                        </Advanced>
                                     )}
 
                                     {!matchingPublic && !drop.isAuthorized && hasRegisterUrl && (
@@ -711,6 +736,13 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                     </div>
                 )}
             </div>
+
+            <Advanced>
+                <SyncChannelPanel
+                    channelSettings={channelSettings}
+                    onChannelSettingChange={onChannelSettingChange}
+                />
+            </Advanced>
 
             <ConfirmationModal
                 isOpen={pendingPublicDelete !== null}

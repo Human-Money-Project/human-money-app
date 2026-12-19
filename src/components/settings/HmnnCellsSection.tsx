@@ -1,11 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ExternalLink, RefreshCw, ShieldAlert, Trash2, Users } from 'lucide-react';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { ExternalLink, QrCode, RefreshCw, ShieldAlert, Trash2, Users } from 'lucide-react';
 import { hmnnService, HmnnCellSummaryDto } from '../../services/hmnnService';
 import { protectCommandOptions } from '../../services/commandPolicy';
 import type { ProtectActionOptions } from '../../context/SessionContext';
 import { Button } from '../ui/Button';
+import { ConfirmationModal } from '../ui/ConfirmationModal';
+import { QrScannerModal } from '../ui/QrScannerModal';
 import { translateError } from '../../utils/errorHelper';
+import { buildCellUri, parseCellUri } from '../../utils/humocoUri';
+import { notifySyncStatusUpdated } from '../../utils/syncEvents';
+import { isSafeExternalSyncUrl } from './sync/syncHelpers';
 
 export interface HmnnCellsSectionProps {
     protectAction: <T>(
@@ -21,6 +27,8 @@ export const HmnnCellsSection: React.FC<HmnnCellsSectionProps> = ({ protectActio
     const [busyNetHex, setBusyNetHex] = useState<string | null>(null);
     const [isJoining, setIsJoining] = useState(false);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
+    const [isQrScannerOpen, setIsQrScannerOpen] = useState(false);
+    const [pendingRemoveCell, setPendingRemoveCell] = useState<HmnnCellSummaryDto | null>(null);
 
     const loadCells = useCallback(async () => {
         if (typeof hmnnService.listHmnnCells !== 'function') return;
@@ -52,11 +60,37 @@ export const HmnnCellsSection: React.FC<HmnnCellsSectionProps> = ({ protectActio
             if (added) {
                 setCells((prev) => [...prev.filter((c) => c.networkIdHex !== added.networkIdHex), added]);
                 setJoinUri('');
+                notifySyncStatusUpdated();
             }
         } catch (err) {
             setErrorMsg(translateError(err, t));
         } finally {
             setIsJoining(false);
+        }
+    };
+
+    const handleQrScan = (scanned: string) => {
+        setIsQrScannerOpen(false);
+        const trimmed = scanned.trim();
+        const parsed = parseCellUri(trimmed);
+        if (!parsed) {
+            setErrorMsg(t('settings.hmnnInvalidQrUri'));
+            return;
+        }
+        setErrorMsg(null);
+        setJoinUri(buildCellUri(parsed));
+    };
+
+    const handleOpenExternalUrl = async (url: string) => {
+        const trimmed = url.trim();
+        if (!isSafeExternalSyncUrl(trimmed)) {
+            setErrorMsg(t('settings.hmnnUnsafeExternalUrl'));
+            return;
+        }
+        try {
+            await openUrl(trimmed);
+        } catch (err) {
+            setErrorMsg(translateError(err, t));
         }
     };
 
@@ -96,7 +130,11 @@ export const HmnnCellsSection: React.FC<HmnnCellsSectionProps> = ({ protectActio
         }
     };
 
-    const handleRemove = async (networkIdHex: string) => {
+    const handleConfirmRemove = async () => {
+        const target = pendingRemoveCell;
+        if (!target) return;
+        setPendingRemoveCell(null);
+        const networkIdHex = target.networkIdHex;
         setErrorMsg(null);
         setBusyNetHex(networkIdHex);
         try {
@@ -109,6 +147,7 @@ export const HmnnCellsSection: React.FC<HmnnCellsSectionProps> = ({ protectActio
             );
             if (removed) {
                 setCells((prev) => prev.filter((c) => c.networkIdHex !== networkIdHex));
+                notifySyncStatusUpdated();
             }
         } catch (err) {
             setErrorMsg(translateError(err, t));
@@ -140,6 +179,18 @@ export const HmnnCellsSection: React.FC<HmnnCellsSectionProps> = ({ protectActio
                     data-testid="hmnn-join-uri-input"
                     className="flex-1 px-3 py-2 text-xs rounded-xl border border-theme-subtle bg-white text-theme-primary focus:outline-none focus:ring-2 focus:ring-theme-primary/20"
                 />
+                <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => setIsQrScannerOpen(true)}
+                    title={t('settings.syncScanQrBtn', 'QR-Code scannen')}
+                    aria-label={t('settings.syncScanQrBtn', 'QR-Code scannen')}
+                    data-testid="hmnn-scan-qr-btn"
+                    className="shrink-0 px-2.5"
+                >
+                    <QrCode size={15} />
+                </Button>
                 <Button
                     type="submit"
                     size="xs"
@@ -209,9 +260,11 @@ export const HmnnCellsSection: React.FC<HmnnCellsSectionProps> = ({ protectActio
                                     </button>
                                     <button
                                         type="button"
-                                        onClick={() => handleRemove(cell.networkIdHex)}
+                                        onClick={() => setPendingRemoveCell(cell)}
                                         disabled={busyNetHex === cell.networkIdHex}
                                         title={t('settings.hmnnRemoveBtn')}
+                                        aria-label={t('settings.hmnnRemoveBtn')}
+                                        data-testid={`hmnn-remove-btn-${cell.networkIdHex.slice(0, 8)}`}
                                         className="p-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 cursor-pointer"
                                     >
                                         <Trash2 size={13} />
@@ -245,26 +298,26 @@ export const HmnnCellsSection: React.FC<HmnnCellsSectionProps> = ({ protectActio
 
                                 <div className="flex items-center gap-3 text-[11px]">
                                     {cell.primaryTopupUrl && (
-                                        <a
-                                            href={cell.primaryTopupUrl}
-                                            target="_blank"
-                                            rel="noreferrer"
-                                            className="inline-flex items-center gap-1 text-theme-primary font-semibold hover:underline"
+                                        <button
+                                            type="button"
+                                            data-testid={`hmnn-topup-btn-${cell.networkIdHex.slice(0, 8)}`}
+                                            onClick={() => void handleOpenExternalUrl(cell.primaryTopupUrl!)}
+                                            className="inline-flex items-center gap-1 text-theme-primary font-semibold hover:underline cursor-pointer"
                                         >
                                             {t('settings.hmnnTopupLink')}
                                             <ExternalLink size={11} />
-                                        </a>
+                                        </button>
                                     )}
                                     {cell.primaryRegisterUrl && (
-                                        <a
-                                            href={cell.primaryRegisterUrl}
-                                            target="_blank"
-                                            rel="noreferrer"
-                                            className="inline-flex items-center gap-1 text-theme-secondary font-semibold hover:underline"
+                                        <button
+                                            type="button"
+                                            data-testid={`hmnn-register-btn-${cell.networkIdHex.slice(0, 8)}`}
+                                            onClick={() => void handleOpenExternalUrl(cell.primaryRegisterUrl!)}
+                                            className="inline-flex items-center gap-1 text-theme-secondary font-semibold hover:underline cursor-pointer"
                                         >
                                             {t('settings.hmnnRegisterLink')}
                                             <ExternalLink size={11} />
-                                        </a>
+                                        </button>
                                     )}
                                 </div>
                             </div>
@@ -272,6 +325,24 @@ export const HmnnCellsSection: React.FC<HmnnCellsSectionProps> = ({ protectActio
                     ))}
                 </div>
             )}
+
+            <QrScannerModal
+                isOpen={isQrScannerOpen}
+                onClose={() => setIsQrScannerOpen(false)}
+                onScan={handleQrScan}
+            />
+
+            <ConfirmationModal
+                isOpen={pendingRemoveCell !== null}
+                title={t('settings.hmnnRemoveConfirmTitle')}
+                description={t('settings.hmnnRemoveConfirmDesc', {
+                    name: pendingRemoveCell?.cellName ?? '',
+                })}
+                confirmVariant="danger"
+                confirmText={t('common.remove')}
+                onConfirm={() => void handleConfirmRemove()}
+                onCancel={() => setPendingRemoveCell(null)}
+            />
         </div>
     );
 };

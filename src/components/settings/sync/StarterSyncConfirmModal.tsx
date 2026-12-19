@@ -299,7 +299,7 @@ export const StarterSyncConfirmModal: React.FC<StarterSyncConfirmModalProps> = (
                         <p className="text-xs leading-relaxed">
                             {t(
                                 'settings.starterSyncModal.intro',
-                                'Für einen schnellen Einstieg kannst du dich kostenlos mit einem öffentlichen Starthilfe-Dienst verbinden. Deine Daten bleiben dabei immer vollständig verschlüsselt – der Betreiber kann nichts mitlesen.',
+                                'Für den schnellen Einstieg nutzt du ein kostenloses Starthilfe-Postfach. Deine Daten bleiben verschlüsselt — der Betreiber kann nichts mitlesen.',
                             )}
                         </p>
                         <AlertBanner
@@ -317,12 +317,12 @@ export const StarterSyncConfirmModal: React.FC<StarterSyncConfirmModalProps> = (
                                     <strong>
                                         {t(
                                             'settings.starterSyncModal.instabilityTitle',
-                                            'Instabil & nur vorübergehend:',
+                                            'Nur vorübergehend:',
                                         )}
                                     </strong>{' '}
                                     {t(
                                         'settings.starterSyncModal.instabilityBody',
-                                        'Öffentliche Dienste können jederzeit wechseln, ausfallen oder abgeschaltet werden. Der Speicher ist knapp, und Daten sowie Backups werden nach 90 Tagen ohne Nutzung automatisch gelöscht.',
+                                        'Der Dienst kann ausfallen oder abgeschaltet werden; nach 90 Tagen ohne Nutzung werden Daten und Sicherungen gelöscht.',
                                     )}
                                 </li>
                                 <li>
@@ -334,19 +334,19 @@ export const StarterSyncConfirmModal: React.FC<StarterSyncConfirmModalProps> = (
                                     </strong>{' '}
                                     {t(
                                         'settings.starterSyncModal.unknownOperatorBody',
-                                        'Du kennst die Betreiber fremder öffentlicher Dienste nicht – das kann im Alltag zu Problemen führen (z. B. unerwartete Ausfälle oder verlorene Online-Backups).',
+                                        'Du kennst den Betreiber nicht — verlasse dich für wichtige Sicherungen nicht allein darauf.',
                                     )}
                                 </li>
                                 <li>
                                     <strong>
                                         {t(
                                             'settings.starterSyncModal.communityRecTitle',
-                                            'Dringende Empfehlung – Gemeinschaftsserver nutzen:',
+                                            'Besser: Gemeinschafts-Postfach nutzen:',
                                         )}
                                     </strong>{' '}
                                     {t(
                                         'settings.starterSyncModal.communityRecBody',
-                                        'Besorge dir möglichst bald ein Online-Postfach über Freunde, deinen Verein oder eine lokale Gruppe. Solche Gemeinschaftsserver sind auf einfachem Webspace sehr leicht eingerichtet – und du musst das nicht selbst können: Frag einfach jemanden im Bekanntenkreis, der sich ein bisschen mit Webseiten auskennt. Sobald du solche Dienste nutzt, löst die App die Starthilfe ganz automatisch ab.',
+                                        'Verbinde möglichst bald ein Postfach aus deinem Verein oder Bekanntenkreis; es löst die Starthilfe automatisch ab.',
                                     )}
                                 </li>
                             </ul>

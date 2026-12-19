@@ -20,7 +20,7 @@ import {
     parseDecimalToScaledBigInt,
     sumExactDecimalStrings,
 } from '../../utils/format';
-import { base64UrlToHex64, getUnsupportedPaymentRequestVersion, parseHumocoInput } from '../../utils/humocoUri';
+import { base64UrlToHex64, getUnsupportedPaymentRequestVersion, parseHumocoInput, parsePaymentRequest } from '../../utils/humocoUri';
 import { isExactSameUserId } from '../../utils/userIdHelper';
 import { buildStandardDefinitionsToml } from './receive/receiveImportService';
 import {
@@ -67,6 +67,7 @@ export interface UseSendTransferParams {
     initialPaymentUri?: string;
     initialRecipientGeo?: string[];
     initialEphemeralWotList?: string;
+    initialPaymentRequestMsgId?: string;
 }
 
 function getVoucherStatusName(v: VoucherSummary): string {
@@ -144,6 +145,7 @@ export function useSendTransfer({
     initialPaymentUri,
     initialRecipientGeo,
     initialEphemeralWotList,
+    initialPaymentRequestMsgId,
 }: UseSendTransferParams = {}) {
     const { t } = useTranslation();
     const { protectAction, profileName } = useSession();
@@ -980,6 +982,33 @@ export function useSendTransfer({
         for (const [k, stat] of Object.entries(selectionStats)) {
             clonedStats[k] = { ...stat };
         }
+        const initialReqMeta = (() => {
+            if (!initialPaymentRequestMsgId || !initialPaymentUri) return null;
+            const parsed = parsePaymentRequest(initialPaymentUri);
+            return parsed
+                ? {
+                      msgId: initialPaymentRequestMsgId,
+                      recipientDid: parsed.to,
+                      amount: parsed.amount?.trim() || '',
+                  }
+                : null;
+        })();
+        const currentAmtTrim = state.targetAmountStr.trim().replace(',', '.');
+        const reqAmtTrim = initialReqMeta?.amount.replace(',', '.') || '';
+        const effectiveSentAmount =
+            currentAmtTrim ||
+            (Object.keys(clonedStats).length === 1
+                ? Object.values(clonedStats)[0]?.totalExact?.trim() || ''
+                : '');
+        const amountMatchesRequest =
+            !reqAmtTrim ||
+            (Boolean(effectiveSentAmount) && decimalsEqual(effectiveSentAmount, reqAmtTrim));
+        const shouldDismissPaymentRequest = Boolean(
+            initialReqMeta &&
+                isExactSameUserId(initialReqMeta.recipientDid, state.recipientId) &&
+                amountMatchesRequest,
+        );
+
         setConfirmedSnapshot({
             draftKey: currentDraftKey,
             recipientId: state.recipientId,
@@ -993,6 +1022,7 @@ export function useSendTransfer({
             recipientOpenTokenB64,
             recipientSyncs,
             roundUpSummary: activeRoundUpSummary ? { ...activeRoundUpSummary } : null,
+            sourcePaymentRequestMsgId: shouldDismissPaymentRequest ? initialReqMeta!.msgId : null,
         });
         dispatch({ type: 'TOGGLE_CONFIRM', value: true });
     };

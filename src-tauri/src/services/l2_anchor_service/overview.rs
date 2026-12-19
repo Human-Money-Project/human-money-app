@@ -64,6 +64,7 @@ fn collect_overview_servers(
     offenders: &humoco_wot::ServerOffenderList,
     own_desc_opt: Option<&humoco_market::DropDescriptor>,
     own_sunset_opt: Option<u64>,
+    required_quarter: Option<u16>,
 ) -> (Vec<FrontendLockServerItemDto>, usize) {
     let mut probe_by_write_norm: BTreeMap<String, &FrontendLockServerProbeResult> = BTreeMap::new();
     let mut probe_by_admin: BTreeMap<String, &FrontendLockServerProbeResult> = BTreeMap::new();
@@ -139,10 +140,14 @@ fn collect_overview_servers(
             lock_admin_trust_override(policy, &admin_pub)
                 != LockAdminTrustOverride::ExplicitlyDistrusted
         };
-        let status = match probe_opt {
+        let max_retention_quarter = probe_opt.map(|p| p.max_retention_quarter).unwrap_or(0);
+        let mut status = match probe_opt {
             Some(p) => item_status_from_probe(p, revoked),
             None => "unreachable".to_string(),
         };
+        if status == "ok" && required_quarter.is_some_and(|rq| max_retention_quarter < rq) {
+            status = "retention_too_short".to_string();
+        }
         if status == "ok" && trusted && !revoked {
             ready_trusted_count += 1;
         }
@@ -156,7 +161,7 @@ fn collect_overview_servers(
             status,
             trusted,
             allow_pow_tickets: probe_opt.is_some_and(|p| p.allow_pow_tickets),
-            max_retention_quarter: probe_opt.map(|p| p.max_retention_quarter).unwrap_or(0),
+            max_retention_quarter,
             probed_at_secs: probe_opt.map(|p| p.probed_at_secs).unwrap_or(0),
             error,
             is_starter_sync: effective_is_starter,
@@ -177,7 +182,10 @@ fn collect_overview_servers(
         let revoked = is_offender_hex(offenders, &lp, &ap);
         let trusted = !ap.is_empty()
             && lock_admin_trust_override(policy, &ap) == LockAdminTrustOverride::ExplicitlyTrusted;
-        let status = item_status_from_probe(probe, revoked);
+        let mut status = item_status_from_probe(probe, revoked);
+        if status == "ok" && required_quarter.is_some_and(|rq| probe.max_retention_quarter < rq) {
+            status = "retention_too_short".to_string();
+        }
         if status == "ok" && trusted && !revoked {
             ready_trusted_count += 1;
         }
@@ -281,6 +289,17 @@ pub(crate) fn build_lock_protection_overview_from_service(
         .ok()
         .flatten();
     let sources = collect_known_sync_sources(state, service, policy, password);
+    let required_quarter = if standard_toml.is_some() || validity_duration.is_some() {
+        let now_secs = sync_client::current_unix_timestamp();
+        required_retention_quarter(estimate_deletable_ms(
+            now_secs,
+            standard_toml,
+            validity_duration,
+        ))
+        .ok()
+    } else {
+        None
+    };
     let (servers, ready_trusted_count) = collect_overview_servers(
         &sources,
         lifecycle,
@@ -288,6 +307,7 @@ pub(crate) fn build_lock_protection_overview_from_service(
         &offenders,
         own_desc_opt.as_ref(),
         own_sunset_opt,
+        required_quarter,
     );
     let (expected_lock_pub, expected_source, has_offline_cached_anchor) =
         resolve_expected_anchor_preview(

@@ -441,21 +441,23 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
                                         </div>
 
                                         {quickContact.syncUrls.length > 0 && (
-                                            <label className="flex items-start gap-2.5 text-xs text-theme-secondary cursor-pointer select-none px-1">
-                                                <input
-                                                    type="checkbox"
-                                                    data-testid="quick-contact-allow-open-token"
-                                                    checked={allowOpenToken}
-                                                    onChange={(e) => void handleToggleAllowOpenToken(e.target.checked)}
-                                                    className="mt-0.5 rounded accent-theme-primary h-4 w-4 shrink-0"
-                                                />
-                                                <span className="font-medium leading-snug">
-                                                    {t(
-                                                        'transfer.requestPayment.allowQrOpenToken',
-                                                        'Einwurf für neue Kontakte über diesen QR erlauben',
-                                                    )}
-                                                </span>
-                                            </label>
+                                            <div className="space-y-1 px-1">
+                                                <label className="flex items-start gap-2.5 text-xs text-theme-secondary cursor-pointer select-none">
+                                                    <input
+                                                        type="checkbox"
+                                                        data-testid="quick-contact-allow-open-token"
+                                                        checked={allowOpenToken}
+                                                        onChange={(e) => void handleToggleAllowOpenToken(e.target.checked)}
+                                                        className="mt-0.5 rounded accent-theme-primary h-4 w-4 shrink-0"
+                                                    />
+                                                    <span className="font-medium leading-snug">
+                                                        {t('transfer.requestPayment.allowQrOpenToken')}
+                                                    </span>
+                                                </label>
+                                                <p className="text-[11px] text-theme-light pl-6 leading-snug">
+                                                    {t('transfer.requestPayment.allowQrOpenTokenHint')}
+                                                </p>
+                                            </div>
                                         )}
 
                                         <CopyButton

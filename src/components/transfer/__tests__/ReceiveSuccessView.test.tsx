@@ -278,7 +278,7 @@ describe('ReceiveSuccessView payment evidence', () => {
 
     expect(screen.getByTestId('online-verified-badge')).toBeInTheDocument();
     expect(screen.getByTestId('online-verified-badge')).toHaveTextContent(
-      /Online geprüft|Verified online/i,
+      /Online geprüft — keine Doppelausgabe|Online verified — no double-spend/i,
     );
   });
 
@@ -857,5 +857,112 @@ describe('ReceiveSuccessView payment evidence', () => {
     const lossCard = screen.getByTestId('goods-release-card');
     expect(lossCard).toHaveTextContent(/Offline Payment|Offline-Zahlung/i);
     expect(lossCard).toHaveTextContent(/No postbox connection|Keine Verbindung/i);
+  });
+
+  it('B1 exception principle: shows calm row only for trusted third parties, warning for unknown, and never falls through on quarantined or missing trust', () => {
+    const trusted = { trustPercent: 80, isOwnVoucher: false, blockedByOffender: false, bestPathNames: ['Bob'] };
+    const own = { trustPercent: 100, isOwnVoucher: true, blockedByOffender: false, bestPathNames: [] };
+    const unknown = { trustPercent: 0, isOwnVoucher: false, blockedByOffender: false, bestPathNames: [] };
+
+    const baseDetail = {
+      localInstanceId: 'v-1',
+      voucherId: 'vid-1',
+      displayStandardName: 'Minuto',
+      unit: 'MIN',
+      amount: '10',
+    };
+
+    const { rerender } = render(
+      <UiModeProvider initialMode="simple">
+        <ReceiveSuccessView
+          payload={{
+            ...payload,
+            senderId: 'did:key:sender',
+            involvedVouchersDetails: [
+              { ...baseDetail, creatorId: 'did:key:sender', creatorName: 'Alice', trust: trusted },
+              { ...baseDetail, localInstanceId: 'v-2', creatorId: 'did:key:me', creatorName: 'Me', trust: own },
+            ],
+          }}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.queryByTestId('receive-issuer-all-trusted')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('receive-issuer-warning')).not.toBeInTheDocument();
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <ReceiveSuccessView
+          payload={{
+            ...payload,
+            senderId: 'did:key:sender',
+            involvedVouchersDetails: [
+              { ...baseDetail, creatorId: 'did:key:third', creatorName: 'Clara', trust: trusted },
+            ],
+          }}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.getByTestId('receive-issuer-all-trusted')).toBeInTheDocument();
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <ReceiveSuccessView
+          payload={{
+            ...payload,
+            senderId: 'did:key:sender',
+            involvedVouchersDetails: [
+              { ...baseDetail, creatorId: 'did:key:third', creatorName: 'Stranger', trust: unknown },
+            ],
+          }}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.getByTestId('receive-issuer-warning')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('receive-toggle-issuers-btn'));
+    expect(screen.getByTestId('receive-issuer-list')).toHaveTextContent('Stranger');
+
+    // Quarantined bundle with unknown third-party issuer MUST NOT fall through to "all trusted"
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <ReceiveSuccessView
+          payload={{
+            ...payload,
+            senderId: 'did:key:sender',
+            checkoutVerdict: {
+              outcome: 'QuarantinedConflict',
+              canReleaseGoodsAutomatically: false,
+              requiresMerchantApproval: false,
+              isGoodsReleaseAuthorized: false,
+            },
+            involvedVouchersDetails: [
+              { ...baseDetail, creatorId: 'did:key:third', creatorName: 'Stranger', trust: unknown },
+            ],
+          }}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.queryByTestId('receive-issuer-all-trusted')).not.toBeInTheDocument();
+
+    // Missing trust (undefined during fallback load) MUST NOT flash warning or all-trusted
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <ReceiveSuccessView
+          payload={{
+            ...payload,
+            senderId: 'did:key:sender',
+            involvedVouchersDetails: [
+              { ...baseDetail, creatorId: 'did:key:third', creatorName: 'Pending' },
+            ],
+          }}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.queryByTestId('receive-issuer-warning')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('receive-issuer-all-trusted')).not.toBeInTheDocument();
   });
 });

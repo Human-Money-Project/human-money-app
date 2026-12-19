@@ -198,4 +198,34 @@ describe('RenewAdModal Component', () => {
     fireEvent.click(screen.getByRole('tab', { name: /180 Tage|180 days/i }));
     expect(screen.getByText(/noch 180 Tage|180 days left/i)).toBeInTheDocument();
   });
+
+  it('disables shortening durations and blocks confirm when ad already has 180+ days left', () => {
+    const onRenew = vi.fn();
+    const { rerender } = render(
+      <RenewAdModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onRenew={onRenew}
+        ad={{ ...mockActiveAd, daysLeft: 40 }}
+      />
+    );
+    expect(screen.getByTestId('renew-duration-30')).toBeDisabled();
+    expect(screen.getByTestId('renew-duration-90')).toBeEnabled();
+
+    rerender(
+      <RenewAdModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onRenew={onRenew}
+        ad={{ ...mockActiveAd, daysLeft: 180 }}
+      />
+    );
+    expect(screen.getByTestId('renew-duration-30')).toBeDisabled();
+    expect(screen.getByTestId('renew-duration-90')).toBeDisabled();
+    expect(screen.getByTestId('renew-duration-180')).toBeDisabled();
+    const confirmBtn = screen.getByRole('button', { name: /Jetzt verlängern|Extend now/i });
+    expect(confirmBtn).toBeDisabled();
+    fireEvent.click(confirmBtn);
+    expect(onRenew).not.toHaveBeenCalled();
+  });
 });

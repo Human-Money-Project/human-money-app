@@ -131,6 +131,12 @@ pub struct FrontendInvolvedVoucherInfo {
     pub display_standard_name: String,
     pub counterparty_id: Option<String>,
     pub counterparty_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust: Option<crate::models::FrontendVoucherTrustDto>,
 }
 
 impl From<human_money_core::wallet::types::InvolvedVoucherInfo> for FrontendInvolvedVoucherInfo {
@@ -148,6 +154,9 @@ impl From<human_money_core::wallet::types::InvolvedVoucherInfo> for FrontendInvo
             display_standard_name: i.display_standard_name,
             counterparty_id: i.counterparty_id,
             counterparty_name: i.counterparty_name,
+            creator_id: None,
+            creator_name: None,
+            trust: None,
         }
     }
 }

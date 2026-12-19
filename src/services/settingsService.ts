@@ -61,7 +61,16 @@ export const settingsService = {
         return await invoke<boolean>("set_debug_logging", { enabled });
     },
 
-    getLockProtectionOverview: async (): Promise<LockProtectionOverviewDto> => {
+    getLockProtectionOverview: async (options?: {
+        standardToml?: string | null;
+        validityDuration?: string | null;
+    }): Promise<LockProtectionOverviewDto> => {
+        if (options && (options.standardToml !== undefined || options.validityDuration !== undefined)) {
+            return await invoke<LockProtectionOverviewDto>("get_lock_protection_overview", {
+                standardToml: options.standardToml ?? null,
+                validityDuration: options.validityDuration ?? null,
+            });
+        }
         return await invoke<LockProtectionOverviewDto>("get_lock_protection_overview");
     },
 

@@ -435,30 +435,11 @@ describe('AutoSyncSummaryCard', () => {
     });
   });
 
-  it('patches WiFi-only toggle and omits duplicate media auto-load selector', async () => {
-    vi.mocked(settingsService.patchUiPreferences).mockImplementation(async (patch) => ({
-      ...defaultConfig.uiPreferences,
-      ...patch,
-    }));
-    const onConfigUpdated = vi.fn();
-
-    render(<AutoSyncSummaryCard config={defaultConfig} onConfigUpdated={onConfigUpdated} />);
+  it('omits WiFi-only toggle and duplicate media auto-load selector', () => {
+    render(<AutoSyncSummaryCard config={defaultConfig} onConfigUpdated={vi.fn()} />);
 
     expect(screen.queryByTestId('settings-media-auto-load-select')).not.toBeInTheDocument();
-
-    const wifiToggle = screen.getByTestId('settings-wifi-only-toggle') as HTMLInputElement;
-    fireEvent.click(wifiToggle);
-    await waitFor(() => {
-      expect(settingsService.patchUiPreferences).toHaveBeenCalledWith(
-        { marketPollWifiOnly: true },
-        'mock-wallet-pw'
-      );
-      expect(onConfigUpdated).toHaveBeenCalledWith(
-        expect.objectContaining({
-          uiPreferences: expect.objectContaining({ marketPollWifiOnly: true }),
-        })
-      );
-    });
+    expect(screen.queryByTestId('settings-wifi-only-toggle')).not.toBeInTheDocument();
   });
 
   it('shows unreachable warning and amber indicator instead of green Connected when public sync is offline', async () => {

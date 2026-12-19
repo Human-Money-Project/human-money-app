@@ -640,10 +640,28 @@ export function VoucherDetailsView() {
                                         <p className="text-[9px] font-black uppercase text-theme-light mb-1">
                                             {t('voucher.collateralLabel')}
                                         </p>
-                                        <p className="text-xs font-bold">
-                                            {voucher.collateral?.amount
-                                                ? `${voucher.collateral.amount} ${voucher.collateral.abbreviation || voucher.collateral.unit}`
-                                                : t('voucher.noCollateral')}
+                                        <p className="text-xs font-bold" data-testid="voucher-collateral-value">
+                                            {(() => {
+                                                const assetAmount = voucher.collateral?.amount?.trim();
+                                                if (assetAmount) {
+                                                    return `${assetAmount} ${voucher.collateral?.abbreviation || voucher.collateral?.unit || ''}`.trim();
+                                                }
+                                                const allGuarantorCount = (voucher.signatures || []).filter(
+                                                    (s) => s.role?.toLowerCase() === 'guarantor',
+                                                ).length;
+                                                if (allGuarantorCount > 0) {
+                                                    return t('voucher.collateralPersonalGuaranteeCount', {
+                                                        count: allGuarantorCount,
+                                                    });
+                                                }
+                                                const collateralType =
+                                                    voucher.collateral?.collateralType ||
+                                                    matchedStandard?.immutable?.blueprint?.collateralType;
+                                                if (collateralType === 'personal_guarantee') {
+                                                    return t('voucher.collateralPersonalGuaranteePending');
+                                                }
+                                                return t('voucher.noCollateral');
+                                            })()}
                                         </p>
                                     </div>
                                 </div>
@@ -732,7 +750,21 @@ export function VoucherDetailsView() {
                 missingSignaturesSummary={guarantorProgress}
                 onCloseExportModal={() => state.setShowExportModal(false)}
                 onConfigRefresh={state.setConfig}
-                onAskSaved={state.setSavedAskFilePath}
+                onAskSaved={(res) => {
+                    if (res.path) {
+                        state.setSavedAskFilePath(res.path);
+                    } else if (res.shared) {
+                        state.setSignatureImportFeedback({
+                            type: 'success',
+                            msg: t('voucher.askSharedSuccessDesc'),
+                        });
+                    } else if (res.downloaded) {
+                        state.setSignatureImportFeedback({
+                            type: 'success',
+                            msg: t('voucher.askSavedSuccessTitle'),
+                        });
+                    }
+                }}
                 pendingSigImport={state.pendingSigImport}
                 sigContainerPassword={state.sigContainerPassword}
                 sigPasswordError={state.sigPasswordError}

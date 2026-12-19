@@ -385,8 +385,9 @@ describe('StatusChip Component', () => {
 
         fireEvent.click(screen.getByTestId('status-chip-button'));
         const protRow = screen.getByTestId('status-chip-row-protection');
-        fireEvent.click(within(protRow).getByRole('button', { name: 'Meine Gutscheine' }));
-        expect(mockNavigate).toHaveBeenCalledWith({ view: 'wallet' });
+        expect(mockNavigateToSettingsSection).not.toHaveBeenCalled();
+        fireEvent.click(within(protRow).getByRole('button', { name: 'Schutz prüfen' }));
+        expect(mockNavigateToSettingsSection).toHaveBeenCalledWith('network');
     });
 
     it('keeps manual pull-sync disabled while in-flight and prevents duplicate triggers', async () => {
@@ -821,6 +822,14 @@ describe('StatusChip Component', () => {
             publicSyncs: 0,
             hasOwnSync: false,
             lastSyncAt: Math.floor(Date.now() / 1000),
+        });
+        vi.mocked(settingsService.getLockProtectionOverview).mockResolvedValue({
+            status: 'ready',
+            readyTrustedCount: 1,
+            servers: [],
+            hasOfflineCachedAnchor: false,
+            unresolvedIntentsCount: 0,
+            pendingRestoreReconciliation: false,
         });
 
         render(<StatusChip />);

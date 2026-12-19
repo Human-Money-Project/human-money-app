@@ -28,6 +28,9 @@ export interface InvolvedVoucherInfo {
     displayStandardName: string;
     counterpartyId?: string;
     counterpartyName?: string;
+    creatorId?: string;
+    creatorName?: string;
+    trust?: VoucherTrustDto;
 }
 
 export interface SourceTransfer {

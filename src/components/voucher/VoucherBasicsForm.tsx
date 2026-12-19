@@ -11,7 +11,6 @@ import { Disclosure } from "../ui/Disclosure";
 import { VoucherStandardInfo, VoucherStandardDefinition, LockProtectionOverviewDto, LockServerItemDto } from "../../types";
 import { getStandardShortSummary } from "../../hooks/useVoucherCreation";
 import { translateSignatureRole } from "../../utils/signatureHints";
-import { NOTARY_CELL_ISSUANCE_ENABLED } from "../../utils/voucherProtection";
 
 function extractServerHost(writeUrl: string): string {
     try {
@@ -149,6 +148,9 @@ export function VoucherBasicsForm({
     const hasLiveOnline = (lockOverview?.readyTrustedCount ?? 0) > 0;
     const hasOfflineCached = Boolean(lockOverview?.hasOfflineCachedAnchor);
     const hasConfiguredTrustedPostbox = (lockOverview?.servers ?? []).some((s) => s.trusted);
+    const hasRetentionTooShortTrustedPostbox =
+        !hasLiveOnline &&
+        (lockOverview?.servers ?? []).some((s) => s.trusted && s.status === 'retention_too_short');
     const readyTrustedServers: LockServerItemDto[] = (lockOverview?.servers ?? []).filter(
         (s) => s.trusted && s.status === 'ok' && Boolean(s.lockPub?.trim())
     );
@@ -365,31 +367,6 @@ export function VoucherBasicsForm({
                                     </span>
                                 </label>
                             )}
-                            {!NOTARY_CELL_ISSUANCE_ENABLED && (
-                                <div
-                                    data-testid="lock-server-option-notary-disabled"
-                                    aria-disabled="true"
-                                    className="flex items-start gap-2 rounded-lg px-2 py-1.5 text-[11px] border border-dashed border-slate-200 bg-slate-50/40 text-slate-400 cursor-not-allowed select-none"
-                                >
-                                    <input
-                                        type="radio"
-                                        name="voucher-lock-server-choice"
-                                        checked={false}
-                                        disabled
-                                        aria-disabled="true"
-                                        readOnly
-                                        className="mt-0.5 border-slate-300 text-slate-300"
-                                    />
-                                    <div className="min-w-0 leading-snug">
-                                        <p className="font-semibold text-slate-500">
-                                            {t('voucher.basics.l2OptionNotarySoon')}
-                                        </p>
-                                        <p className="text-[10px] text-slate-400">
-                                            {t('voucher.basics.l2OptionNotarySoonDesc')}
-                                        </p>
-                                    </div>
-                                </div>
-                            )}
                         </div>
                         {(selectedLockPub || allowOfflineOnly) && onSelectedLockPubChange && (
                             <button
@@ -442,23 +419,29 @@ export function VoucherBasicsForm({
                             />
                             <div className="space-y-1 min-w-0">
                                 <p className="font-bold leading-snug">
-                                    {hasConfiguredTrustedPostbox
-                                        ? t('voucher.basics.l2AnchorUnreachableTitle')
-                                        : t('voucher.basics.l2AnchorOfflineOnlyTitle')}
+                                    {hasRetentionTooShortTrustedPostbox
+                                        ? t('voucher.basics.l2AnchorRetentionTooShortTitle')
+                                        : hasConfiguredTrustedPostbox
+                                            ? t('voucher.basics.l2AnchorUnreachableTitle')
+                                            : t('voucher.basics.l2AnchorOfflineOnlyTitle')}
                                 </p>
                                 <Advanced
                                     fallback={
                                         <p className="font-medium leading-relaxed">
-                                            {hasConfiguredTrustedPostbox
-                                                ? t('voucher.basics.l2AnchorUnreachableSimple')
-                                                : t('voucher.basics.l2AnchorOfflineOnlySimple')}
+                                            {hasRetentionTooShortTrustedPostbox
+                                                ? t('voucher.basics.l2AnchorRetentionTooShortSimple')
+                                                : hasConfiguredTrustedPostbox
+                                                    ? t('voucher.basics.l2AnchorUnreachableSimple')
+                                                    : t('voucher.basics.l2AnchorOfflineOnlySimple')}
                                         </p>
                                     }
                                 >
                                     <p className="font-medium leading-relaxed">
-                                        {hasConfiguredTrustedPostbox
-                                            ? t('voucher.basics.l2AnchorUnreachableSimple')
-                                            : t('voucher.basics.l2AnchorOfflineOnlyWarning')}
+                                        {hasRetentionTooShortTrustedPostbox
+                                            ? t('voucher.basics.l2AnchorRetentionTooShortSimple')
+                                            : hasConfiguredTrustedPostbox
+                                                ? t('voucher.basics.l2AnchorUnreachableSimple')
+                                                : t('voucher.basics.l2AnchorOfflineOnlyWarning')}
                                     </p>
                                 </Advanced>
                                 {requiresCosignatures && (
@@ -666,7 +649,7 @@ export function VoucherBasicsForm({
                                 </div>
                             );
 
-                            return (
+                            const cardNode = (
                                 <div
                                     data-testid="required-signatures-card"
                                     className="p-3.5 bg-amber-500/[0.08] border border-amber-500/20 rounded-2xl flex items-start gap-3 text-amber-900 animate-in fade-in duration-300"
@@ -682,6 +665,7 @@ export function VoucherBasicsForm({
                                     </div>
                                 </div>
                             );
+                            return minGuarantors === 0 ? <Advanced>{cardNode}</Advanced> : cardNode;
                         })()}
                     </div>
 
@@ -745,33 +729,23 @@ export function VoucherBasicsForm({
                         </button>
                     </div>
 
-                    {isTestOnlyLocked && (
-                        <p
-                            data-testid="voucher-test-only-lock-hint"
-                            className="text-[11px] font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-2xl px-3 py-2 flex items-start gap-2"
-                        >
-                            <FlaskConical size={14} className="shrink-0 mt-0.5 text-emerald-600" />
-                            <span>
-                                {t(
-                                    'voucher.mode.testOnlyStandardLocked',
-                                    'This standard is restricted to non-redeemable test vouchers.'
-                                )}
-                            </span>
-                        </p>
-                    )}
-                    
                     <div className={`p-4 rounded-3xl border text-xs font-medium leading-relaxed transition-all duration-300 shadow-sm ${
                         nonRedeemable 
                             ? 'bg-emerald-500/[0.03] border-emerald-500/20 text-emerald-800' 
                             : 'bg-rose-500/[0.03] border-rose-500/20 text-rose-800'
                     }`}>
                         {nonRedeemable ? (
-                            <div className="space-y-1 animate-in fade-in duration-350">
+                            <div
+                                className="space-y-1 animate-in fade-in duration-350"
+                                data-testid={isTestOnlyLocked ? 'voucher-test-only-lock-hint' : undefined}
+                            >
                                 <p className="font-bold flex items-center gap-1.5 text-emerald-900">
                                     <FlaskConical size={12} className="text-emerald-600" /> {t('voucher.mode.testTitle')}
                                 </p>
                                 <p className="text-emerald-700/80 leading-normal text-[11px]">
-                                    {t('voucher.mode.testDescription')}
+                                    {isTestOnlyLocked
+                                        ? t('voucher.mode.testOnlyStandardLocked')
+                                        : t('voucher.mode.testDescription')}
                                 </p>
                             </div>
                         ) : (

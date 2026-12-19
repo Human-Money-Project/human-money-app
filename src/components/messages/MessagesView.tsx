@@ -530,6 +530,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                                                     initialPaymentUri: uri,
                                                     initialRecipientGeo: req.geo,
                                                     initialEphemeralWotList: req.ephemeralWotList ?? undefined,
+                                                    initialPaymentRequestMsgId: req.msgId,
                                                 });
                                             }}
                                         >

@@ -18,6 +18,7 @@ export interface SignConfirmSnapshot {
     currency: string;
     validUntilLabel?: string | null;
     untrustedServicesCount: number;
+    isOfflineGuarantor?: boolean;
 }
 
 interface SignConfirmModalProps {
@@ -87,6 +88,18 @@ export const SignConfirmModal: React.FC<SignConfirmModalProps> = ({
                                 'voucher.signRequest.confirmTrustServicesNote',
                                 '{{count}} neue Schutz-Verbindungen werden dabei für deinen Schutz als vertrauenswürdig gespeichert.',
                                 { count: snapshot.untrustedServicesCount },
+                            )}
+                        </ConfirmSummaryCallout>
+                    )}
+
+                    {snapshot.isOfflineGuarantor && (
+                        <ConfirmSummaryCallout
+                            tone="warning"
+                            testId="sign-confirm-offline-callout"
+                        >
+                            {t(
+                                'voucher.signRequest.guarantorAnchorOfflineOnly',
+                                'Dieser Gutschein hat keinen Online-Schutz (Offline-Gutschein). Als Bürge trägst du damit ein höheres Risiko bei Doppelausgaben.',
                             )}
                         </ConfirmSummaryCallout>
                     )}

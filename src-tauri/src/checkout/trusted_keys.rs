@@ -822,16 +822,26 @@ pub(super) fn build_receive_payload_and_record(
             force_past_l2_retention,
         );
 
+    let mut frontend_involved_details: Vec<crate::models::FrontendInvolvedVoucherInfo> =
+        involved_vouchers_details
+            .into_iter()
+            .map(Into::into)
+            .collect();
+    enrich_involved_vouchers_issuer_trust(
+        state,
+        service,
+        password,
+        &opened_bundle.vouchers,
+        &mut frontend_involved_details,
+    );
+
     let payload = crate::models::ReceiveSuccessPayload {
         sender_id: opened_bundle.sender_id,
         sender_profile_name: opened_bundle.sender_profile_name,
         notes: opened_bundle.notes,
         transfer_summary: transfer_summary.into(),
         involved_vouchers: involved_vouchers_ids,
-        involved_vouchers_details: involved_vouchers_details
-            .into_iter()
-            .map(|d| d.into())
-            .collect(),
+        involved_vouchers_details: frontend_involved_details,
         verifiable_conflicts: Default::default(),
         conflict_summaries,
         l2_quorum,
@@ -848,4 +858,41 @@ pub(super) fn build_receive_payload_and_record(
     };
 
     Ok((payload, Some(record)))
+}
+
+/// Enriches receive-screen voucher details with issuer identity and live WoT trust.
+/// Call strictly AFTER piggybacked WoT lists are imported so newly learned trust paths apply.
+pub(crate) fn enrich_involved_vouchers_issuer_trust(
+    state: &AppState,
+    service: &mut human_money_core::app_service::AppService,
+    password: Option<&str>,
+    vouchers: &[human_money_core::Voucher],
+    details: &mut [crate::models::FrontendInvolvedVoucherInfo],
+) {
+    if details.is_empty() || vouchers.is_empty() {
+        return;
+    }
+    let _ = state.get_or_load_wot_register(service, password);
+    let _ = state.load_contacts(service, password);
+    let _ = service.with_wallet(|wallet| {
+        for (detail, voucher) in details.iter_mut().zip(vouchers.iter()) {
+            let creator_id_opt = voucher
+                .creator_profile
+                .id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let creator_name =
+                crate::state::format_public_profile_name(&voucher.creator_profile);
+            let trust = state.evaluate_voucher_trust(
+                wallet,
+                creator_id_opt.as_deref().unwrap_or(""),
+                &voucher.signatures,
+            );
+            detail.creator_id = creator_id_opt;
+            detail.creator_name = creator_name;
+            detail.trust = Some(trust);
+        }
+    });
 }

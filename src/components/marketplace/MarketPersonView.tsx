@@ -375,6 +375,21 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                     )}
                 </div>
 
+                {hasCardSource && !currentPerson.canForward && (
+                    <div
+                        data-testid="market-person-forward-disabled-notice"
+                        className="w-full mt-3 flex items-start gap-2 text-xs text-theme-light leading-snug"
+                    >
+                        <Info size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>
+                            {t(
+                                'marketplace.forwardMaxHopsReached',
+                                'Maximale Weiterempfehlungsstufen erreicht',
+                            )}
+                        </span>
+                    </div>
+                )}
+
                 {!currentPerson.allowInquiries && (
                     <div
                         data-testid={
@@ -382,7 +397,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                                 ? 'market-person-contacts-only-inquiries-notice'
                                 : 'market-person-inquiries-disabled-notice'
                         }
-                        className="mt-3 flex items-start gap-2 text-xs text-theme-light leading-snug"
+                        className="w-full mt-3 flex items-start gap-2 text-xs text-theme-light leading-snug"
                     >
                         <Info size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
                         <span>

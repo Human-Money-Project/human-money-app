@@ -9,6 +9,7 @@ import { logger } from "../../utils/log";
 import { translateError, translateErrorList } from "../../utils/errorHelper";
 import { ConfirmationModal } from "../ui/ConfirmationModal";
 import { Button } from "../ui/Button";
+import { Disclosure } from "../ui/Disclosure";
 import { AppConfigDto, Contact } from "../../types";
 import { canNativeShareFile, shareOrSaveBytes } from "../../utils/fileIo";
 import { normalizeUserIdInput, parseHumocoInput } from "../../utils/humocoUri";
@@ -55,7 +56,7 @@ interface ExportSigningRequestModalProps {
     protectAction: <T>(action: (password: string | null) => Promise<T>) => Promise<T | void>;
     onConfigRefresh: (config: AppConfigDto) => void;
     contacts?: Contact[];
-    onSuccess?: (savedFilePath: string) => void;
+    onSuccess?: (result: { path?: string | null; shared?: boolean; downloaded?: boolean }) => void;
     missingSignaturesSummary?: string | null;
 }
 
@@ -72,8 +73,9 @@ export function ExportSigningRequestModal({
 }: ExportSigningRequestModalProps) {
     const { t } = useTranslation();
     const [recipientId, setRecipientId] = useState("");
-    const [encryptToDid, setEncryptToDid] = useState(true);
+    const [fileOnlyMode, setFileOnlyMode] = useState(false);
     const [protectWithPassword, setProtectWithPassword] = useState(false);
+    const encryptToDid = !fileOnlyMode;
     const [exportPassword, setExportPassword] = useState("");
     const [exportPasswordConfirm, setExportPasswordConfirm] = useState("");
     const [showExportPassword, setShowExportPassword] = useState(false);
@@ -203,8 +205,12 @@ export function ExportSigningRequestModal({
                     }
                 }
 
-                if (saved.path && onSuccess) {
-                    onSuccess(saved.path);
+                if ((saved.path || saved.shared || saved.downloaded) && onSuccess) {
+                    onSuccess({
+                        path: saved.path ?? null,
+                        shared: saved.shared,
+                        downloaded: saved.downloaded,
+                    });
                 }
 
                 resetAndClose();
@@ -272,6 +278,8 @@ export function ExportSigningRequestModal({
         cardResolveGenRef.current += 1;
         setIsResolvingCard(false);
         setRecipientId("");
+        setFileOnlyMode(false);
+        setProtectWithPassword(false);
         setExportPassword("");
         setExportPasswordConfirm("");
         setExportError("");
@@ -279,12 +287,67 @@ export function ExportSigningRequestModal({
         onClose();
     };
 
+    const getContactBaseName = (c: Contact): string =>
+        [c.profile?.firstName, c.profile?.lastName]
+            .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+            .join(' ')
+            .trim() ||
+        c.profile?.organization?.trim() ||
+        '';
+
+    const contactNameCounts = new Map<string, number>();
+    const contactNameCityCounts = new Map<string, number>();
+    for (const c of availableContacts) {
+        const base = getContactBaseName(c).toLowerCase();
+        if (base) {
+            contactNameCounts.set(base, (contactNameCounts.get(base) ?? 0) + 1);
+            const city = c.profile?.address?.city?.trim().toLowerCase() ?? '';
+            const pairKey = `${base}\x00${city}`;
+            contactNameCityCounts.set(pairKey, (contactNameCityCounts.get(pairKey) ?? 0) + 1);
+        }
+    }
+
+    const formatContactOptionLabel = (c: Contact): string => {
+        const base = getContactBaseName(c);
+        const suffix = `…${c.did.slice(-6)}`;
+        if (!base) {
+            return `${t('contacts.unknownPerson', 'Unbekannte Person')} (${suffix})`;
+        }
+        if ((contactNameCounts.get(base.toLowerCase()) ?? 0) > 1) {
+            const city = c.profile?.address?.city?.trim();
+            if (city) {
+                const pairKey = `${base.toLowerCase()}\x00${city.toLowerCase()}`;
+                return (contactNameCityCounts.get(pairKey) ?? 0) > 1
+                    ? `${base} (${city}, ${suffix})`
+                    : `${base} (${city})`;
+            }
+            return `${base} (${suffix})`;
+        }
+        return base;
+    };
+
+    const matchedContactForPost = recipientId.trim()
+        ? findContactByDid(availableContacts, recipientId)
+        : undefined;
+    const hasKnownSyncCapability =
+        config === null
+            ? true
+            : matchedContactForPost
+              ? hasContactPostSync(matchedContactForPost)
+              : hasLocalPostSync(config, hasOwnSync);
+    const isPostButtonActive = Boolean(
+        encryptToDid && recipientId.trim() && hasKnownSyncCapability,
+    );
+    const fileConfirmLabel = canNativeShareFile()
+        ? t('voucher.export.shareRequest')
+        : t('voucher.export.saveFileRequest');
+
     return (
         <ConfirmationModal
             isOpen={isOpen}
             title={t('voucher.export.title')}
             description={
-                <div className="space-y-6 pt-2">
+                <div className="space-y-5 pt-2">
                     {missingSignaturesSummary && (
                         <div
                             data-testid="export-missing-signatures-summary"
@@ -293,20 +356,8 @@ export function ExportSigningRequestModal({
                             {t('voucher.signRequest.missingSummaryLabel', { summary: missingSignaturesSummary })}
                         </div>
                     )}
-                    <div className="flex items-center gap-3 p-4 bg-theme-primary/5 rounded-2xl border border-theme-primary/20">
-                        <input
-                            type="checkbox"
-                            id="wallet-encryptToDid"
-                            checked={encryptToDid}
-                            onChange={(e) => setEncryptToDid(e.target.checked)}
-                            className="h-5 w-5 rounded-lg border-theme-subtle text-theme-primary focus:ring-theme-primary transition-all"
-                        />
-                        <label htmlFor="wallet-encryptToDid" className="text-sm font-bold text-theme-secondary">
-                            {t('voucher.export.encryptForContact')}
-                        </label>
-                    </div>
 
-                    {encryptToDid ? (
+                    {!fileOnlyMode && (
                         <div className="space-y-3 animate-in slide-in-from-top-2 duration-300">
                             {availableContacts.length > 0 && (
                                 <div className="space-y-1">
@@ -326,19 +377,18 @@ export function ExportSigningRequestModal({
                                         }}
                                     >
                                         <option value="">{t('voucher.export.chooseContactPlaceholder')}</option>
-                                        {availableContacts.map(c => {
-                                            const name = [c.profile?.firstName, c.profile?.lastName].filter(Boolean).join(" ") || c.profile?.organization;
-                                            return (
-                                                <option key={c.did} value={c.did}>
-                                                    {name ? `${name} (${c.did.slice(0, 15)}...)` : c.did}
-                                                </option>
-                                            );
-                                        })}
+                                        {availableContacts.map((c) => (
+                                            <option key={c.did} value={c.did}>
+                                                {formatContactOptionLabel(c)}
+                                            </option>
+                                        ))}
                                     </select>
                                 </div>
                             )}
                             <div className="space-y-1">
-                                <label className="text-[10px] font-black text-theme-light uppercase tracking-widest px-1">{t('voucher.export.signerDid')}</label>
+                                <label className="text-[10px] font-black text-theme-light uppercase tracking-widest px-1">
+                                    {t('voucher.export.signerDid')}
+                                </label>
                                 <input
                                     type="text"
                                     value={recipientId}
@@ -377,54 +427,49 @@ export function ExportSigningRequestModal({
                                         const normalized = normalizeUserIdInput(rawVal);
                                         setRecipientId(normalized ?? rawVal);
                                     }}
-                                    placeholder={t('contacts.didPlaceholder')}
+                                    placeholder={t('voucher.export.pasteCardPlaceholder')}
                                     className="w-full px-4 py-3 border border-theme-subtle rounded-xl bg-bg-input text-theme-primary focus:outline-none focus:ring-2 focus:ring-theme-primary/20 focus:border-theme-primary shadow-inner-soft transition-all"
                                 />
                             </div>
 
-                            <div className="pt-2 space-y-1.5">
-                                {(() => {
-                                    const matchedContact = recipientId.trim()
-                                        ? findContactByDid(availableContacts, recipientId)
-                                        : undefined;
-                                    const hasKnownSyncCapability =
-                                        config === null
-                                            ? true
-                                            : matchedContact
-                                              ? hasContactPostSync(matchedContact)
-                                              : hasLocalPostSync(config, hasOwnSync);
-                                    const isPostDisabled =
-                                        !recipientId.trim() ||
-                                        isResolvingCard ||
-                                        isSendingViaPost ||
-                                        isExporting ||
-                                        !hasKnownSyncCapability;
-                                    return (
-                                        <>
-                                            <Button
-                                                type="button"
-                                                variant={recipientId.trim() && hasKnownSyncCapability ? 'primary' : 'outline'}
-                                                disabled={isPostDisabled}
-                                                onClick={handleSendSigningRequestViaPost}
-                                                data-testid="send-signing-request-post-button"
-                                                className="w-full gap-2 text-xs font-bold py-3 rounded-xl shadow-sm"
-                                            >
-                                                {isSendingViaPost ? <RefreshCw size={14} className="animate-spin" /> : <UploadCloud size={14} />}
-                                                {isSendingViaPost ? t('voucher.signRequest.sendingViaPost') : t('voucher.signRequest.sendViaPostButton')}
-                                            </Button>
-                                            {recipientId.trim() && !hasKnownSyncCapability && (
-                                                <p className="text-[11px] text-theme-light leading-snug px-1">
-                                                    {t('voucher.signRequest.sentViaPostZeroSyncs')}
-                                                </p>
-                                            )}
-                                        </>
-                                    );
-                                })()}
-                            </div>
+                            {recipientId.trim() && (
+                                <div className="pt-2 space-y-1.5">
+                                    {hasKnownSyncCapability ? (
+                                        <Button
+                                            type="button"
+                                            variant="primary"
+                                            disabled={isResolvingCard || isSendingViaPost || isExporting}
+                                            onClick={handleSendSigningRequestViaPost}
+                                            data-testid="send-signing-request-post-button"
+                                            className="w-full gap-2 text-xs font-bold py-3 rounded-xl shadow-sm"
+                                        >
+                                            {isSendingViaPost ? <RefreshCw size={14} className="animate-spin" /> : <UploadCloud size={14} />}
+                                            {isSendingViaPost ? t('voucher.signRequest.sendingViaPost') : t('voucher.signRequest.sendViaPostButton')}
+                                        </Button>
+                                    ) : (
+                                        <p className="text-[11px] text-theme-light leading-snug px-1">
+                                            {t('voucher.signRequest.sentViaPostZeroSyncs')}
+                                        </p>
+                                    )}
+                                </div>
+                            )}
                         </div>
-                    ) : (
+                    )}
 
-                        <div className="space-y-4 animate-in slide-in-from-top-2 duration-300">
+                    <Disclosure
+                        title={t('voucher.export.fileWithoutContactTitle')}
+                        open={fileOnlyMode}
+                        onOpenChange={(open) => {
+                            setFileOnlyMode(open);
+                            setExportError("");
+                        }}
+                        toggleTestId="export-file-without-contact-toggle"
+                        contentTestId="export-file-without-contact-content"
+                        className="border border-theme-subtle rounded-2xl overflow-hidden bg-white/50"
+                        buttonClassName="w-full flex items-center justify-between gap-3 p-3.5 bg-slate-50/70 hover:bg-slate-100/70 transition-colors text-left cursor-pointer text-xs font-bold text-theme-secondary"
+                        contentClassName="p-3.5 border-t border-theme-subtle bg-white"
+                    >
+                        <div className="space-y-4">
                             <div className="flex items-center gap-3 p-4 bg-theme-accent/5 rounded-2xl border border-theme-accent/20">
                                 <input
                                     type="checkbox"
@@ -472,7 +517,8 @@ export function ExportSigningRequestModal({
                                 </div>
                             )}
                         </div>
-                    )}
+                    </Disclosure>
+
                     {postSuccessMsg && (
                         <div className="p-3 bg-emerald-50 text-emerald-700 rounded-xl text-xs font-bold border border-emerald-200 flex items-center gap-2 animate-in fade-in">
                             <CheckCircle2 size={16} className="shrink-0 text-emerald-600" />
@@ -486,8 +532,8 @@ export function ExportSigningRequestModal({
                     )}
                 </div>
             }
-            confirmText={t('voucher.export.exportRequest')}
-            confirmVariant={encryptToDid && recipientId.trim() ? 'secondary' : 'primary'}
+            confirmText={fileConfirmLabel}
+            confirmVariant={isPostButtonActive ? 'secondary' : 'primary'}
             onConfirm={handleExportSigningRequest}
             onCancel={resetAndClose}
             isProcessing={isExporting}

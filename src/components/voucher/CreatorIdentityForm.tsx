@@ -533,6 +533,13 @@ export function CreatorIdentityForm({
                             )}
                         </Disclosure>
 
+                        <GeoRegionEditor
+                            geo={identity.geo || []}
+                            onChange={(nextGeo) => onIdentityChange({ ...identity, geo: nextGeo })}
+                            addressForShortcut={identity.address}
+                            compact
+                        />
+
                         {hasCompleteName && (
                             <div className="flex justify-end">
                                 <Button
@@ -550,13 +557,6 @@ export function CreatorIdentityForm({
                 )}
 
                 {renderGenderField()}
-
-                <GeoRegionEditor
-                    geo={identity.geo || []}
-                    onChange={(nextGeo) => onIdentityChange({ ...identity, geo: nextGeo })}
-                    addressForShortcut={identity.address}
-                    compact
-                />
             </div>
         </Card>
     );

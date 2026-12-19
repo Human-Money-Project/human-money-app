@@ -1580,9 +1580,9 @@ pub(crate) async fn send_wot_handshake_via_post_with_session(
     pw: Option<&str>,
     state: &AppState,
 ) -> Result<FrontendPostDepositResult, FrontendError> {
-    if proposed_level > 1 {
+    if proposed_level != 1 {
         return Err(FrontendError::from(format!(
-            "proposed_level must be 0 or 1, got {}",
+            "proposed_level must be 1, got {}",
             proposed_level
         )));
     }
@@ -1820,11 +1820,11 @@ pub async fn accept_wot_handshake_impl(
         )?
     };
 
-    if send_return_handshake {
+    if send_return_handshake && trust_level >= 1 {
         send_wot_handshake_via_post_with_session(
             &session,
             sender_did,
-            trust_level.min(1),
+            1,
             false,
             pw,
             state,

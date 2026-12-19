@@ -27,6 +27,7 @@ interface VoucherCardProps {
     onAmountChange?: (voucherId: string, amount: string, maxAmount: string) => void;
     isExpanded?: boolean;
     onToggleExpand?: (voucherId: string) => void;
+    onOpen?: (voucherId: string) => void;
     showStatus?: boolean;
     precision?: number;
     children?: React.ReactNode;
@@ -68,6 +69,7 @@ export const VoucherCard = React.memo(({
     onAmountChange,
     isExpanded = false,
     onToggleExpand,
+    onOpen,
     showStatus = true,
     precision = 2,
     children,
@@ -102,8 +104,10 @@ export const VoucherCard = React.memo(({
             onToggleSelect?.(voucher);
         } else if (onToggleExpand) {
             onToggleExpand(voucher.localInstanceId);
+        } else if (onOpen) {
+            onOpen(voucher.localInstanceId);
         }
-    }, [mode, voucher, onToggleSelect, onToggleExpand]);
+    }, [mode, voucher, onToggleSelect, onToggleExpand, onOpen]);
 
     const displayAmount = (mode === 'adjustable' && isSelected && selectedAmount !== undefined) 
         ? selectedAmount 
@@ -121,7 +125,7 @@ export const VoucherCard = React.memo(({
             <Card 
                 variant="default"
                 className={`p-0 overflow-hidden transition-all duration-500 ${
-                    isSelectable ? 'cursor-pointer hover:border-theme-primary/50' : ''
+                    isSelectable || (mode === 'view' && onOpen && !onToggleExpand) ? 'cursor-pointer hover:border-theme-primary/50' : ''
                 } ${
                     isExpanded ? 'ring-2 ring-theme-primary ring-offset-4 ring-offset-bg-app' : ''
                 } ${
@@ -255,7 +259,22 @@ export const VoucherCard = React.memo(({
                                         </Button>
                                     )}
                                     {mode === 'view' && !onToggleExpand && (
-                                        <ArrowUpRight size={20} className="text-theme-light opacity-30 group-hover:opacity-100 group-hover:translate-x-1 group-hover:-translate-y-1 transition-all" />
+                                        onOpen ? (
+                                            <button
+                                                type="button"
+                                                data-testid="voucher-card-open-btn"
+                                                aria-label={t('voucher.fullDetailsView')}
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    onOpen(voucher.localInstanceId);
+                                                }}
+                                                className="p-1.5 rounded-lg text-theme-light opacity-50 group-hover:opacity-100 group-hover:text-theme-primary hover:bg-theme-primary/10 transition-all cursor-pointer"
+                                            >
+                                                <ArrowUpRight size={20} />
+                                            </button>
+                                        ) : (
+                                            <ArrowUpRight size={20} className="text-theme-light opacity-30 group-hover:opacity-100 group-hover:translate-x-1 group-hover:-translate-y-1 transition-all" />
+                                        )
                                     )}
                                 </div>
                             )}

@@ -1,14 +1,15 @@
 import { useTranslation } from 'react-i18next';
 import type {
     Ad,
+    AppState,
     FrontendAdInput,
     FrontendMyAd,
     FrontendMyMarketProfile,
     FrontendSaveMyMarketProfileRequest,
 } from '../../types';
 import { ConfirmationModal } from '../ui/ConfirmationModal';
+import { QuickContactModal } from '../profile/QuickContactModal';
 import { AdEditorModal } from './AdEditorModal';
-import { ImportCardModal } from './ImportCardModal';
 import { ProfileCardEditor } from './ProfileCardEditor';
 import { RenewAdModal } from './RenewAdModal';
 import { ShareCardModal } from './ShareCardModal';
@@ -33,9 +34,9 @@ interface MarketplaceModalsProps {
     onSaveProfile: (req: FrontendSaveMyMarketProfileRequest) => Promise<void>;
     onCloseShareModal: () => void;
     onCloseImportModal: () => void;
-    onImportSuccess: (did?: string | null) => void;
     onCancelPublishPrompt: () => void;
     onConfirmPublishAndAd: () => Promise<void>;
+    onNavigate?: (state: AppState) => void;
 }
 
 export function MarketplaceModals({
@@ -58,9 +59,9 @@ export function MarketplaceModals({
     onSaveProfile,
     onCloseShareModal,
     onCloseImportModal,
-    onImportSuccess,
     onCancelPublishPrompt,
     onConfirmPublishAndAd,
+    onNavigate,
 }: MarketplaceModalsProps) {
     const { t } = useTranslation();
 
@@ -113,10 +114,11 @@ export function MarketplaceModals({
                 qrIsPartial={currentProfile.qrIsPartial}
             />
 
-            <ImportCardModal
+            <QuickContactModal
                 isOpen={isImportModalOpen}
                 onClose={onCloseImportModal}
-                onImportSuccess={onImportSuccess}
+                initialMode="receive"
+                onNavigate={onNavigate}
             />
 
             <ConfirmationModal

@@ -26,6 +26,7 @@ export interface SendViewProps {
     initialPaymentUri?: string;
     initialRecipientGeo?: string[];
     initialEphemeralWotList?: string;
+    initialPaymentRequestMsgId?: string;
 }
 
 export function SendView({
@@ -35,6 +36,7 @@ export function SendView({
     initialPaymentUri,
     initialRecipientGeo,
     initialEphemeralWotList,
+    initialPaymentRequestMsgId,
 }: SendViewProps = {}) {
     const { t } = useTranslation();
     const flow = useSendTransfer({
@@ -44,13 +46,20 @@ export function SendView({
         initialPaymentUri,
         initialRecipientGeo,
         initialEphemeralWotList,
+        initialPaymentRequestMsgId,
     });
     const { state, dispatch } = flow;
     const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
 
+    const needsPrivacyAction =
+        flow.detectedPrivacy === 'incompatible' ||
+        state.privacyError ||
+        (flow.detectedPrivacy === 'flexible' &&
+            Boolean(flow.appConfig) &&
+            (flow.appConfig?.securityPolicy.privacyDefault === 'ask' || state.privacyMode === null));
+
     useEffect(() => {
         if (!state.privacyError) return;
-        setMoreOptionsOpen(true);
         const timer = setTimeout(() => {
             document.getElementById('privacyMode')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
         }, 0);
@@ -212,17 +221,19 @@ export function SendView({
                         />
                     </div>
 
-                    <PrivacyToggle
-                        privacyMode={state.privacyMode}
-                        onPrivacyChange={(mode) => dispatch({ type: 'SET_PRIVACY', mode })}
-                        privacyRules={{
-                            mode: flow.detectedPrivacy,
-                            forced:
-                                flow.detectedPrivacy === 'stealth' ||
-                                flow.detectedPrivacy === 'public',
-                        }}
-                        privacyError={state.privacyError}
-                    />
+                    {needsPrivacyAction && (
+                        <PrivacyToggle
+                            privacyMode={state.privacyMode}
+                            onPrivacyChange={(mode) => dispatch({ type: 'SET_PRIVACY', mode })}
+                            privacyRules={{
+                                mode: flow.detectedPrivacy,
+                                forced:
+                                    flow.detectedPrivacy === 'stealth' ||
+                                    flow.detectedPrivacy === 'public',
+                            }}
+                            privacyError={state.privacyError}
+                        />
+                    )}
 
                     <Disclosure
                         open={moreOptionsOpen}
@@ -377,6 +388,22 @@ export function SendView({
                                         {t('transfer.openMarketplace')}
                                     </button>
                                 </div>
+                            )}
+
+                            {!needsPrivacyAction && (
+                                <Advanced>
+                                    <PrivacyToggle
+                                        privacyMode={state.privacyMode}
+                                        onPrivacyChange={(mode) => dispatch({ type: 'SET_PRIVACY', mode })}
+                                        privacyRules={{
+                                            mode: flow.detectedPrivacy,
+                                            forced:
+                                                flow.detectedPrivacy === 'stealth' ||
+                                                flow.detectedPrivacy === 'public',
+                                        }}
+                                        privacyError={state.privacyError}
+                                    />
+                                </Advanced>
                             )}
                         </div>
                     </Disclosure>

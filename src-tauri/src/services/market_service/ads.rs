@@ -540,9 +540,17 @@ pub fn renew_ad_impl(
         }
     }
 
+    let target_expires_at = now.saturating_add(duration_days.saturating_mul(86_400));
+    if target_expires_at < stored.ads[ad_idx].ad.expires_at {
+        return Err(FrontendError::with_code(
+            "error.market.renewWouldShorten",
+            "This renewal duration is shorter than the remaining lifetime of the ad.",
+        ));
+    }
+
     let ad = &mut stored.ads[ad_idx].ad;
     ad.renewed_at = Some(now);
-    ad.expires_at = now.saturating_add(duration_days.saturating_mul(86_400));
+    ad.expires_at = target_expires_at;
 
     if stored.published {
         rebuild_and_sign_own_card(&mut service, &mut stored, now, pw)?;

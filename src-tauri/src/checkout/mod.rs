@@ -27,7 +27,9 @@ pub(crate) use precommit::{
     resolve_stored_green_checkouts_live, verify_bundle_l2_precommit, PrecommitL2Verification,
     ResolvedGreenCheckout,
 };
-pub(crate) use trusted_keys::summarize_bundle_redeem_and_retention;
+pub(crate) use trusted_keys::{
+    enrich_involved_vouchers_issuer_trust, summarize_bundle_redeem_and_retention,
+};
 
 const CHECKOUT_BATCH_TIMEOUT: Duration = Duration::from_secs(4);
 

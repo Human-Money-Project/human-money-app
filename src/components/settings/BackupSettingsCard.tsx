@@ -25,7 +25,7 @@ import { translateError, translateErrorList, stringifyError } from '../../utils/
 import { logger } from '../../utils/log';
 import { BACKUP_UPDATED_EVENT, dispatchBackupUpdated } from '../../sync/syncBridge';
 import { notifySyncStatusUpdated, SYNC_STATUS_UPDATED_EVENT } from '../../utils/syncEvents';
-import { canRevealInDir, pickDirectoryPath, saveBytesToFile, shareOrSaveBytes } from '../../utils/fileIo';
+import { canRevealInDir, pickDirectoryPath, saveBytesToFile } from '../../utils/fileIo';
 import { isAndroidPlatform } from '../../utils/platform';
 import {
     Archive,
@@ -380,29 +380,16 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
             if (!prepared) return;
 
             const defaultName = `humoco-backup-${new Date().toISOString().slice(0, 10)}.hmcbackup`;
-            const saved = isAndroid
-                ? await shareOrSaveBytes(
-                      new TextEncoder().encode(prepared.exported.containerJson),
-                      {
-                          defaultFilename: defaultName,
-                          filters: [{ name: 'HuMoCo Backup', extensions: ['hmcbackup'] }],
-                          uiPreferences: config?.uiPreferences,
-                          protectAction,
-                          mimeType: 'application/json',
-                          preferShare: true,
-                          shareTitle: t('settings.exportFileButton'),
-                      },
-                  )
-                : await saveBytesToFile(
-                      new TextEncoder().encode(prepared.exported.containerJson),
-                      {
-                          defaultFilename: defaultName,
-                          filters: [{ name: 'HuMoCo Backup', extensions: ['hmcbackup'] }],
-                          uiPreferences: config?.uiPreferences,
-                          protectAction,
-                          mimeType: 'application/json',
-                      },
-                  );
+            const saved = await saveBytesToFile(
+                new TextEncoder().encode(prepared.exported.containerJson),
+                {
+                    defaultFilename: defaultName,
+                    filters: [{ name: 'HuMoCo Backup', extensions: ['hmcbackup'] }],
+                    uiPreferences: config?.uiPreferences,
+                    protectAction,
+                    mimeType: 'application/json',
+                },
+            );
             if (!saved) return;
 
             let markedExported = false;
@@ -644,10 +631,6 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
             await handleManualSyncBackup();
         } else if (syncFolder) {
             await handleSyncFolder();
-        } else if (canNavigateToSync) {
-            navigateToSyncSection();
-        } else {
-            await handleExportFile();
         }
     };
 
@@ -686,12 +669,13 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
             : t('statusChip.backupOk', 'Profil ist gesichert.');
     })();
 
-    const primaryButtonLabel =
-        hasAuthorizedPostbox && syncBackupEnabled
-            ? t('settings.syncBackupNowButton')
-            : syncFolder
-            ? t('settings.syncFolderNowButton')
-            : t('settings.setupPostboxRecommendedBtn', 'Online-Postfach einrichten');
+    const hasImmediateBackupTarget = (hasAuthorizedPostbox && syncBackupEnabled) || Boolean(syncFolder);
+    const primaryButtonIsPostbox = hasAuthorizedPostbox && syncBackupEnabled;
+    const primaryButtonIsFolder = !primaryButtonIsPostbox && Boolean(syncFolder);
+
+    const primaryButtonLabel = primaryButtonIsPostbox
+        ? t('settings.syncBackupNowButton')
+        : t('settings.syncFolderNowButton');
 
     return (
         <Card
@@ -734,25 +718,25 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                             <span className="text-sm font-bold block">{bannerTitle}</span>
                         </div>
                     </div>
-                    <Button
-                        type="button"
-                        variant="primary"
-                        data-testid="backup-now-button"
-                        onClick={handlePrimaryAction}
-                        disabled={isExporting || isSyncing || isSyncingBackup}
-                        className="shrink-0 gap-2 text-xs"
-                    >
-                        {isExporting || isSyncing || isSyncingBackup ? (
-                            <RefreshCw size={14} className="animate-spin" />
-                        ) : hasAuthorizedPostbox && syncBackupEnabled ? (
-                            <Cloud size={14} />
-                        ) : syncFolder ? (
-                            <FolderSync size={14} />
-                        ) : (
-                            <Cloud size={14} />
-                        )}
-                        <span>{primaryButtonLabel}</span>
-                    </Button>
+                    {hasImmediateBackupTarget && (
+                        <Button
+                            type="button"
+                            variant="primary"
+                            data-testid="backup-now-button"
+                            onClick={handlePrimaryAction}
+                            disabled={isExporting || isSyncing || isSyncingBackup}
+                            className="shrink-0 gap-2 text-xs"
+                        >
+                            {isExporting || isSyncing || isSyncingBackup ? (
+                                <RefreshCw size={14} className="animate-spin" />
+                            ) : primaryButtonIsPostbox ? (
+                                <Cloud size={14} />
+                            ) : (
+                                <FolderSync size={14} />
+                            )}
+                            <span>{primaryButtonLabel}</span>
+                        </Button>
+                    )}
                 </div>
 
                 {/* Tier 1: Online-Postfach (always visible at top, strongly recommended) */}
@@ -778,30 +762,6 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                         <p className="text-[11px] text-theme-light leading-relaxed">
                             {t('settings.syncBackupDesc')}
                         </p>
-
-                        {/* Stale backup / accidental double-spend risk explanation */}
-                        {(!hasAuthorizedPostbox || !syncBackupEnabled) && (
-                            <div
-                                data-testid="backup-stale-risk-warning"
-                                className="p-3 bg-amber-50/90 border border-amber-300/80 rounded-xl text-xs text-amber-950 flex items-start gap-2.5 leading-relaxed"
-                            >
-                                <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
-                                <div className="space-y-1">
-                                    <p className="font-bold">
-                                        {t(
-                                            'settings.backupStaleRiskTitle',
-                                            'Warum ein Online-Postfach dringend empfohlen wird',
-                                        )}
-                                    </p>
-                                    <p className="text-[11px]">
-                                        {t(
-                                            'settings.backupStaleRiskDesc',
-                                            'Ein Online-Postfach sichert deine Gutscheine automatisch nach jeder Zahlung außerhalb dieses Geräts und schützt dich vor veralteten Sicherungen. Wer aus Versehen einen alten Stand einspielt und einen bezahlten Gutschein erneut ausgibt, kann durch den Fälschungsschutz wie ein Betrüger dastehen. Verbinde idealerweise 2 unabhängige Online-Postfächer.',
-                                        )}
-                                    </p>
-                                </div>
-                            </div>
-                        )}
 
                         {/* Live Status Indicator */}
                         <div
@@ -935,63 +895,58 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                             </div>
                         )}
 
-                        <label className="flex items-start gap-2.5 cursor-pointer select-none pt-1">
-                            <input
-                                type="checkbox"
-                                aria-label={t('settings.syncBackupToggleLabel')}
-                                checked={syncBackupEnabled}
-                                onChange={(e) => handleToggleSyncBackup(e.target.checked)}
-                                className="mt-0.5 rounded text-theme-primary focus:ring-theme-accent"
-                            />
-                            <div className="text-xs">
-                                <span className="font-bold text-theme-secondary block">
-                                    {t('settings.syncBackupToggleLabel')}
-                                </span>
-                                <span className="text-[11px] text-theme-light block leading-relaxed">
-                                    {t('settings.syncBackupToggleDesc')}
-                                </span>
-                            </div>
-                        </label>
+                        {hasAuthorizedPostbox ? (
+                            <label className="flex items-start gap-2.5 cursor-pointer select-none pt-1">
+                                <input
+                                    type="checkbox"
+                                    aria-label={t('settings.syncBackupToggleLabel')}
+                                    checked={syncBackupEnabled}
+                                    onChange={(e) => handleToggleSyncBackup(e.target.checked)}
+                                    className="mt-0.5 rounded text-theme-primary focus:ring-theme-accent"
+                                />
+                                <div className="text-xs">
+                                    <span className="font-bold text-theme-secondary block">
+                                        {t('settings.syncBackupToggleLabel')}
+                                    </span>
+                                    <span className="text-[11px] text-theme-light block leading-relaxed">
+                                        {t('settings.syncBackupToggleDesc')}
+                                    </span>
+                                </div>
+                            </label>
+                        ) : (
+                            <p className="text-[11px] text-theme-light leading-relaxed pt-1">
+                                {t('settings.syncBackupAutoAfterConnect')}
+                            </p>
+                        )}
                     </div>
 
-                    {hasAuthorizedPostbox ? (
+                    {!hasAuthorizedPostbox && canNavigateToSync && (
                         <Button
                             type="button"
-                            onClick={handleManualSyncBackup}
-                            disabled={isSyncingBackup || !syncBackupEnabled}
-                            variant="secondary"
+                            variant="primary"
+                            data-testid="backup-setup-postbox-btn"
+                            onClick={navigateToSyncSection}
                             className="w-full flex items-center justify-center gap-2 text-xs py-2.5"
                         >
-                            {isSyncingBackup ? (
-                                <>
-                                    <RefreshCw size={14} className="animate-spin mr-2" />
-                                    {t('settings.syncing')}
-                                </>
-                            ) : (
-                                <>
-                                    <Cloud size={14} className="mr-2" />
-                                    {t('settings.syncBackupNowButton')}
-                                </>
-                            )}
+                            <Cloud size={14} />
+                            <span>
+                                {t(
+                                    'settings.setupPostboxRecommendedBtn',
+                                    'Online-Postfach einrichten',
+                                )}
+                            </span>
                         </Button>
-                    ) : (
-                        canNavigateToSync && (
-                            <Button
-                                type="button"
-                                variant="secondary"
-                                data-testid="backup-setup-postbox-btn"
-                                onClick={navigateToSyncSection}
-                                className="w-full flex items-center justify-center gap-2 text-xs py-2.5"
-                            >
-                                <Cloud size={14} />
-                                <span>
-                                    {t(
-                                        'settings.setupPostboxRecommendedBtn',
-                                        'Online-Postfach einrichten',
-                                    )}
-                                </span>
-                            </Button>
-                        )
+                    )}
+
+                    {/* Concise stale backup risk explanation below status & CTA */}
+                    {(!hasAuthorizedPostbox || !syncBackupEnabled) && (
+                        <div
+                            data-testid="backup-stale-risk-warning"
+                            className="p-2.5 bg-amber-50/90 border border-amber-300/70 rounded-xl text-[11px] text-amber-950 flex items-start gap-2 leading-relaxed"
+                        >
+                            <AlertTriangle size={14} className="text-amber-600 shrink-0 mt-0.5" />
+                            <p>{t('settings.backupStaleRiskDesc')}</p>
+                        </div>
                     )}
                 </div>
 
@@ -1053,47 +1008,55 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                             </div>
 
                             <div className="pt-2 border-t border-theme-subtle/60 space-y-1.5">
-                                <label className="flex items-start gap-2.5 cursor-pointer select-none">
-                                    <input
-                                        type="checkbox"
-                                        aria-label={t('settings.autoBackupToggleLabel')}
-                                        checked={autoBackupEnabled}
-                                        onChange={(e) => handleToggleAutoBackup(e.target.checked)}
-                                        className="mt-0.5 rounded text-theme-primary focus:ring-theme-accent"
-                                    />
-                                    <div className="text-xs">
-                                        <span className="font-bold text-theme-secondary block">
-                                            {t('settings.autoBackupToggleLabel')}
-                                        </span>
-                                        <span className="text-[11px] text-theme-light block leading-relaxed">
-                                            {protectionMode === 'custom_password'
-                                                ? t('settings.autoBackupPasswordNotice')
-                                                : t('settings.autoBackupToggleDesc')}
-                                        </span>
-                                    </div>
-                                </label>
+                                {syncFolder ? (
+                                    <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                                        <input
+                                            type="checkbox"
+                                            aria-label={t('settings.autoBackupToggleLabel')}
+                                            checked={autoBackupEnabled}
+                                            onChange={(e) => handleToggleAutoBackup(e.target.checked)}
+                                            className="mt-0.5 rounded text-theme-primary focus:ring-theme-accent"
+                                        />
+                                        <div className="text-xs">
+                                            <span className="font-bold text-theme-secondary block">
+                                                {t('settings.autoBackupToggleLabel')}
+                                            </span>
+                                            <span className="text-[11px] text-theme-light block leading-relaxed">
+                                                {protectionMode === 'custom_password'
+                                                    ? t('settings.autoBackupPasswordNotice')
+                                                    : t('settings.autoBackupToggleDesc')}
+                                            </span>
+                                        </div>
+                                    </label>
+                                ) : (
+                                    <p className="text-[11px] text-theme-light leading-relaxed">
+                                        {t('settings.autoBackupAfterFolderSelect')}
+                                    </p>
+                                )}
                             </div>
                         </div>
 
-                        <Button
-                            type="button"
-                            onClick={handleSyncFolder}
-                            disabled={isSyncing || !syncFolder}
-                            variant="outline"
-                            className="w-full flex items-center justify-center gap-2 text-xs py-2.5"
-                        >
-                            {isSyncing ? (
-                                <>
-                                    <RefreshCw size={14} className="animate-spin" />
-                                    {t('settings.syncing')}
-                                </>
-                            ) : (
-                                <>
-                                    <FolderSync size={14} />
-                                    {t('settings.syncFolderNowButton')}
-                                </>
-                            )}
-                        </Button>
+                        {syncFolder && !primaryButtonIsFolder && (
+                            <Button
+                                type="button"
+                                onClick={handleSyncFolder}
+                                disabled={isSyncing}
+                                variant="outline"
+                                className="w-full flex items-center justify-center gap-2 text-xs py-2.5"
+                            >
+                                {isSyncing ? (
+                                    <>
+                                        <RefreshCw size={14} className="animate-spin" />
+                                        {t('settings.syncing')}
+                                    </>
+                                ) : (
+                                    <>
+                                        <FolderSync size={14} />
+                                        {t('settings.syncFolderNowButton')}
+                                    </>
+                                )}
+                            </Button>
+                        )}
                     </div>
                 )}
 
@@ -1193,10 +1156,15 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
 
                     {/* Protection Mode Section */}
                     <div className="space-y-3 p-4 bg-slate-50/70 rounded-2xl border border-theme-subtle/60">
-                        <label className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1.5">
-                            <ShieldCheck size={13} className="text-theme-primary" />
-                            {t('settings.protectionModeTitle')}
-                        </label>
+                        <div className="space-y-1">
+                            <label className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1.5">
+                                <ShieldCheck size={13} className="text-theme-primary" />
+                                {t('settings.protectionModeTitle')}
+                            </label>
+                            <p className="text-[11px] text-theme-light leading-relaxed">
+                                {t('settings.protectionModeLocalOnlyHint')}
+                            </p>
+                        </div>
 
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                             <label

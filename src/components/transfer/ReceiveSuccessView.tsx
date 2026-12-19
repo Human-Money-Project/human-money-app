@@ -17,6 +17,7 @@ import { TrustBadge } from "../ui/TrustBadge";
 import { Advanced } from "../ui/Advanced";
 import { TechId } from "../ui/TechId";
 import { formatAmount as formatNumberAmount } from "../../utils/format";
+import { isExactSameUserId } from "../../utils/userIdHelper";
 import { useContactResolver } from "../../hooks/useContactResolver";
 import { ToleranceConfirmationModal } from "./receive/ToleranceConfirmationModal";
 import {
@@ -43,7 +44,9 @@ import {
     Layers,
     UserX,
     Info,
-    WifiOff
+    WifiOff,
+    ChevronDown,
+    ChevronUp
 } from "lucide-react";
 
 interface ReceiveSuccessViewProps {
@@ -69,6 +72,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
     const [confirmText, setConfirmText] = useState('');
     const [showLeavePendingConfirm, setShowLeavePendingConfirm] = useState(false);
     const [delayedRejectFeedback, setDelayedRejectFeedback] = useState<string | null>(null);
+    const [showIssuersExpanded, setShowIssuersExpanded] = useState(false);
 
     const rootRef = useRef<HTMLDivElement | null>(null);
 
@@ -78,6 +82,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
         setToleranceModal(null);
         setConfirmText('');
         setDelayedRejectFeedback(null);
+        setShowIssuersExpanded(false);
     }, [payload]);
 
     useEffect(() => {
@@ -89,22 +94,26 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
 
     useEffect(() => {
         let active = true;
-        if (activePayload.involvedVouchers && activePayload.involvedVouchers.length > 0) {
-            voucherService.getSummaries()
-                .then(summaries => {
+        const details = activePayload.involvedVouchersDetails ?? [];
+        const needsFallbackLookup =
+            (activePayload.involvedVouchers?.length ?? 0) > 0 &&
+            (details.length === 0 || details.some((d) => !d.trust));
+        if (needsFallbackLookup && typeof voucherService?.getSummaries === 'function') {
+            Promise.resolve(voucherService.getSummaries())
+                .then((summaries) => {
                     if (!active) return;
                     const map: Record<string, VoucherTrustDto> = {};
-                    for (const s of summaries) {
+                    for (const s of summaries || []) {
                         if (s.trust) {
                             map[s.localInstanceId] = s.trust;
                         }
                     }
                     setTrustByLocalId(map);
                 })
-                .catch(e => logger.error(`Failed to fetch voucher trust summaries: ${stringifyError(e)}`));
+                .catch((e) => logger.error(`Failed to fetch voucher trust summaries: ${stringifyError(e)}`));
         }
         return () => { active = false; };
-    }, [activePayload.involvedVouchers]);
+    }, [activePayload.involvedVouchers, activePayload.involvedVouchersDetails]);
 
     function formatAmount(amountStr: string): string {
         const fracLen = amountStr.includes('.') ? (amountStr.split('.')[1]?.length ?? 2) : 2;
@@ -398,7 +407,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                                 className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-extrabold shadow-xs mt-2"
                             >
                                 <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
-                                <span>{t('transfer.checkout.onlineVerifiedBadge', 'Online geprüft — Gutscheine sauber')}</span>
+                                <span>{t('transfer.checkout.onlineVerifiedBadge', 'Online geprüft — keine Doppelausgabe')}</span>
                             </div>
                         )}
                     </div>
@@ -497,32 +506,204 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                         </div>
                     </div>
 
-                    {/* Breakdown (Expert Mode) */}
-                    {activePayload.involvedVouchersDetails && activePayload.involvedVouchersDetails.length > 0 && (
-                        <Advanced>
-                            <div className="space-y-3">
-                                <span className="text-[9px] font-black uppercase tracking-widest text-theme-light flex items-center gap-1.5">
-                                    <Layers size={10} /> {t('transfer.receiveSuccess.includedVouchers', { count: activePayload.involvedVouchersDetails.length })}
-                                </span>
-                                <div className="grid grid-cols-1 gap-2">
-                                    {activePayload.involvedVouchersDetails.map((detail, index) => (
-                                        <div key={index} className="flex items-center justify-between p-3 bg-white border border-theme-subtle rounded-xl shadow-sm">
-                                            <div className="flex items-center gap-2">
-                                                <div className="w-1.5 h-1.5 rounded-full bg-theme-primary/40"></div>
-                                                <span className="text-[11px] font-bold text-theme-secondary">{detail.standardName}</span>
+                    {/* Issuer summary (Simple Mode: exception principle — calm 0/1 row by default, expandable on exception) */}
+                    {activePayload.involvedVouchersDetails &&
+                        activePayload.involvedVouchersDetails.length > 0 &&
+                        (() => {
+                            const resolveIssuerName = (detail: NonNullable<typeof activePayload.involvedVouchersDetails>[number], trust?: VoucherTrustDto): string => {
+                                if (trust?.isOwnVoucher) {
+                                    return t('voucher.trustOwn');
+                                }
+                                if (detail.creatorId) {
+                                    return resolveIdentity(detail.creatorId, detail.creatorName);
+                                }
+                                return detail.creatorName?.trim() || t('contacts.unknownPerson');
+                            };
+
+                            const entries = activePayload.involvedVouchersDetails.map((detail) => {
+                                const trust = detail.trust ?? trustByLocalId[detail.localInstanceId];
+                                const isOwn = Boolean(trust?.isOwnVoucher);
+                                const isOffender = Boolean(trust?.blockedByOffender);
+                                const isUnknown = Boolean(trust) && !isOwn && !isOffender && trust!.trustPercent <= 0;
+                                const isSender = Boolean(
+                                    activePayload.senderId &&
+                                        detail.creatorId &&
+                                        isExactSameUserId(detail.creatorId, activePayload.senderId),
+                                );
+                                return {
+                                    key: detail.creatorId?.trim() || detail.creatorName?.trim() || detail.localInstanceId,
+                                    name: resolveIssuerName(detail, trust),
+                                    trust,
+                                    isOwn,
+                                    isOffender,
+                                    isUnknown,
+                                    isSender,
+                                };
+                            });
+
+                            const offenderCount = entries.filter((e) => e.isOffender).length;
+                            const unknownCount = entries.filter((e) => e.isUnknown).length;
+                            const totalCount = entries.length;
+                            const allSameAsSenderOrOwn = entries.every((e) => e.isSender || e.isOwn);
+
+                            const dedupedMap = new Map<string, (typeof entries)[number]>();
+                            for (const entry of entries) {
+                                const prev = dedupedMap.get(entry.key);
+                                if (!prev) {
+                                    dedupedMap.set(entry.key, entry);
+                                } else if (
+                                    (entry.isOffender && !prev.isOffender) ||
+                                    (!prev.isOffender && entry.isUnknown && !prev.isUnknown) ||
+                                    (!prev.isOffender && !prev.isUnknown && (entry.trust?.trustPercent ?? 0) < (prev.trust?.trustPercent ?? 0))
+                                ) {
+                                    dedupedMap.set(entry.key, entry);
+                                }
+                            }
+                            const rank = (e: (typeof entries)[number]) =>
+                                e.isOffender ? 0 : e.isUnknown ? 1 : e.isOwn ? 3 : 2;
+                            const dedupedIssuers = Array.from(dedupedMap.values()).sort(
+                                (a, b) =>
+                                    rank(a) - rank(b) ||
+                                    (a.trust?.trustPercent ?? 0) - (b.trust?.trustPercent ?? 0),
+                            );
+
+                            const simpleIssuerNotice = (() => {
+                                if (offenderCount > 0) {
+                                    return (
+                                        <div
+                                            data-testid="receive-issuer-warning"
+                                            className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-950 space-y-2"
+                                        >
+                                            <div className="flex items-start justify-between gap-2">
+                                                <div className="flex items-start gap-2 min-w-0">
+                                                    <UserX size={16} className="text-rose-600 shrink-0 mt-0.5" />
+                                                    <p className="text-xs font-bold leading-snug">
+                                                        {totalCount === 1
+                                                            ? t('transfer.receiveSuccess.issuerOffenderSingle')
+                                                            : t('transfer.receiveSuccess.issuerOffenderPlural', {
+                                                                  count: offenderCount,
+                                                                  total: totalCount,
+                                                              })}
+                                                    </p>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    data-testid="receive-toggle-issuers-btn"
+                                                    onClick={() => setShowIssuersExpanded((v) => !v)}
+                                                    className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-800 hover:text-rose-950 shrink-0 cursor-pointer"
+                                                >
+                                                    <span>{t('transfer.receiveSuccess.showIssuersBtn')}</span>
+                                                    {showIssuersExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                                                </button>
                                             </div>
-                                            <div className="flex items-center gap-2">
-                                                <TrustBadge trust={trustByLocalId[detail.localInstanceId]} size="sm" />
-                                                <span className="text-[11px] font-black text-theme-primary">
-                                                    {detail.amount} {detail.unit}
-                                                </span>
-                                            </div>
+                                            {showIssuersExpanded && (
+                                                <div className="space-y-1.5 pt-1 border-t border-rose-200/70" data-testid="receive-issuer-list">
+                                                    {dedupedIssuers.map((issuer) => (
+                                                        <div key={issuer.key} className="flex items-center justify-between gap-2 text-xs">
+                                                            <span className="font-semibold text-rose-950 truncate">{issuer.name}</span>
+                                                            <TrustBadge trust={issuer.trust} size="sm" />
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            )}
                                         </div>
-                                    ))}
-                                </div>
-                            </div>
-                        </Advanced>
-                    )}
+                                    );
+                                }
+                                if (unknownCount > 0) {
+                                    if (isQuarantined) return null;
+                                    return (
+                                        <div
+                                            data-testid="receive-issuer-warning"
+                                            className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-950 space-y-2"
+                                        >
+                                            <div className="flex items-start justify-between gap-2">
+                                                <div className="flex items-start gap-2 min-w-0">
+                                                    <Info size={16} className="text-amber-600 shrink-0 mt-0.5" />
+                                                    <p className="text-xs font-bold leading-snug">
+                                                        {totalCount === 1
+                                                            ? t('transfer.receiveSuccess.issuerUnknownSingle')
+                                                            : t('transfer.receiveSuccess.issuerUnknownPlural', {
+                                                                  count: unknownCount,
+                                                                  total: totalCount,
+                                                              })}
+                                                    </p>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    data-testid="receive-toggle-issuers-btn"
+                                                    onClick={() => setShowIssuersExpanded((v) => !v)}
+                                                    className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-900 hover:text-amber-950 shrink-0 cursor-pointer"
+                                                >
+                                                    <span>{t('transfer.receiveSuccess.showIssuersBtn')}</span>
+                                                    {showIssuersExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                                                </button>
+                                            </div>
+                                            {showIssuersExpanded && (
+                                                <div className="space-y-1.5 pt-1 border-t border-amber-200/70" data-testid="receive-issuer-list">
+                                                    {dedupedIssuers.map((issuer) => (
+                                                        <div key={issuer.key} className="flex items-center justify-between gap-2 text-xs">
+                                                            <span className="font-semibold text-amber-950 truncate">{issuer.name}</span>
+                                                            <TrustBadge trust={issuer.trust} size="sm" />
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            )}
+                                        </div>
+                                    );
+                                }
+                                if (
+                                    allSameAsSenderOrOwn ||
+                                    isQuarantined ||
+                                    !entries.every((e) => Boolean(e.trust))
+                                ) {
+                                    return null;
+                                }
+                                return (
+                                    <div
+                                        data-testid="receive-issuer-all-trusted"
+                                        className="flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-slate-50 border border-slate-200/80 text-xs font-medium text-theme-secondary"
+                                    >
+                                        <ShieldCheck size={14} className="text-emerald-600 shrink-0" />
+                                        <span>{t('transfer.receiveSuccess.issuersAllTrusted')}</span>
+                                    </div>
+                                );
+                            })();
+
+                            return (
+                                <Advanced fallback={simpleIssuerNotice}>
+                                    <div className="space-y-3">
+                                        <span className="text-[9px] font-black uppercase tracking-widest text-theme-light flex items-center gap-1.5">
+                                            <Layers size={10} /> {t('transfer.receiveSuccess.includedVouchers', { count: activePayload.involvedVouchersDetails.length })}
+                                        </span>
+                                        <div className="grid grid-cols-1 gap-2">
+                                            {activePayload.involvedVouchersDetails.map((detail, index) => {
+                                                const detailTrust = detail.trust ?? trustByLocalId[detail.localInstanceId];
+                                                const issuerLabel = resolveIssuerName(detail, detailTrust);
+                                                return (
+                                                    <div key={index} className="flex items-center justify-between gap-2 p-3 bg-white border border-theme-subtle rounded-xl shadow-sm">
+                                                        <div className="min-w-0">
+                                                            <div className="flex items-center gap-2">
+                                                                <div className="w-1.5 h-1.5 rounded-full bg-theme-primary/40 shrink-0"></div>
+                                                                <span className="text-[11px] font-bold text-theme-secondary truncate">{detail.standardName}</span>
+                                                            </div>
+                                                            <p className="text-[10px] text-theme-light pl-3.5 truncate">
+                                                                {t('voucher.issuedBy')} {issuerLabel}
+                                                            </p>
+                                                        </div>
+                                                        <div className="flex items-center gap-2 shrink-0">
+                                                            <TrustBadge trust={detailTrust} size="sm" />
+                                                            <span className="text-[11px] font-black text-theme-primary">
+                                                                {detail.amount} {detail.unit}
+                                                            </span>
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                </Advanced>
+                            );
+                        })()}
                 </div>
 
                 {/* Security Verification: Single calm status card in Simple Mode, full 2-pillar details in Expert Mode */}
@@ -543,7 +724,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                                     <div className="min-w-0 space-y-0.5">
                                         <p className="text-xs font-bold leading-snug text-emerald-950">
                                             {isConfirmed
-                                                ? t('transfer.receiveSuccess.simpleVerifiedTitle', 'Gutscheine geprüft & geschützt')
+                                                ? t('transfer.receiveSuccess.simpleVerifiedTitle', 'Online gegen Doppelausgabe geprüft')
                                                 : t('transfer.receiveSuccess.simpleOfflineTitle', 'Gutscheine echt & sicher erfasst')}
                                         </p>
                                         <p className="text-[11px] font-medium leading-relaxed break-words text-emerald-800">

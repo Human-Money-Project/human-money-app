@@ -676,11 +676,12 @@ export function useAddressBook({
 
     const handleAcceptHandshake = async (handshake: FrontendPendingWotHandshake) => {
         const clampedProposed =
-            handshake.proposedLevel >= 0 && handshake.proposedLevel <= 3
+            handshake.proposedLevel >= 1 && handshake.proposedLevel <= 3
                 ? handshake.proposedLevel
                 : 1;
         const level = handshakeAcceptedLevels[handshake.msgId] ?? clampedProposed;
-        const returnHandshake = handshakeReturnFlags[handshake.msgId] ?? handshake.replyRequested ?? true;
+        const returnHandshake =
+            level >= 1 && (handshakeReturnFlags[handshake.msgId] ?? handshake.replyRequested ?? true);
         setIsAcceptingHandshake(handshake.msgId);
         try {
             const res = await protectAction(async (pwd) =>

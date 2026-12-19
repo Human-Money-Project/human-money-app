@@ -311,7 +311,8 @@ describe('useVoucherCreation', () => {
         expect(prepared.collateral.amount).toBe('5.25');
         expect(prepared.validityDuration).toBe('P2Y');
         expect(prepared.creator.gender).toBe('0');
-        expect(prepared.selectedLockPub).toBe('pub-trusted-1');
+        // No auto-pinning: selectedLockPub is only sent when explicitly chosen by the user.
+        expect(prepared.selectedLockPub).toBeUndefined();
         expect(prepared.allowOfflineOnly).toBe(false);
 
         await act(async () => {

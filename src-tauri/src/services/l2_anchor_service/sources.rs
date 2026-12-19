@@ -400,8 +400,23 @@ pub(super) fn estimate_deletable_ms(
                 .filter(|s| !s.is_empty())
         })
         .unwrap_or("P1Y");
-    let valid_until_dt = human_money_core::services::utils::add_iso8601_duration(now_dt, dur_str)
-        .unwrap_or_else(|_| now_dt + chrono::Duration::days(365));
+    let mut valid_until_dt =
+        human_money_core::services::utils::add_iso8601_duration(now_dt, dur_str)
+            .unwrap_or_else(|_| now_dt + chrono::Duration::days(365));
+    if let Some(round_up) = std_def
+        .immutable
+        .issuance
+        .round_up_validity_to
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(rounded) =
+            human_money_core::services::utils::round_up_date(valid_until_dt, round_up)
+        {
+            valid_until_dt = rounded;
+        }
+    }
     let deletable_dt = human_money_core::services::utils::add_iso8601_duration(
         valid_until_dt,
         human_money_core::DEFAULT_L2_HISTORY_RETENTION,

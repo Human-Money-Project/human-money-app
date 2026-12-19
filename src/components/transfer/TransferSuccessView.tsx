@@ -360,11 +360,28 @@ export function TransferSuccessView({
                 {/* Status Hero */}
                 <div className="text-center space-y-4">
                     <div className="relative inline-block">
-                        <div className="p-6 rounded-[32px] bg-emerald-500 text-white shadow-premium-lg animate-bounce-subtle">
+                        <div
+                            data-testid="transfer-hero-icon"
+                            className={`p-6 rounded-[32px] text-white shadow-premium-lg animate-bounce-subtle ${
+                                isNotDepositedProminent && !hasExportedFile
+                                    ? 'bg-amber-500'
+                                    : isMayNeedReview && !hasExportedFile
+                                    ? 'bg-blue-500'
+                                    : 'bg-emerald-500'
+                            }`}
+                        >
                             <ArrowUpRight size={64} />
                         </div>
                         <div className="absolute -bottom-2 -right-2 bg-white p-1.5 rounded-full shadow-md">
-                            <div className="bg-emerald-500 w-4 h-4 rounded-full border-2 border-white"></div>
+                            <div
+                                className={`w-4 h-4 rounded-full border-2 border-white ${
+                                    isNotDepositedProminent && !hasExportedFile
+                                        ? 'bg-amber-500'
+                                        : isMayNeedReview && !hasExportedFile
+                                        ? 'bg-blue-500'
+                                        : 'bg-emerald-500'
+                                }`}
+                            ></div>
                         </div>
                     </div>
                     <div className="space-y-1">

@@ -79,6 +79,8 @@ export function TransactionDetailsModal({
     const isSent = record.direction === 'sent';
     const fullTxId = record.bundleId || record.id;
     const matchingEvents = matchEventsForTransactionRecord(record, events);
+    const isQuarantined =
+        !isSent && matchingEvents.some((ev) => ev.eventType === 'voucherQuarantined');
 
     return (
         <div className="px-5 pb-5 pt-3 border-t border-theme-subtle/60 bg-bg-app/30 animate-in slide-in-from-top-1 duration-150 space-y-4">
@@ -167,30 +169,80 @@ export function TransactionDetailsModal({
                 )}
 
                 <div className="flex-1 min-w-0 flex flex-col justify-between space-y-3">
-                    <div className="p-3.5 bg-emerald-50/70 border border-emerald-200/80 rounded-xl">
-                        <p className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider mb-1">
-                            {t('history.txStatus')}
-                        </p>
-                        <div className="flex items-center gap-2 text-emerald-900">
-                            <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
-                            <span className="text-xs font-bold leading-tight">
-                                {t('history.verified')}
-                            </span>
-                        </div>
-                        {isSent && !isUnacknowledged && record.acknowledgedAt != null && (
-                            <p
-                                data-testid="acknowledged-payment-detail"
-                                className="text-[11px] font-semibold text-emerald-800 mt-1.5"
-                            >
-                                ✓{' '}
-                                {t('history.postAcknowledgedAt', {
-                                    date: formatDateTime(
-                                        new Date(record.acknowledgedAt * 1000).toISOString(),
-                                    ),
-                                })}
+                    {isQuarantined ? (
+                        <div
+                            data-testid="tx-status-box"
+                            className="p-3.5 bg-rose-50/80 border border-rose-200 rounded-xl"
+                        >
+                            <p className="text-[10px] font-bold text-rose-800 uppercase tracking-wider mb-1">
+                                {t('history.txStatus')}
                             </p>
-                        )}
-                    </div>
+                            <div className="flex items-center gap-2 text-rose-900">
+                                <ShieldAlert size={16} className="text-rose-600 shrink-0" />
+                                <span className="text-xs font-bold leading-tight">
+                                    {t('history.statusQuarantined')}
+                                </span>
+                            </div>
+                        </div>
+                    ) : isSent && isUnacknowledged ? (
+                        <div
+                            data-testid="tx-status-box"
+                            className="p-3.5 bg-amber-50/80 border border-amber-200 rounded-xl"
+                        >
+                            <p className="text-[10px] font-bold text-amber-800 uppercase tracking-wider mb-1">
+                                {t('history.txStatus')}
+                            </p>
+                            <div className="flex items-center gap-2 text-amber-950">
+                                <Clock size={16} className="text-amber-600 shrink-0" />
+                                <span className="text-xs font-bold leading-tight">
+                                    {t('history.statusWaitingPickup')}
+                                </span>
+                            </div>
+                        </div>
+                    ) : isSent && record.acknowledgedAt == null ? (
+                        <div
+                            data-testid="tx-status-box"
+                            className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl"
+                        >
+                            <p className="text-[10px] font-bold text-slate-600 uppercase tracking-wider mb-1">
+                                {t('history.txStatus')}
+                            </p>
+                            <div className="flex items-center gap-2 text-slate-800">
+                                <Info size={16} className="text-slate-500 shrink-0" />
+                                <span className="text-xs font-bold leading-tight">
+                                    {t('history.statusLocalHandover')}
+                                </span>
+                            </div>
+                        </div>
+                    ) : (
+                        <div
+                            data-testid="tx-status-box"
+                            className="p-3.5 bg-emerald-50/70 border border-emerald-200/80 rounded-xl"
+                        >
+                            <p className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider mb-1">
+                                {t('history.txStatus')}
+                            </p>
+                            <div className="flex items-center gap-2 text-emerald-900">
+                                <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+                                <span className="text-xs font-bold leading-tight">
+                                    {t('history.verified')}
+                                </span>
+                            </div>
+                            {isSent && record.acknowledgedAt != null && (
+                                <p
+                                    data-testid="acknowledged-payment-detail"
+                                    className="text-[11px] font-semibold text-emerald-800 mt-1.5"
+                                >
+                                    ✓{' '}
+                                    {t('history.postAcknowledgedAt', {
+                                        date: formatDateTime(
+                                            new Date(record.acknowledgedAt * 1000).toISOString(),
+                                        ),
+                                    })}
+                                </p>
+                            )}
+                        </div>
+                    )}
 
                     {isSent && record.bundleData && record.bundleData.length > 0 && (
                         <div className="pt-2 space-y-2">

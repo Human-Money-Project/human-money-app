@@ -431,7 +431,7 @@ amount_decimal_places = 4`,
     const senderInput = screen.getByPlaceholderText(/Your name for the recipient/i);
     expect(senderInput).toHaveValue('');
 
-    const anonymousCheckbox = screen.getByRole('checkbox', { name: /Send anonymously/i });
+    const anonymousCheckbox = screen.getByRole('checkbox', { name: /Send without name|Ohne Namen senden/i });
     expect(anonymousCheckbox).not.toBeChecked();
 
     expect(screen.queryByText('Anonymous')).not.toBeInTheDocument();
@@ -494,7 +494,7 @@ amount_decimal_places = 4`,
     const senderInput = screen.getByPlaceholderText(/Your name for the recipient/i);
     expect(senderInput).toHaveValue('Test User');
 
-    const anonymousCheckbox = screen.getByRole('checkbox', { name: /Send anonymously/i });
+    const anonymousCheckbox = screen.getByRole('checkbox', { name: /Send without name|Ohne Namen senden/i });
     expect(anonymousCheckbox).not.toBeChecked();
 
     // Toggle anonymous checkbox to send anonymously
@@ -622,7 +622,7 @@ amount_decimal_places = 4`,
     });
 
     expect(screen.queryByText(/Your name for the recipient/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Send anonymously/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Send without name|Ohne Namen senden/i)).not.toBeInTheDocument();
     expect(document.getElementById('recipientId')).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText(/did:key:z/i)).not.toBeInTheDocument();
     expect(screen.getByTestId('manual-voucher-selection-toggle')).toBeInTheDocument();

@@ -144,6 +144,7 @@ export const AppRouter: React.FC<AppRouterProps> = ({ onFinishLaunchItem }) => {
                 initialPaymentUri={appState.initialPaymentUri}
                 initialRecipientGeo={appState.initialRecipientGeo}
                 initialEphemeralWotList={appState.initialEphemeralWotList}
+                initialPaymentRequestMsgId={appState.initialPaymentRequestMsgId}
             />;
         case "receive_bundle": {
             const droppedLaunchItem = appState.droppedFile?.launchItem;

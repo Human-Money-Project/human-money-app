@@ -94,9 +94,10 @@ export const PendingHandshakesList: React.FC<PendingHandshakesListProps> = ({
                                 ? rawName
                                 : t('contacts.unknownPerson', 'Unbekannte Person');
                         const clampedProposed =
-                            h.proposedLevel >= 0 && h.proposedLevel <= 3 ? h.proposedLevel : 1;
+                            h.proposedLevel >= 1 && h.proposedLevel <= 3 ? h.proposedLevel : 1;
                         const currentLevel = acceptedLevels[h.msgId] ?? clampedProposed;
-                        const returnChecked = returnFlags[h.msgId] ?? h.replyRequested ?? true;
+                        const returnChecked =
+                            currentLevel >= 1 && (returnFlags[h.msgId] ?? h.replyRequested ?? true);
                         const isAccepting = isAcceptingHandshake === h.msgId;
 
                         return (
@@ -133,20 +134,24 @@ export const PendingHandshakesList: React.FC<PendingHandshakesListProps> = ({
                                 </div>
 
                                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
-                                    <label className="flex items-center gap-2 text-xs font-medium text-theme-secondary cursor-pointer">
-                                        <input
-                                            type="checkbox"
-                                            checked={returnChecked}
-                                            onChange={(e) => onReturnFlagChange(h.msgId, e.target.checked)}
-                                            className="rounded accent-sky-600"
-                                        />
-                                        <span>
-                                            {t(
-                                                'contacts.sendReturnHandshakeLabel',
-                                                'Gegenseitige Vertrauensbestätigung zurücksenden',
-                                            )}
-                                        </span>
-                                    </label>
+                                    {currentLevel >= 1 ? (
+                                        <label className="flex items-center gap-2 text-xs font-medium text-theme-secondary cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={returnChecked}
+                                                onChange={(e) => onReturnFlagChange(h.msgId, e.target.checked)}
+                                                className="rounded accent-sky-600"
+                                            />
+                                            <span>
+                                                {t(
+                                                    'contacts.sendReturnHandshakeLabel',
+                                                    'Gegenseitige Vertrauensbestätigung zurücksenden',
+                                                )}
+                                            </span>
+                                        </label>
+                                    ) : (
+                                        <span aria-hidden="true" />
+                                    )}
 
                                     <div className="flex items-center gap-2 self-end sm:self-auto">
                                         <Button

@@ -221,7 +221,9 @@ describe('BackupSettingsCard', () => {
 
     it('toggles auto-backup checkbox and patches SecurityPolicy', async () => {
         const onConfigUpdated = vi.fn();
-        renderCard(createDefaultConfig(), onConfigUpdated);
+        const cfg = createDefaultConfig();
+        cfg.securityPolicy.backupSyncFolder = '/media/usb/backups';
+        renderCard(cfg, onConfigUpdated);
 
         const folderAutoBackupCheckbox = screen.getByRole('checkbox', {
             name: /Automatically back up in the background/i,
@@ -251,7 +253,7 @@ describe('BackupSettingsCard', () => {
         const onConfigUpdated = vi.fn();
         renderCard(createDefaultConfig(), onConfigUpdated);
 
-        const syncAutoBackupCheckbox = screen.getByRole('checkbox', {
+        const syncAutoBackupCheckbox = await screen.findByRole('checkbox', {
             name: /Automatically back up to postboxes/i,
         });
         expect(syncAutoBackupCheckbox).toBeChecked();
@@ -578,7 +580,7 @@ describe('BackupSettingsCard', () => {
             cfg.securityPolicy.backupSyncFolder = '/media/usb/backups';
             renderCard(cfg, vi.fn());
 
-            const syncNowBtn = within(screen.getByTestId('backup-tier2-local-folder')).getByRole(
+            const syncNowBtn = await within(screen.getByTestId('backup-tier2-local-folder')).findByRole(
                 'button',
                 { name: /Sync Folder Now/i },
             );
@@ -596,7 +598,7 @@ describe('BackupSettingsCard', () => {
     it('hides Protection Mode behind more-options disclosure in both modes while keeping backup button and hint visible, and auto-opens on customPassword error', async () => {
         const simpleRender = renderCard(createDefaultConfig(), vi.fn(), 'simple', false);
 
-        expect(screen.getByTestId('backup-now-button')).toBeInTheDocument();
+        expect(await screen.findByTestId('backup-now-button')).toBeInTheDocument();
         expect(screen.getByTestId('backup-which-help-hint')).toBeInTheDocument();
         expect(screen.queryByText(/Protection Mode/i)).not.toBeInTheDocument();
 
@@ -687,10 +689,14 @@ describe('BackupSettingsCard', () => {
     it('rolls back auto-backup toggle and skips onConfigUpdated when protectAction is cancelled or patch rejects', async () => {
         const onConfigUpdated = vi.fn();
         mockProtectAction.mockResolvedValueOnce(undefined);
+        const cfg = createDefaultConfig();
+        cfg.securityPolicy.backupSyncFolder = '/media/usb/backups';
 
-        renderCard(createDefaultConfig(), onConfigUpdated);
+        renderCard(cfg, onConfigUpdated);
 
-        const folderAutoBackupCheckbox = screen.getAllByRole('checkbox')[0];
+        const folderAutoBackupCheckbox = await screen.findByRole('checkbox', {
+            name: /Automatically back up in the background/i,
+        });
         expect(folderAutoBackupCheckbox).toBeChecked();
 
         // Cancelled authorization rolls back checkbox without calling backend
@@ -744,7 +750,7 @@ describe('BackupSettingsCard', () => {
         fireEvent.change(inputs[1], { target: { value: 'short1!' } });
 
         fireEvent.click(
-            within(screen.getByTestId('backup-tier2-local-folder')).getByRole('button', {
+            await within(screen.getByTestId('backup-tier2-local-folder')).findByRole('button', {
                 name: /Sync Folder Now/i,
             }),
         );
@@ -770,9 +776,7 @@ describe('BackupSettingsCard', () => {
         renderCard(createDefaultConfig(), onConfigUpdated);
 
         fireEvent.click(
-            await within(screen.getByTestId('backup-tier1-postbox')).findByRole('button', {
-                name: 'Back up to postbox now',
-            }),
+            await screen.findByTestId('backup-now-button'),
         );
 
         await waitFor(() => {
@@ -804,10 +808,7 @@ describe('BackupSettingsCard', () => {
 
         renderCard(createDefaultConfig(), onConfigUpdated);
 
-        const syncBtn = await within(screen.getByTestId('backup-tier1-postbox')).findByRole(
-            'button',
-            { name: 'Back up to postbox now' },
-        );
+        const syncBtn = await screen.findByTestId('backup-now-button');
         fireEvent.click(syncBtn);
 
         await waitFor(() => {
@@ -895,7 +896,7 @@ describe('BackupSettingsCard', () => {
         await waitFor(() => {
             expect(screen.getByText(/Active & ready/i)).toBeInTheDocument();
         });
-        fireEvent.click(screen.getByTestId('backup-now-button'));
+        fireEvent.click(await screen.findByTestId('backup-now-button'));
         await waitFor(() => {
             expect(backupService.syncBackup).toHaveBeenCalledTimes(1);
         });
@@ -917,14 +918,15 @@ describe('BackupSettingsCard', () => {
             hasAuthorizedSyncBackupTarget: false,
         });
 
-        // Case C: No folder & no postbox -> primary CTA guides user to Postbox setup (never silently exports local file)
+        // Case C: No folder & no postbox -> hides duplicate backup-now-button and shows single setup CTA inside Tier 1
         const cfgNone = createDefaultConfig();
         cfgNone.securityPolicy.syncBackupEnabled = false;
         renderCard(cfgNone, vi.fn(), 'simple', false);
         await waitFor(() => {
             expect(screen.getByTestId('backup-stale-risk-warning')).toBeInTheDocument();
         });
-        fireEvent.click(screen.getByTestId('backup-now-button'));
+        expect(screen.queryByTestId('backup-now-button')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('backup-setup-postbox-btn'));
         await waitFor(() => {
             expect(mockNavigate).toHaveBeenCalledWith({
                 view: 'settings',
@@ -1140,9 +1142,9 @@ describe('BackupSettingsCard', () => {
                 backupDirty: false,
                 syncFolder: null,
                 changedBlobs: null,
-                syncBackupEnabled: false,
+                syncBackupEnabled: true,
                 lastSyncBackupAt: null,
-                hasAuthorizedSyncBackupTarget: false,
+                hasAuthorizedSyncBackupTarget: true,
             });
 
             renderCard(cfg, vi.fn(), 'simple', false);
@@ -1150,7 +1152,7 @@ describe('BackupSettingsCard', () => {
                 expect(backupService.getBackupStatus).toHaveBeenCalledTimes(1);
             });
 
-            const toggle = screen.getByRole('checkbox', {
+            const toggle = await screen.findByRole('checkbox', {
                 name: /Automatically back up to postboxes/i,
             });
             fireEvent.click(toggle);

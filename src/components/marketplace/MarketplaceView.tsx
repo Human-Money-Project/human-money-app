@@ -289,6 +289,9 @@ export function MarketplaceView({
                             onNavigateToSyncSettings={() =>
                                 view.navigateToSettingsSection('sync')
                             }
+                            onOpenProfileEditor={
+                                view.myProfile ? () => view.setIsProfileEditorOpen(true) : undefined
+                            }
                             onInquire={view.handleBoardInquire}
                             onPay={view.handleBoardPay}
                             onOwnerClick={(ownerDid, isOwn) => {
@@ -320,6 +323,9 @@ export function MarketplaceView({
                             onMaxDistanceChange={view.setMaxDistanceKm}
                             onSelectPerson={(person) =>
                                 view.setSelectedPersonDid(person.did)
+                            }
+                            onOpenProfileEditor={
+                                view.myProfile ? () => view.setIsProfileEditorOpen(true) : undefined
                             }
                         />
                     )}
@@ -376,17 +382,12 @@ export function MarketplaceView({
                 onSaveProfile={view.handleSaveProfile}
                 onCloseShareModal={() => view.setIsShareModalOpen(false)}
                 onCloseImportModal={() => view.setIsImportModalOpen(false)}
-                onImportSuccess={(did) => {
-                    view.refreshData(false);
-                    if (did) {
-                        view.setSelectedPersonDid(did);
-                    }
-                }}
                 onCancelPublishPrompt={() => {
                     view.setIsPublishPromptOpen(false);
                     view.setPendingPublishAdId(null);
                 }}
                 onConfirmPublishAndAd={view.handleConfirmPublishAndAd}
+                onNavigate={view.navigate}
             />
         </PageLayout>
     );

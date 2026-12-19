@@ -25,7 +25,7 @@ import {
     getSessionDraft,
 } from './sync/syncHelpers';
 import { profileService } from '../../services/profileService';
-import { AppConfigDto, SecurityPolicyPatch, UiPreferencesPatch } from '../../types';
+import { AppConfigDto, SecurityPolicyPatch } from '../../types';
 
 import {
     User,
@@ -60,12 +60,12 @@ export function SettingsView({ onBack }: SettingsViewProps) {
     );
     const [devClickCount, setDevClickCount] = useState(0);
     const [hasQuickPin, setHasQuickPin] = useState(false);
-    const [simpleSyncDisclosureOpen, setSimpleSyncDisclosureOpen] = useState(() =>
-        Boolean(
-            nav?.appState.view === 'settings' &&
-                nav.appState.initialSection === 'sync' &&
-                getSessionDraft(CONSUMER_SYNC_DRAFT_KEY)
-        )
+    const [simpleSyncDisclosureOpen, setSimpleSyncDisclosureOpen] = useState<boolean | undefined>(() =>
+        nav?.appState.view === 'settings' &&
+        nav.appState.initialSection === 'sync' &&
+        getSessionDraft(CONSUMER_SYNC_DRAFT_KEY)
+            ? true
+            : undefined
     );
 
     useEffect(() => {
@@ -89,34 +89,6 @@ export function SettingsView({ onBack }: SettingsViewProps) {
             return next;
         },
         []
-    );
-
-    const handlePatchUiPreferences = useCallback(
-        async (patch: UiPreferencesPatch) => {
-            const prevConfig = configRef.current;
-            if (prevConfig) {
-                updateConfigState({
-                    ...prevConfig,
-                    uiPreferences: { ...prevConfig.uiPreferences, ...patch },
-                });
-            }
-            setError('');
-            try {
-                const updatedUi = await protectAction(async (password) => {
-                    return await settingsService.patchUiPreferences(patch, password || undefined);
-                });
-                if (updatedUi) {
-                    updateConfigState((cur) => (cur ? { ...cur, uiPreferences: updatedUi } : cur));
-                }
-            } catch (e) {
-                configRef.current = prevConfig;
-                setConfig(prevConfig);
-                const msg = t('settings.saveFailed', { error: translateError(e, t) });
-                logger.error(`Failed to save settings: ${stringifyError(e)}`);
-                setError(msg);
-            }
-        },
-        [protectAction, t, updateConfigState]
     );
 
     const handlePatchSecurityPolicy = useCallback(
@@ -363,7 +335,6 @@ export function SettingsView({ onBack }: SettingsViewProps) {
                         <ConnectionTab
                             config={config}
                             protectAction={protectAction}
-                            onPatchUiPreferences={handlePatchUiPreferences}
                             onConfigUpdated={updateConfigState}
                             simpleSyncDisclosureOpen={simpleSyncDisclosureOpen}
                             onSimpleSyncDisclosureOpenChange={setSimpleSyncDisclosureOpen}

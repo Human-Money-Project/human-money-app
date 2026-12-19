@@ -314,34 +314,43 @@ export const MineTab: React.FC<MineTabProps> = ({
                                             <span>{t('marketplace.editBtn', 'Bearbeiten')}</span>
                                         </Button>
                                         {!isEvent && (
-                                            <>
-                                                <Button
-                                                    size="xs"
-                                                    variant="outline"
-                                                    onClick={() => (onQuickRenewAd ? onQuickRenewAd(ad) : onRenewAd(ad))}
-                                                    className={`flex items-center gap-1 ${
-                                                        isExpiringSoon
-                                                            ? 'border-amber-300 bg-amber-50/70 text-amber-900 hover:bg-amber-100'
-                                                            : ''
-                                                    }`}
-                                                    data-testid={`quick-renew-ad-${ad.id}`}
-                                                >
-                                                    <RefreshCw size={13} />
-                                                    <span>{t('marketplace.quickRenew90Btn', '+90 Tage')}</span>
-                                                </Button>
-                                                <Advanced>
+                                            <Advanced
+                                                fallback={
+                                                    ad.daysLeft < 90 && (
+                                                        <Button
+                                                            size="xs"
+                                                            variant="outline"
+                                                            onClick={() => (onQuickRenewAd ? onQuickRenewAd(ad) : onRenewAd(ad))}
+                                                            className={`flex items-center gap-1 ${
+                                                                isExpiringSoon
+                                                                    ? 'border-amber-300 bg-amber-50/70 text-amber-900 hover:bg-amber-100'
+                                                                    : ''
+                                                            }`}
+                                                            data-testid={`quick-renew-ad-${ad.id}`}
+                                                        >
+                                                            <RefreshCw size={13} />
+                                                            <span>{t('marketplace.quickRenew90Btn', 'Auf 90 Tage')}</span>
+                                                        </Button>
+                                                    )
+                                                }
+                                            >
+                                                {ad.daysLeft < 180 && (
                                                     <Button
                                                         size="xs"
                                                         variant="outline"
                                                         onClick={() => onRenewAd(ad)}
-                                                        className="flex items-center gap-1"
+                                                        className={`flex items-center gap-1 ${
+                                                            isExpiringSoon
+                                                                ? 'border-amber-300 bg-amber-50/70 text-amber-900 hover:bg-amber-100'
+                                                                : ''
+                                                        }`}
                                                         data-testid={`custom-renew-ad-${ad.id}`}
                                                     >
                                                         <Clock size={13} />
                                                         <span>{t('marketplace.renewBtn', 'Verlängern')}</span>
                                                     </Button>
-                                                </Advanced>
-                                            </>
+                                                )}
+                                            </Advanced>
                                         )}
                                         <Button
                                             size="xs"
@@ -504,30 +513,31 @@ export const MineTab: React.FC<MineTabProps> = ({
                                                     <span>{t('marketplace.rescheduleBtn', 'Neu ansetzen')}</span>
                                                 </Button>
                                             ) : (
-                                                <>
-                                                    <Button
-                                                        size="xs"
-                                                        variant="outline"
-                                                        onClick={() => (onQuickRenewAd ? onQuickRenewAd(ad) : onRenewAd(ad))}
-                                                        className="flex items-center gap-1"
-                                                        data-testid={`quick-renew-ad-${ad.id}`}
-                                                    >
-                                                        <RefreshCw size={12} />
-                                                        <span>{t('marketplace.quickRenew90Btn', '+90 Tage')}</span>
-                                                    </Button>
-                                                    <Advanced>
+                                                <Advanced
+                                                    fallback={
                                                         <Button
                                                             size="xs"
                                                             variant="outline"
-                                                            onClick={() => onRenewAd(ad)}
+                                                            onClick={() => (onQuickRenewAd ? onQuickRenewAd(ad) : onRenewAd(ad))}
                                                             className="flex items-center gap-1"
-                                                            data-testid={`custom-renew-ad-${ad.id}`}
+                                                            data-testid={`quick-renew-ad-${ad.id}`}
                                                         >
-                                                            <Clock size={12} />
-                                                            <span>{t('marketplace.republishBtn', 'Erneut veröffentlichen')}</span>
+                                                            <RefreshCw size={12} />
+                                                            <span>{t('marketplace.quickRenew90Btn', 'Auf 90 Tage')}</span>
                                                         </Button>
-                                                    </Advanced>
-                                                </>
+                                                    }
+                                                >
+                                                    <Button
+                                                        size="xs"
+                                                        variant="outline"
+                                                        onClick={() => onRenewAd(ad)}
+                                                        className="flex items-center gap-1"
+                                                        data-testid={`custom-renew-ad-${ad.id}`}
+                                                    >
+                                                        <Clock size={12} />
+                                                        <span>{t('marketplace.republishBtn', 'Erneut veröffentlichen')}</span>
+                                                    </Button>
+                                                </Advanced>
                                             )}
                                             <Button
                                                 size="xs"

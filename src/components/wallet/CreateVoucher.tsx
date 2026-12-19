@@ -15,6 +15,7 @@ import { ModalShell } from "../ui/ModalShell";
 import { isBackendError, translateError } from "../../utils/errorHelper";
 import { PageLayout } from "../ui/PageLayout";
 import { AlertBanner } from "../ui/AlertBanner";
+import { Advanced } from "../ui/Advanced";
 import { HelpIcon } from "../ui/HelpIcon";
 import { useOptionalNavigation } from "../../context/NavigationContext";
 import { 
@@ -147,7 +148,7 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
 
     const handleCreateClick = (event: FormEvent) => {
         event.preventDefault();
-        if (isLoading || isParsingStandard || syncAlertSummary.isSpendBlocked) return;
+        if (isLoading || isParsingStandard || isLoadingLockOverview || syncAlertSummary.isSpendBlocked) return;
         
         const currentErrors = validate();
         if (Object.keys(currentErrors).length > 0) {
@@ -210,7 +211,15 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                 }
             }, 800);
         } catch (e) {
-            if (!forceAllowOfflineOnly && isBackendError(e) && e.code === 'error.voucher.l2AnchorUnavailable') {
+            if (
+                !forceAllowOfflineOnly &&
+                isBackendError(e) &&
+                (e.code === 'error.voucher.l2AnchorUnavailable' ||
+                    e.code === 'error.voucher.selectedLockServerUnavailable')
+            ) {
+                if (e.code === 'error.voucher.selectedLockServerUnavailable') {
+                    setSelectedLockPub(null);
+                }
                 setShowConfirm(false);
                 setShowL2UnavailableModal(true);
             } else {
@@ -290,18 +299,20 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                     />
 
                     {!nonRedeemable && (
-                        <AlertBanner 
-                            variant="warning" 
-                            icon={<Info size={20} className="text-amber-600" />} 
-                            title={
-                                <span className="inline-flex items-center gap-1.5">
-                                    <span>{t('voucher.create.publicDataNotice')}</span>
-                                    <HelpIcon topic="voucherDisclosure" size={14} />
-                                </span>
-                            }
-                        >
-                            {t('voucher.create.publicDataNoticeDesc')}
-                        </AlertBanner>
+                        <Advanced>
+                            <AlertBanner 
+                                variant="warning" 
+                                icon={<Info size={20} className="text-amber-600" />} 
+                                title={
+                                    <span className="inline-flex items-center gap-1.5">
+                                        <span>{t('voucher.create.publicDataNotice')}</span>
+                                        <HelpIcon topic="voucherDisclosure" size={14} />
+                                    </span>
+                                }
+                            >
+                                {t('voucher.create.publicDataNoticeDesc')}
+                            </AlertBanner>
+                        </Advanced>
                     )}
 
                     <div className="flex flex-col items-center gap-4 py-4">
@@ -316,6 +327,7 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                             disabled={
                                 isLoading ||
                                 isParsingStandard ||
+                                isLoadingLockOverview ||
                                 syncAlertSummary.isSpendBlocked ||
                                 (requiresOfflineOnlyConfirm && !allowOfflineOnly)
                             }

@@ -846,16 +846,26 @@ pub(crate) fn build_receive_success_payload_from_result(
             false,
         );
 
+    let mut frontend_involved_details: Vec<crate::models::FrontendInvolvedVoucherInfo> =
+        involved_vouchers_details
+            .into_iter()
+            .map(Into::into)
+            .collect();
+    crate::checkout::enrich_involved_vouchers_issuer_trust(
+        state,
+        service,
+        password,
+        &opened_vouchers,
+        &mut frontend_involved_details,
+    );
+
     Ok(ReceiveSuccessPayload {
         sender_id: result.header.sender_id,
         sender_profile_name,
         notes,
         transfer_summary: result.transfer_summary.into(),
         involved_vouchers: involved_vouchers_ids,
-        involved_vouchers_details: involved_vouchers_details
-            .into_iter()
-            .map(|d| d.into())
-            .collect(),
+        involved_vouchers_details: frontend_involved_details,
         verifiable_conflicts,
         conflict_summaries,
         l2_quorum: None,

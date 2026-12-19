@@ -18,12 +18,14 @@ import { postService } from "../../services/postService";
 import { integrityService } from "../../services/integrityService";
 import { voucherService } from "../../services/voucherService";
 import { settingsService } from "../../services/settingsService";
+import { hmnnService } from "../../services/hmnnService";
 import { useNavigation } from "../../context/NavigationContext";
 import { useSession } from "../../context/SessionContext";
 import {
     FrontendAutoBackupStatusDto,
     FrontendLifecycleStateDto,
     FrontendSyncOverviewStatus,
+    LockProtectionOverviewDto,
 } from "../../types";
 import { evaluateWalletSyncAlert } from "../../utils/walletSyncAlert";
 import { APP_EVENTS, useAppEvent } from "../../utils/appEvents";
@@ -74,8 +76,10 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
     });
     const [isManualSyncing, setIsManualSyncing] = useState(false);
 
-    // 3. Voucher conflicts state
+    // 3. Voucher conflicts & online protection state
     const [conflictsCount, setConflictsCount] = useState<number>(0);
+    const [lockOverview, setLockOverview] = useState<LockProtectionOverviewDto | null>(null);
+    const [hmnnCellsCount, setHmnnCellsCount] = useState<number>(0);
 
     // 4. Lifecycle sync lock / fork state
     const [lifecycleState, setLifecycleState] = useState<FrontendLifecycleStateDto | null>(null);
@@ -85,6 +89,15 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
     const popoverRef = useRef<HTMLDivElement>(null);
     const triggerRef = useRef<HTMLButtonElement>(null);
     const hasTriggeredDailySyncRef = useRef(false);
+    const conflictsSeqRef = useRef(0);
+    const mountedRef = useRef(true);
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            conflictsSeqRef.current += 1;
+        };
+    }, []);
     const { cooldownSeconds: rateLimitSeconds, checkAndTriggerCooldown } = useRateLimitCooldown({
         trackCountdown: true,
     });
@@ -158,19 +171,33 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
         }
     }, [isAuthenticated, maybeTriggerGentleDailySync]);
 
-    // Fetch voucher conflicts count (unresolved victim conflicts + locally quarantined vouchers)
+    // Fetch voucher conflicts count + local online-protection readiness (0ms local reads)
     const refreshConflicts = useCallback(async () => {
-        if (!isAuthenticated || typeof integrityService?.getDoubleSpendConflicts !== "function") {
+        const seq = ++conflictsSeqRef.current;
+        if (!isAuthenticated) {
             setConflictsCount(0);
+            setLockOverview(null);
+            setHmnnCellsCount(0);
             return;
         }
         try {
-            const [conflicts, summaries] = await Promise.all([
-                integrityService.getDoubleSpendConflicts(),
+            const [conflicts, summaries, overview, cells] = await Promise.all([
+                typeof integrityService?.getDoubleSpendConflicts === "function"
+                    ? Promise.resolve(integrityService.getDoubleSpendConflicts()).catch(() => [])
+                    : Promise.resolve([]),
                 typeof voucherService?.getSummaries === "function"
                     ? Promise.resolve(voucherService.getSummaries()).catch(() => [])
                     : Promise.resolve([]),
+                typeof settingsService?.getLockProtectionOverview === "function"
+                    ? Promise.resolve(settingsService.getLockProtectionOverview()).catch(() => null)
+                    : Promise.resolve(null),
+                typeof hmnnService?.listHmnnCells === "function"
+                    ? Promise.resolve(hmnnService.listHmnnCells()).catch(() => [])
+                    : Promise.resolve([]),
             ]);
+            if (!mountedRef.current || seq !== conflictsSeqRef.current) {
+                return;
+            }
             const unresolved = Array.isArray(conflicts)
                 ? conflicts.filter(
                       (c) => !c.localOverride && (!c.conflictRole || c.conflictRole === "victim")
@@ -180,8 +207,10 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                 ? summaries.filter((v) => v.status === "quarantined").length
                 : 0;
             setConflictsCount(Math.max(unresolved, quarantined));
+            setLockOverview(overview ?? null);
+            setHmnnCellsCount(Array.isArray(cells) ? cells.length : 0);
         } catch {
-            // Retain last known count
+            // Retain last known state
         }
     }, [isAuthenticated]);
 
@@ -230,6 +259,8 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                 lastSyncAt: null,
             });
             setConflictsCount(0);
+            setLockOverview(null);
+            setHmnnCellsCount(0);
             return;
         }
 
@@ -246,6 +277,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
             }
             void refreshBackup();
             void refreshLifecycle();
+            void refreshConflicts();
         };
 
         window.addEventListener(SYNC_STATUS_UPDATED_EVENT, onSyncUpdated);
@@ -254,7 +286,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
             window.clearInterval(refreshInterval);
             window.removeEventListener(SYNC_STATUS_UPDATED_EVENT, onSyncUpdated);
         };
-    }, [isAuthenticated, refreshAll, refreshBackup, refreshLifecycle, refreshSync]);
+    }, [isAuthenticated, refreshAll, refreshBackup, refreshConflicts, refreshLifecycle, refreshSync]);
 
     useAppEvent(
         APP_EVENTS.BACKUP_UPDATED,
@@ -283,6 +315,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
             void refreshBackup();
             void refreshSync();
             void refreshLifecycle();
+            void refreshConflicts();
         },
         isAuthenticated,
     );
@@ -464,9 +497,13 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
         });
     };
 
-    // Row 3: Voucher protection & conflict check
+    // Row 3: Voucher protection & conflict check (strictly 3 honest states: red / green / neutral offline)
+    const hasOnlineProtectionReady =
+        lockOverview?.status === "ready" ||
+        (lockOverview?.readyTrustedCount ?? 0) > 0 ||
+        hmnnCellsCount > 0;
     const protectionLevel: StatusLevel = conflictsCount > 0 ? "critical" : "healthy";
-    const protectionIsOfflineOnly = conflictsCount === 0 && syncOverview.connectedCount === 0;
+    const protectionIsOfflineOnly = conflictsCount === 0 && !hasOnlineProtectionReady;
 
     const getProtectionSummary = (): string => {
         if (conflictsCount > 0) {
@@ -474,13 +511,19 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                 count: conflictsCount,
             });
         }
-        if (protectionIsOfflineOnly) {
+        if (hasOnlineProtectionReady) {
+            return t("statusChip.voucherProtectionOk", "Gutscheinschutz aktiv – Fälschungsschutz & Konfliktprüfung bereit.");
+        }
+        if (syncOverview.connectedCount > 0) {
             return t(
-                "statusChip.voucherProtectionOffline",
-                "Offline-Schutz aktiv (Fälschungsschutz) – ohne Online-Postfach keine Online-Konfliktprüfung.",
+                "statusChip.voucherProtectionNoOnlineLock",
+                "Offline-Schutz aktiv – verbundenes Postfach bietet noch keine Online-Konfliktprüfung.",
             );
         }
-        return t("statusChip.voucherProtectionOk", "Gutscheinschutz aktiv – Fälschungsschutz & Konfliktprüfung bereit.");
+        return t(
+            "statusChip.voucherProtectionOffline",
+            "Offline-Schutz aktiv (Fälschungsschutz) – ohne Online-Postfach keine Online-Konfliktprüfung.",
+        );
     };
 
     // Overall count & level
@@ -704,16 +747,24 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                                 variant={protectionLevel === "critical" ? "primary" : "outline"}
                                 onClick={() => {
                                     setIsOpen(false);
-                                    navigate(
-                                        protectionLevel === "critical"
-                                            ? { view: "conflict_list" }
-                                            : { view: "wallet" }
-                                    );
+                                    if (protectionLevel === "critical") {
+                                        navigate({ view: "conflict_list" });
+                                    } else if (protectionIsOfflineOnly) {
+                                        navigateToSettingsSection(
+                                            syncOverview.connectedCount > 0 ? "network" : "sync",
+                                        );
+                                    } else {
+                                        navigate({ view: "wallet" });
+                                    }
                                 }}
                                 className="shrink-0"
                             >
                                 {protectionLevel === "critical"
                                     ? t("statusChip.checkConflictsBtn", "Konflikte prüfen")
+                                    : protectionIsOfflineOnly
+                                    ? syncOverview.connectedCount > 0
+                                        ? t("statusChip.checkProtectionBtn", "Prüfen")
+                                        : t("statusChip.setup", "Einrichten")
                                     : t("statusChip.myVouchersBtn", "Meine Gutscheine")}
                             </Button>
                         </div>

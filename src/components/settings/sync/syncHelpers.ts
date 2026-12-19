@@ -295,6 +295,36 @@ export function collectRevokedNotices(
     ];
 }
 
+const CHANNEL_LABEL_KEYS: Record<string, string> = {
+    card: 'settings.syncChannelLabelCard',
+    market: 'settings.syncChannelLabelCard',
+    post: 'settings.syncChannelLabelPost',
+    mailbox: 'settings.syncChannelLabelPost',
+    wot: 'settings.syncChannelLabelWot',
+    backup: 'settings.syncChannelLabelBackup',
+    lock: 'settings.syncChannelLabelLock',
+};
+
+/**
+ * Maps wire channel tokens (`card`, `post`, `wot`, `backup`, `lock`) to localized labels,
+ * deduplicating aliases and preserving unknown future tokens verbatim.
+ */
+export function formatAuthorizedChannels(channels: string[], t: TFunction): string {
+    const labels: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of channels) {
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        const key = CHANNEL_LABEL_KEYS[trimmed.toLowerCase()];
+        const label = key ? t(key, trimmed) : trimmed;
+        if (!seen.has(label)) {
+            seen.add(label);
+            labels.push(label);
+        }
+    }
+    return labels.join(', ');
+}
+
 /**
  * Resolves badge classes, label, and tooltip for an entry in the unified sync priority list.
  */
@@ -302,6 +332,7 @@ export function getDiscoveredDropBadge(
     drop: FrontendDiscoveredSync,
     t: TFunction,
     rateLimitSeconds = 0,
+    isExpert = true,
 ) {
     const status = drop.status || drop.descriptor.status || 'unverified';
     let badgeColor = 'bg-slate-100 text-slate-700';
@@ -337,7 +368,13 @@ export function getDiscoveredDropBadge(
             : t('settings.syncStatusDeprecating', 'Wird bald geschlossen');
         statusTooltip = drop.descriptor.revocationReason || undefined;
     } else if (status === 'active') {
-        if (drop.activeRank === 1 || drop.activeRank === 2) {
+        if (!isExpert) {
+            badgeColor = 'bg-emerald-100 text-emerald-800 border border-emerald-200';
+            statusText =
+                drop.activeRank === 1 || drop.activeRank === 2 || drop.activeRank === 3 || drop.isSelected
+                    ? t('settings.syncStatusConnected', 'Verbunden')
+                    : t('settings.syncStatusReadySimple', 'Bereit');
+        } else if (drop.activeRank === 1 || drop.activeRank === 2) {
             badgeColor = 'bg-emerald-100 text-emerald-800 border border-emerald-200';
             statusText = t('settings.syncRankActiveBadge', { rank: drop.activeRank, defaultValue: `#${drop.activeRank} Aktiv` });
         } else if (drop.activeRank === 3) {

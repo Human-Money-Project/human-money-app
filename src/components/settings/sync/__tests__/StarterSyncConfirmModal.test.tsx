@@ -89,7 +89,7 @@ describe('StarterSyncConfirmModal', () => {
         const notice = screen.getByTestId('starter-sync-confirm-content');
         expect(notice).toHaveTextContent('90 Tagen ohne Nutzung');
         expect(notice).toHaveTextContent('Unbekannte Betreiber');
-        expect(notice).toHaveTextContent('Gemeinschaftsserver nutzen');
+        expect(notice).toHaveTextContent('Gemeinschafts-Postfach nutzen');
 
         fireEvent.click(screen.getByTestId('starter-sync-confirm-btn'));
 

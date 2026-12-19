@@ -135,13 +135,13 @@ describe('ExportSigningRequestModal', () => {
       />,
     );
 
-    const encryptCheckbox = document.getElementById('wallet-encryptToDid') as HTMLInputElement;
-    fireEvent.click(encryptCheckbox);
+    const fileDisclosureToggle = screen.getByTestId('export-file-without-contact-toggle');
+    fireEvent.click(fileDisclosureToggle);
 
     const protectCheckbox = document.getElementById('wallet-protectWithPassword') as HTMLInputElement;
     fireEvent.click(protectCheckbox);
 
-    const confirmBtn = screen.getByRole('button', { name: en['voucher.export.exportRequest'] });
+    const confirmBtn = screen.getByRole('button', { name: en['voucher.export.saveFileRequest'] });
     fireEvent.click(confirmBtn);
     expect(await screen.findByText(en['voucher.errorEnterPassword'])).toBeInTheDocument();
     expect(voucherService.createSigningRequest).not.toHaveBeenCalled();
@@ -166,7 +166,7 @@ describe('ExportSigningRequestModal', () => {
         undefined,
       );
       expect(writeFile).toHaveBeenCalledWith('/tmp/req.ask', new Uint8Array([1, 2, 3]));
-      expect(onSuccess).toHaveBeenCalledWith('/tmp/req.ask');
+      expect(onSuccess).toHaveBeenCalledWith({ path: '/tmp/req.ask', shared: false, downloaded: false });
       expect(onClose).toHaveBeenCalledTimes(1);
     });
   });
@@ -190,12 +190,12 @@ describe('ExportSigningRequestModal', () => {
       />,
     );
 
-    const confirmBtn = screen.getByRole('button', { name: en['voucher.export.exportRequest'] });
+    const confirmBtn = screen.getByRole('button', { name: en['voucher.export.saveFileRequest'] });
     fireEvent.click(confirmBtn);
     expect(await screen.findByText(en['voucher.errorEnterRecipientDid'])).toBeInTheDocument();
     expect(voucherService.createSigningRequest).not.toHaveBeenCalled();
 
-    const input = screen.getByPlaceholderText(/Enter User ID/i);
+    const input = screen.getByPlaceholderText(en['voucher.export.pasteCardPlaceholder']);
     fireEvent.change(input, { target: { value: 'did:key:z6MkNewerSigner111' } });
     fireEvent.click(confirmBtn);
 
@@ -228,7 +228,7 @@ describe('ExportSigningRequestModal', () => {
       />,
     );
 
-    const input = screen.getByPlaceholderText(/Enter User ID/i);
+    const input = screen.getByPlaceholderText(en['voucher.export.pasteCardPlaceholder']);
     fireEvent.change(input, { target: { value: 'did:key:z6MkNewerSigner111' } });
     const sendBtn = screen.getByTestId('send-signing-request-post-button');
 
@@ -301,7 +301,7 @@ describe('ExportSigningRequestModal', () => {
       />,
     );
 
-    fireEvent.change(screen.getByPlaceholderText(/Enter User ID/i), {
+    fireEvent.change(screen.getByPlaceholderText(en['voucher.export.pasteCardPlaceholder']), {
       target: { value: 'did:key:z6MkBobOffline' },
     });
 
@@ -360,10 +360,10 @@ describe('ExportSigningRequestModal', () => {
       />,
     );
 
-    fireEvent.change(screen.getByPlaceholderText(/Enter User ID/i), {
+    fireEvent.change(screen.getByPlaceholderText(en['voucher.export.pasteCardPlaceholder']), {
       target: { value: 'did:key:z6MkAliceDid11' },
     });
-    fireEvent.click(screen.getByRole('button', { name: en['voucher.export.exportRequest'] }));
+    fireEvent.click(screen.getByRole('button', { name: en['voucher.export.saveFileRequest'] }));
 
     await waitFor(() => {
       expect(save).toHaveBeenCalledWith(
@@ -377,10 +377,10 @@ describe('ExportSigningRequestModal', () => {
     vi.mocked(save).mockResolvedValueOnce('/tmp/signature-request-v-123456-bio-hof-rg2222.ask');
     vi.mocked(writeFile).mockResolvedValueOnce(undefined);
 
-    fireEvent.change(screen.getByPlaceholderText(/Enter User ID/i), {
+    fireEvent.change(screen.getByPlaceholderText(en['voucher.export.pasteCardPlaceholder']), {
       target: { value: 'did:key:z6MkBioOrg2222' },
     });
-    fireEvent.click(screen.getByRole('button', { name: en['voucher.export.exportRequest'] }));
+    fireEvent.click(screen.getByRole('button', { name: en['voucher.export.saveFileRequest'] }));
 
     await waitFor(() => {
       expect(save).toHaveBeenCalledWith(

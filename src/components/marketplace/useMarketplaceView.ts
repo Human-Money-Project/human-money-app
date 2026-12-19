@@ -590,6 +590,7 @@ export function useMarketplaceView({
 
     return {
         handleBack,
+        navigate,
         navigateToSettingsSection,
         activeTab,
         setActiveTab,

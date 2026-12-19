@@ -1,7 +1,9 @@
 // src/components/transfer/sendTransferHelpers.ts
 import type { TFunction } from 'i18next';
 import { transferService, CreateBundleResult } from '../../services/transferService';
+import { postService } from '../../services/postService';
 import { runPostSyncPass } from '../../sync/syncBridge';
+import { APP_EVENTS, emitAppEvent } from '../../utils/appEvents';
 import { parsePaymentRequest } from '../../utils/humocoUri';
 import { parseStandardInfo } from '../../hooks/useParsedStandards';
 import { logger } from '../../utils/log';
@@ -258,6 +260,7 @@ export interface ConfirmedTransferSnapshot {
     recipientOpenTokenB64?: string | null;
     recipientSyncs?: FrontendSyncDescriptor[] | null;
     roundUpSummary: RoundUpSummary | null;
+    sourcePaymentRequestMsgId?: string | null;
 }
 
 export interface CommitTransferParams {
@@ -337,6 +340,20 @@ export async function commitAndDepositTransfer({
 
         return { bundleResult, depositedTo, recipientDepositedTo, deliveryStatus, depositError };
     });
+
+    if (outcome && snapshot.sourcePaymentRequestMsgId) {
+        try {
+            await postService.dismissPendingPostItem(
+                'payment_request',
+                snapshot.sourcePaymentRequestMsgId,
+            );
+            emitAppEvent(APP_EVENTS.POST_INBOX_UPDATED);
+        } catch (dismissErr) {
+            logger.warn(
+                `Transfer succeeded, but dismissing payment request failed: ${stringifyError(dismissErr)}`,
+            );
+        }
+    }
 
     return outcome ?? null;
 }

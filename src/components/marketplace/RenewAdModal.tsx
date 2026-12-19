@@ -5,7 +5,6 @@ import { Clock, RefreshCw } from 'lucide-react';
 import { FrontendMyAd } from '../../types';
 import { ModalShell } from '../ui/ModalShell';
 import { Button } from '../ui/Button';
-import { SegmentedTabs } from '../ui/SegmentedTabs';
 import { translateError } from '../../utils/errorHelper';
 
 export interface RenewAdModalProps {
@@ -35,19 +34,25 @@ export const RenewAdModal: React.FC<RenewAdModalProps> = ({
         };
     }, []);
 
+    const adId = ad?.id;
+    const adStatus = ad?.status;
+    const adDaysLeft = ad?.daysLeft;
+
     useEffect(() => {
         modalGenRef.current += 1;
-        setDurationDays(90);
+        const defaultDays = adStatus && adStatus !== 'expired' && (adDaysLeft ?? 0) >= 90 ? 180 : 90;
+        setDurationDays(defaultDays);
         setError(null);
         setIsSubmitting(false);
-    }, [isOpen, ad?.id]);
+    }, [isOpen, adId, adStatus, adDaysLeft]);
 
     if (!ad) return null;
 
     const targetExpiryDate = new Date(Date.now() + durationDays * 86_400 * 1000).toLocaleDateString();
+    const isSelectedDurationDisabled = ad.status !== 'expired' && durationDays <= ad.daysLeft;
 
     const handleConfirm = async () => {
-        if (isSubmitting) return;
+        if (isSubmitting || isSelectedDurationDisabled) return;
         const gen = modalGenRef.current;
         setIsSubmitting(true);
         setError(null);
@@ -90,7 +95,7 @@ export const RenewAdModal: React.FC<RenewAdModalProps> = ({
                     <Button variant="secondary" onClick={onClose} disabled={isSubmitting} size="sm">
                         {t('common.cancel', 'Abbrechen')}
                     </Button>
-                    <Button variant="primary" onClick={handleConfirm} disabled={isSubmitting} size="sm">
+                    <Button variant="primary" onClick={handleConfirm} disabled={isSubmitting || isSelectedDurationDisabled} size="sm">
                         {isSubmitting ? t('common.saving', 'Speichern...') : t('marketplace.renewConfirmBtn', 'Jetzt verlängern')}
                     </Button>
                 </div>
@@ -107,16 +112,36 @@ export const RenewAdModal: React.FC<RenewAdModalProps> = ({
                     <label className="text-[11px] font-black text-theme-light uppercase tracking-wider block">
                         {t('marketplace.renewDurationLabel', 'Verlängerungsdauer')}
                     </label>
-                    <SegmentedTabs<string>
-                        fullWidth
-                        activeTab={String(durationDays)}
-                        onChange={(tab) => setDurationDays(Number(tab))}
-                        tabs={[
-                            { id: '30', label: t('marketplace.duration30Days', '30 Tage') },
-                            { id: '90', label: t('marketplace.duration90Days', '90 Tage') },
-                            { id: '180', label: t('marketplace.duration180Days', '180 Tage') },
-                        ]}
-                    />
+                    <div role="tablist" className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-bg-app border border-theme-subtle">
+                        {[
+                            { days: 30, label: t('marketplace.duration30Days', '30 Tage') },
+                            { days: 90, label: t('marketplace.duration90Days', '90 Tage') },
+                            { days: 180, label: t('marketplace.duration180Days', '180 Tage') },
+                        ].map((option) => {
+                            const wouldShorten = ad.status !== 'expired' && option.days <= ad.daysLeft;
+                            const isSelected = durationDays === option.days;
+                            return (
+                                <button
+                                    key={option.days}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={isSelected}
+                                    disabled={wouldShorten}
+                                    onClick={() => setDurationDays(option.days)}
+                                    data-testid={`renew-duration-${option.days}`}
+                                    className={`px-2 py-2 rounded-lg text-xs font-bold transition-all ${
+                                        wouldShorten
+                                            ? 'text-theme-light/50 cursor-not-allowed'
+                                            : isSelected
+                                                ? 'bg-white text-theme-primary shadow-xs cursor-pointer'
+                                                : 'text-theme-light hover:text-theme-secondary cursor-pointer'
+                                    }`}
+                                >
+                                    {option.label}
+                                </button>
+                            );
+                        })}
+                    </div>
                 </div>
 
                 {/* Live preview banner */}

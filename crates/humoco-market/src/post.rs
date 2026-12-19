@@ -793,7 +793,7 @@ pub struct WotHandshakeAssertion {
     pub sender_did: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_name: Option<String>,
-    pub proposed_level: u8, // 0 or 1
+    pub proposed_level: u8, // 1 only (level 0 stays strictly local)
     pub wot_sync_json: String,
     pub reply_requested: bool,
     pub created_at: u64,
@@ -819,9 +819,9 @@ pub fn validate_wot_handshake_assertion(
         }
     }
 
-    if assertion.proposed_level > 1 {
+    if assertion.proposed_level != 1 {
         return Err(MarketError::Validation(format!(
-            "proposed_level must be 0 or 1, got {}",
+            "proposed_level must be 1, got {}",
             assertion.proposed_level
         )));
     }

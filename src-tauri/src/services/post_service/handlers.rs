@@ -65,6 +65,7 @@ pub(crate) struct PostDispatchStats {
     pub new_message_threads: usize,
     pub new_thread_messages: usize,
     pub new_tolerance_payments: usize,
+    pub new_non_contact_payments: usize,
     pub pruned_boxes: usize,
     pub message_notice_targets: Vec<MessageNoticeTarget>,
     pub errors: Vec<String>,
@@ -473,6 +474,7 @@ fn park_non_contact_in_cache(
     inspected: NonContactInspection,
     origin_write_url: &str,
     l2_status: &str,
+    stats: &mut PostDispatchStats,
     pending_non_contact: &mut Vec<crate::state::StoredPendingNonContactPayment>,
     cache_dirty: &mut bool,
 ) -> PostDispatchOutcome {
@@ -536,6 +538,7 @@ fn park_non_contact_in_cache(
         can_return: inspected.can_return,
     });
     *cache_dirty = true;
+    stats.new_non_contact_payments += 1;
     PostDispatchOutcome::ParkedInCache
 }
 
@@ -791,6 +794,7 @@ async fn handle_non_contact_transaction_bundle(
             inspected,
             origin_write_url,
             "unverified",
+            stats,
             pending_non_contact,
             cache_dirty,
         );
@@ -834,6 +838,7 @@ async fn handle_non_contact_transaction_bundle(
                 inspected,
                 origin_write_url,
                 "offline_yellow",
+                stats,
                 pending_non_contact,
                 cache_dirty,
             );

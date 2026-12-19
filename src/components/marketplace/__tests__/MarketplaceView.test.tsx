@@ -463,7 +463,7 @@ describe('MarketplaceView Component', () => {
           kind: 'offer',
           title: 'Frische Äpfel abzugeben',
           text: 'Bio-Äpfel aus dem eigenen Garten',
-          published: false,
+          published: true,
         }),
       }));
     });

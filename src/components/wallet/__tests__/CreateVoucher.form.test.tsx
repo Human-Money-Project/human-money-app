@@ -513,6 +513,7 @@ amount_decimal_places = 4`,
       <CreateVoucher onVoucherCreated={mockOnVoucherCreated} onCancel={mockOnCancel} />
     );
 
+    await userEvent.click(screen.getByTestId('creator-profile-edit-btn'));
     expect(await screen.findByTestId('geo-empty-recommendation')).toBeInTheDocument();
 
     await userEvent.selectOptions(await screen.findByLabelText(/Voucher Type/i), 'freetaler_v1');
@@ -645,6 +646,7 @@ amount_decimal_places = 4`,
     // Trigger online place search error in simple mode and verify visible feedback
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('Offline geocode error'));
     try {
+      await userEvent.click(screen.getByTestId('creator-profile-edit-btn'));
       const searchInput = await screen.findByTestId('geo-place-search-input');
       await userEvent.type(searchInput, 'Gebesee');
       const onlineBtn = await screen.findByTestId('geo-online-search-btn');

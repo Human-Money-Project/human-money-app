@@ -1,14 +1,13 @@
 // src/components/settings/AutoSyncSummaryCard.tsx
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Cloud, RefreshCw, CheckCircle2, AlertTriangle, Wifi, ExternalLink, Copy } from 'lucide-react';
+import { Cloud, RefreshCw, CheckCircle2, AlertTriangle, ExternalLink, Copy } from 'lucide-react';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import {
     AppConfigDto,
     FrontendDiscoveredSync,
     FrontendSyncOverviewStatus,
     StoredPublicSync,
-    UiPreferencesPatch,
 } from '../../types';
 import { marketService } from '../../services/marketService';
 import { settingsService } from '../../services/settingsService';
@@ -34,14 +33,12 @@ function extractHostname(rawUrl?: string | null): string | null {
 
 export interface AutoSyncSummaryCardProps {
     config: AppConfigDto | null;
-    onPatchUiPreferences?: (patch: UiPreferencesPatch) => Promise<void> | void;
     onConfigUpdated?: (newConfig: AppConfigDto) => void;
     showQuickConnect?: boolean;
 }
 
 export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
     config,
-    onPatchUiPreferences,
     onConfigUpdated,
     showQuickConnect = true,
 }) => {
@@ -176,26 +173,6 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
             masterCheckboxRef.current.indeterminate = isPartiallyActive;
         }
     }, [isPartiallyActive]);
-
-    const handlePatchUi = async (patch: UiPreferencesPatch) => {
-        if (onPatchUiPreferences) {
-            await onPatchUiPreferences(patch);
-            return;
-        }
-        setFeedback(null);
-        try {
-            const runPatch = async (pwd?: string | null) =>
-                await settingsService.patchUiPreferences(patch, pwd || undefined);
-            const updatedUi = session?.protectAction
-                ? await session.protectAction((pwd) => runPatch(pwd))
-                : await runPatch();
-            if (updatedUi && config && onConfigUpdated) {
-                onConfigUpdated({ ...config, uiPreferences: updatedUi });
-            }
-        } catch (err) {
-            setFeedback({ type: 'error', message: translateError(err, t) });
-        }
-    };
 
     const handleMasterToggle = async (enabled: boolean) => {
         if (isTogglingMasterRef.current) return;
@@ -656,26 +633,6 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
                         </div>
                         <p className="text-[11px] text-theme-light leading-relaxed">
                             {t('settings.autoSyncDesc')}
-                        </p>
-                    </div>
-                </label>
-
-                {/* WiFi-only toggle */}
-                <label className="flex items-start gap-3 p-3 rounded-xl border border-theme-subtle/70 bg-bg-app/50 hover:border-theme-primary/30 transition-colors cursor-pointer">
-                    <input
-                        type="checkbox"
-                        data-testid="settings-wifi-only-toggle"
-                        checked={config?.uiPreferences.marketPollWifiOnly ?? false}
-                        onChange={(e) => void handlePatchUi({ marketPollWifiOnly: e.target.checked })}
-                        className="mt-0.5 rounded border-theme-subtle text-theme-primary focus:ring-theme-primary cursor-pointer"
-                    />
-                    <div className="flex-1">
-                        <span className="text-xs font-bold text-theme-secondary flex items-center gap-1.5">
-                            <Wifi size={13} className="text-theme-primary" />
-                            <span>{t('settings.marketPollWifiOnly')}</span>
-                        </span>
-                        <p className="text-[11px] text-theme-light mt-0.5">
-                            {t('settings.marketPollWifiOnlyDesc')}
                         </p>
                     </div>
                 </label>

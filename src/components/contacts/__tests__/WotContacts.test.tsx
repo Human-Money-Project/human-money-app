@@ -64,12 +64,14 @@ describe('WoT Contacts & Trust Ratings', () => {
       };
 
       render(
-        <ContactDialog
-          isOpen={true}
-          onClose={vi.fn()}
-          onSave={vi.fn()}
-          existingContact={existing}
-        />
+        <UiModeProvider initialMode="expert">
+          <ContactDialog
+            isOpen={true}
+            onClose={vi.fn()}
+            onSave={vi.fn()}
+            existingContact={existing}
+          />
+        </UiModeProvider>
       );
 
       // Auto-opened because existingContact already has tags, keeping "Trusted" accessible
@@ -182,12 +184,14 @@ describe('WoT Contacts & Trust Ratings', () => {
       });
 
       render(
-        <ContactDialog
-          isOpen={true}
-          onClose={vi.fn()}
-          onSave={vi.fn()}
-          initialDid="did:key:zDavePartner"
-        />
+        <UiModeProvider initialMode="expert">
+          <ContactDialog
+            isOpen={true}
+            onClose={vi.fn()}
+            onSave={vi.fn()}
+            initialDid="did:key:zDavePartner"
+          />
+        </UiModeProvider>
       );
 
       // Click Trust Level 2 (Good Contact / Guter Kontakt)
@@ -234,12 +238,14 @@ describe('WoT Contacts & Trust Ratings', () => {
       };
 
       render(
-        <ContactDialog
-          isOpen={true}
-          onClose={vi.fn()}
-          onSave={vi.fn()}
-          existingContact={existing}
-        />
+        <UiModeProvider initialMode="expert">
+          <ContactDialog
+            isOpen={true}
+            onClose={vi.fn()}
+            onSave={vi.fn()}
+            existingContact={existing}
+          />
+        </UiModeProvider>
       );
 
       // Expand collapsed trust options for already-rated contact, then downgrade to Level 0
@@ -705,8 +711,8 @@ describe('WoT Contacts & Trust Ratings', () => {
         expect(openUrl).toHaveBeenCalledWith('https://alliance.example/terms');
       });
 
-      // Click trust level 2 button for the first provider (Regional Alliance)
-      const trustLevel2Btns = screen.getAllByRole('button', { name: /contacts\.trustLevel2|Good Contact|Friend|Freund/i });
+      // Click provider trust level 2 button ("Medium" / "Mittel") for the first provider (Regional Alliance)
+      const trustLevel2Btns = screen.getAllByRole('button', { name: /contacts\.providerTrustLevel2|Medium|Mittel/i });
       fireEvent.click(trustLevel2Btns[0]);
 
       await waitFor(() => {
@@ -892,7 +898,7 @@ describe('WoT Contacts & Trust Ratings', () => {
       });
 
       fireEvent.click(
-        screen.getByRole('button', { name: /contacts\.trustLevel2|Good Contact|Friend|Freund/i }),
+        screen.getByRole('button', { name: /contacts\.providerTrustLevel2|Medium|Mittel/i }),
       );
       const saveBtn = screen.getByRole('button', {
         name: /transfer\.wotImport\.saveSealAction|Save Community Seal/i,

@@ -1065,12 +1065,14 @@ export function DashboardBanners({
             {hasProtectionRisk &&
                 (() => {
                     const hasIdentity = Boolean(protectionStatus?.hasIdentityRecovery);
-                    const isFreshManualOnly =
-                        hasIdentity &&
+                    const hasFreshManualBackup =
                         backupStatus?.backupMode === 'manualOnly' &&
                         backupStatus.status === 'ok';
+                    const isFreshManualOnly = hasIdentity && hasFreshManualBackup;
+                    const hasEffectiveVoucherBackup =
+                        Boolean(protectionStatus?.hasVoucherBackup) || hasFreshManualBackup;
                     const isMissingOrStaleBackup =
-                        !protectionStatus?.hasVoucherBackup && !isFreshManualOnly;
+                        !hasEffectiveVoucherBackup;
                     const showWarning =
                         !hasIdentity || isMissingOrStaleBackup || isBackupOutdated;
 
@@ -1135,7 +1137,7 @@ export function DashboardBanners({
                                     view: 'settings',
                                     initialSection:
                                         !hasIdentity &&
-                                        protectionStatus?.hasVoucherBackup &&
+                                        hasEffectiveVoucherBackup &&
                                         !isBackupOutdated
                                             ? 'security'
                                             : 'backup',
@@ -1152,19 +1154,19 @@ export function DashboardBanners({
                                         {t('dashboard.protectionWarningTitle')}
                                     </p>
                                     <p className="text-xs text-theme-light line-clamp-2">
-                                        {!hasIdentity && !protectionStatus?.hasVoucherBackup
+                                        {!hasIdentity && !hasEffectiveVoucherBackup
                                             ? t(
                                                   hasAnyVouchers
                                                       ? 'dashboard.protectionWarningBoth'
                                                       : 'dashboard.protectionWarningBothProfileOnly',
                                               )
-                                            : hasIdentity && !protectionStatus?.hasVoucherBackup
+                                            : hasIdentity && !hasEffectiveVoucherBackup
                                               ? t(
                                                     hasAnyVouchers
                                                         ? 'dashboard.protectionWarningSyncOnly'
                                                         : 'dashboard.protectionWarningSyncOnlyProfileOnly',
                                                 )
-                                              : !hasIdentity && protectionStatus?.hasVoucherBackup
+                                              : !hasIdentity && hasEffectiveVoucherBackup
                                                 ? t(
                                                       hasAnyVouchers
                                                           ? 'dashboard.protectionWarningIdentityOnly'

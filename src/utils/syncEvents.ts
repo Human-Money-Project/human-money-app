@@ -75,7 +75,8 @@ export function dispatchPostSyncEvents(res: FrontendPostSyncResult | null | unde
         res.newMessageThreads > 0 ||
         res.newThreadMessages > 0 ||
         (res.newTolerancePayments ?? 0) > 0;
-    const hasInboxChanges = hasBackupChanges || res.prunedBoxes > 0;
+    const hasInboxChanges =
+        hasBackupChanges || (res.newNonContactPayments ?? 0) > 0 || res.prunedBoxes > 0;
 
     if (hasInboxChanges) {
         emitAppEvent(APP_EVENTS.POST_INBOX_UPDATED);

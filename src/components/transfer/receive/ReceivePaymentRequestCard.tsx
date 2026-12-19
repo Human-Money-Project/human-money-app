@@ -210,7 +210,7 @@ export function ReceivePaymentRequestCard({
     }, [generatedPaymentUri]);
 
     return (
-        <div className="bg-white border border-theme-subtle rounded-3xl p-6 shadow-sm space-y-5">
+        <div className="bg-white border border-theme-subtle rounded-3xl p-4 sm:p-6 shadow-sm space-y-5">
             <div>
                 <h3 className="text-base font-black text-theme-secondary">
                     {t('transfer.myCodeTitle')}
@@ -346,7 +346,7 @@ export function ReceivePaymentRequestCard({
                     )}
 
                     {qrOpenTokenMeta.hasSync && (
-                        <div className="pt-1">
+                        <div className="pt-1 space-y-1">
                             <label className="flex items-start gap-2.5 text-xs cursor-pointer select-none">
                                 <input
                                     type="checkbox"
@@ -356,12 +356,12 @@ export function ReceivePaymentRequestCard({
                                     className="mt-0.5 rounded accent-theme-primary h-4 w-4 shrink-0"
                                 />
                                 <span className="font-semibold text-theme-secondary leading-snug">
-                                    {t(
-                                        'transfer.requestPayment.allowQrOpenToken',
-                                        'Einwurf für neue Kontakte über diesen QR erlauben',
-                                    )}
+                                    {t('transfer.requestPayment.allowQrOpenToken')}
                                 </span>
                             </label>
+                            <p className="text-[11px] text-theme-light pl-6 leading-snug">
+                                {t('transfer.requestPayment.allowQrOpenTokenHint')}
+                            </p>
                         </div>
                     )}
 

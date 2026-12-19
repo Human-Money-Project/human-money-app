@@ -8,6 +8,7 @@ import {
     Share2,
     SlidersHorizontal,
     Upload,
+    Wifi,
 } from 'lucide-react';
 import { WotSummaryDto } from '../../types';
 import { Button } from '../ui/Button';
@@ -66,6 +67,24 @@ export const WotSyncActionsBar: React.FC<WotSyncActionsBarProps> = ({
                           ? t('settings.syncing', 'Synchronisiere...')
                           : t('contacts.refreshSyncBtn', 'Aktualisieren')}
                 </span>
+            </Button>
+            <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() =>
+                    window.dispatchEvent(
+                        new CustomEvent('humoco:open-local-peer', {
+                            detail: { mode: 'host' },
+                        }),
+                    )
+                }
+                className="gap-1.5"
+                title={t('transfer.localPeer.addressBookBtn', 'WLAN-Abgleich')}
+                data-testid="address-book-local-peer-btn"
+            >
+                <Wifi size={16} />
+                <span>{t('transfer.localPeer.addressBookBtn', 'WLAN-Abgleich')}</span>
             </Button>
             <Button
                 type="button"

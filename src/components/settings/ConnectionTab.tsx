@@ -1,9 +1,11 @@
 // src/components/settings/ConnectionTab.tsx
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Radio } from 'lucide-react';
-import { AppConfigDto, UiPreferencesPatch } from '../../types';
+import { AppConfigDto } from '../../types';
 import { ProtectActionFn } from '../../utils/fileIo';
+import { marketService } from '../../services/marketService';
+import { SYNC_STATUS_UPDATED_EVENT } from '../../utils/syncEvents';
 import { AutoSyncSummaryCard } from './AutoSyncSummaryCard';
 import { SyncServiceSettingsCard } from './SyncServiceSettingsCard';
 import { ReachPresetSelector, ReachSyncExpertControls } from './ReachPresetSelector';
@@ -17,7 +19,6 @@ import { HelpIcon } from '../ui/HelpIcon';
 export interface ConnectionTabProps {
     config: AppConfigDto | null;
     protectAction?: ProtectActionFn;
-    onPatchUiPreferences: (patch: UiPreferencesPatch) => Promise<void> | void;
     onConfigUpdated?: (newConfig: AppConfigDto) => void;
     simpleSyncDisclosureOpen?: boolean;
     onSimpleSyncDisclosureOpenChange?: (open: boolean) => void;
@@ -26,14 +27,38 @@ export interface ConnectionTabProps {
 export const ConnectionTab: React.FC<ConnectionTabProps> = ({
     config,
     protectAction,
-    onPatchUiPreferences,
     onConfigUpdated,
     simpleSyncDisclosureOpen,
     onSimpleSyncDisclosureOpenChange,
 }) => {
     const { t } = useTranslation();
     const [reachRefreshKey, setReachRefreshKey] = useState(0);
+    const [hasNoConnectedPostbox, setHasNoConnectedPostbox] = useState(false);
+    const [localDisclosureOpen, setLocalDisclosureOpen] = useState<boolean | undefined>(undefined);
     const reachRefreshToken = `${reachRefreshKey}:${String(config?.uiPreferences.wotShareViaSync ?? '')}`;
+
+    useEffect(() => {
+        let active = true;
+        const refreshConnected = () => {
+            if (typeof marketService?.getSyncOverviewStatus !== 'function') return;
+            Promise.resolve(marketService.getSyncOverviewStatus())
+                .then((ov) => {
+                    if (active && ov && (ov.connectedCount ?? 0) === 0) {
+                        setHasNoConnectedPostbox(true);
+                    }
+                })
+                .catch(() => {});
+        };
+        refreshConnected();
+        window.addEventListener(SYNC_STATUS_UPDATED_EVENT, refreshConnected);
+        return () => {
+            active = false;
+            window.removeEventListener(SYNC_STATUS_UPDATED_EVENT, refreshConnected);
+        };
+    }, []);
+
+    const effectiveSimpleDisclosureOpen =
+        simpleSyncDisclosureOpen ?? localDisclosureOpen ?? hasNoConnectedPostbox;
 
     return (
         <div
@@ -42,7 +67,6 @@ export const ConnectionTab: React.FC<ConnectionTabProps> = ({
         >
             <AutoSyncSummaryCard
                 config={config}
-                onPatchUiPreferences={onPatchUiPreferences}
                 onConfigUpdated={onConfigUpdated}
             />
             <div id="settings-connection-section">
@@ -50,8 +74,11 @@ export const ConnectionTab: React.FC<ConnectionTabProps> = ({
                     fallback={
                         <Disclosure
                             title={t('settings.manageSyncServicesSimpleToggle', 'Online-Postfächer verwalten')}
-                            open={simpleSyncDisclosureOpen}
-                            onOpenChange={onSimpleSyncDisclosureOpenChange}
+                            open={effectiveSimpleDisclosureOpen}
+                            onOpenChange={(open) => {
+                                setLocalDisclosureOpen(open);
+                                onSimpleSyncDisclosureOpenChange?.(open);
+                            }}
                             toggleTestId="simple-manage-syncs-toggle"
                         >
                             <SyncServiceSettingsCard

@@ -17,6 +17,7 @@ export interface PeopleTabProps {
     maxDistanceKm?: number | null;
     onMaxDistanceChange?: (val: number | null) => void;
     onSelectPerson: (person: FrontendMarketPerson) => void;
+    onOpenProfileEditor?: () => void;
 }
 
 export const PeopleTab: React.FC<PeopleTabProps> = ({
@@ -25,6 +26,7 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
     maxDistanceKm,
     onMaxDistanceChange,
     onSelectPerson,
+    onOpenProfileEditor,
 }) => {
     const { t } = useTranslation();
     const { getActiveBalanceForDid } = useCreatorBalances();
@@ -121,7 +123,7 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
                             data-testid="people-search-input"
                         />
                     </div>
-                    {hasCoords && (
+                    {hasCoords ? (
                         <select
                             value={effectiveMaxDistance === null ? '' : String(effectiveMaxDistance)}
                             onChange={(e) => setEffectiveMaxDistance(e.target.value === '' ? null : Number(e.target.value))}
@@ -135,6 +137,18 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
                             <option value="50">{t('marketplace.radius50', 'Umkreis ≤ 50 km')}</option>
                             <option value="100">{t('marketplace.radius100', 'Umkreis ≤ 100 km')}</option>
                         </select>
+                    ) : (
+                        onOpenProfileEditor && (
+                            <button
+                                type="button"
+                                onClick={onOpenProfileEditor}
+                                data-testid="people-set-location-chip"
+                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-light hover:text-theme-primary hover:border-theme-primary/30 transition-colors cursor-pointer shrink-0"
+                            >
+                                <MapPin size={13} aria-hidden="true" />
+                                <span>{t('marketplace.radiusSetLocationChip', 'Ort für Umkreis')}</span>
+                            </button>
+                        )
                     )}
                 </div>
             )}

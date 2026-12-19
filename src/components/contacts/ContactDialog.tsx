@@ -465,49 +465,62 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                 </div>
             }
             footer={
-                <div className="flex gap-2 flex-wrap">
-                    {existingContact && !isExactSelf && (
+                <div className="space-y-2">
+                    <div className="flex gap-2 flex-wrap">
+                        {existingContact && !isExactSelf && (
+                            <button
+                                type="button"
+                                data-testid="contact-message-btn"
+                                disabled={!hasMessageSync}
+                                title={
+                                    !hasMessageSync
+                                        ? t(
+                                              'messages.contactNoSyncTooltip',
+                                              'Kein Online-Postfach bei diesem Kontakt hinterlegt',
+                                          )
+                                        : t('messages.messageContactBtn', 'Nachricht')
+                                }
+                                onClick={() => {
+                                    if (!hasMessageSync || !existingContact) return;
+                                    if (onMessageContact) {
+                                        onMessageContact(existingContact);
+                                    } else {
+                                        setIsComposeOpen(true);
+                                    }
+                                }}
+                                className="py-3 px-4 rounded-xl border border-theme-primary/30 bg-theme-primary/5 text-theme-primary font-bold hover:bg-theme-primary/15 disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center gap-1.5"
+                            >
+                                <MessageSquare size={15} />
+                                <span>{t('messages.messageContactBtn', 'Nachricht')}</span>
+                            </button>
+                        )}
                         <button
                             type="button"
-                            data-testid="contact-message-btn"
-                            disabled={!hasMessageSync}
-                            title={
-                                !hasMessageSync
-                                    ? t(
-                                          'messages.contactNoSyncTooltip',
-                                          'Kein Online-Postfach bei diesem Kontakt hinterlegt',
-                                      )
-                                    : t('messages.messageContactBtn', 'Nachricht')
-                            }
-                            onClick={() => {
-                                if (!hasMessageSync || !existingContact) return;
-                                if (onMessageContact) {
-                                    onMessageContact(existingContact);
-                                } else {
-                                    setIsComposeOpen(true);
-                                }
-                            }}
-                            className="py-3 px-4 rounded-xl border border-theme-primary/30 bg-theme-primary/5 text-theme-primary font-bold hover:bg-theme-primary/15 disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center gap-1.5"
+                            onClick={onClose}
+                            className="flex-1 py-3 px-4 rounded-xl border border-theme-subtle text-theme-light font-bold hover:bg-bg-app transition-colors"
                         >
-                            <MessageSquare size={15} />
-                            <span>{t('messages.messageContactBtn', 'Nachricht')}</span>
+                            {t('common.cancel')}
                         </button>
+                        <button
+                            type="button"
+                            onClick={handleSave}
+                            disabled={isSaving || isResolvingCard || !did.trim() || isExactSelf}
+                            className="flex-[2] py-3 px-4 rounded-xl bg-theme-primary text-white font-bold hover:bg-theme-accent disabled:opacity-50 disabled:hover:bg-theme-primary transition-all shadow-lg shadow-theme-primary/20 active:scale-[0.98]"
+                        >
+                            {isSaving ? t('contacts.saving') : (existingContact ? t('contacts.updateContact') : t('contacts.saveContact'))}
+                        </button>
+                    </div>
+                    {existingContact && !isExactSelf && !hasMessageSync && (
+                        <p
+                            data-testid="contact-message-disabled-hint"
+                            className="text-[11px] text-theme-light leading-snug"
+                        >
+                            {t(
+                                'messages.contactNoSyncTooltip',
+                                'Kein Online-Postfach bei diesem Kontakt hinterlegt',
+                            )}
+                        </p>
                     )}
-                    <button
-                        type="button"
-                        onClick={onClose}
-                        className="flex-1 py-3 px-4 rounded-xl border border-theme-subtle text-theme-light font-bold hover:bg-bg-app transition-colors"
-                    >
-                        {t('common.cancel')}
-                    </button>
-                    <button
-                        type="button"
-                        onClick={handleSave}
-                        disabled={isSaving || isResolvingCard || !did.trim() || isExactSelf}
-                        className="flex-[2] py-3 px-4 rounded-xl bg-theme-primary text-white font-bold hover:bg-theme-accent disabled:opacity-50 disabled:hover:bg-theme-primary transition-all shadow-lg shadow-theme-primary/20 active:scale-[0.98]"
-                    >
-                        {isSaving ? t('contacts.saving') : (existingContact ? t('contacts.updateContact') : t('contacts.saveContact'))}
-                    </button>
                 </div>
             }
         >
@@ -825,25 +838,6 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                             </p>
                         )}
                         <div className="pt-1 space-y-2">
-                            {trustLevel === null && (
-                                <div
-                                    data-testid="unrated-trust-callout"
-                                    className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex items-start gap-2"
-                                >
-                                    <AlertCircle size={15} className="shrink-0 mt-0.5 text-amber-600" aria-hidden="true" />
-                                    <div className="space-y-0.5 text-[11px] leading-snug">
-                                        <p className="font-bold">
-                                            {t('contacts.unratedCalloutTitle', 'Dieser Kontakt ist noch nicht eingestuft')}
-                                        </p>
-                                        <p data-testid="unrated-trust-sync-hint" className="text-amber-900/90">
-                                            {t(
-                                                'contacts.trustLevelUnratedSyncHint',
-                                                'Hinweis: Der automatische Abgleich von Visitenkarten und Vertrauensnetz wird erst ab Vertrauensstufe 1 aktiviert.',
-                                            )}
-                                        </p>
-                                    </div>
-                                </div>
-                            )}
                             <TrustLevelRadioCards
                                 value={trustLevel}
                                 onChange={(lvl) => {
@@ -855,13 +849,14 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                             />
                         </div>
 
-                        {/* Permission Change Preview */}
+                        {/* Permission Change Preview (Expert Mode only) */}
                         {trustImpact && (
                             (trustImpact.canReadMyMarketBefore !== trustImpact.canReadMyMarketAfter ||
                              trustImpact.canWriteMySyncBefore !== trustImpact.canWriteMySyncAfter ||
                              trustImpact.canReadMyWotBefore !== trustImpact.canReadMyWotAfter ||
                              trustImpact.canSendMePostBefore !== trustImpact.canSendMePostAfter) && (
-                                <div className="mt-2 space-y-1.5 p-2 bg-bg-app rounded-xl border border-theme-subtle/70">
+                                <Advanced>
+                                    <div className="mt-2 space-y-1.5 p-2 bg-bg-app rounded-xl border border-theme-subtle/70">
                                     {/* Reading permission change */}
                                     {trustImpact.canReadMyMarketBefore !== trustImpact.canReadMyMarketAfter && (
                                         trustImpact.canReadMyMarketAfter ? (
@@ -921,7 +916,8 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                                             </div>
                                         )
                                     )}
-                                </div>
+                                    </div>
+                                </Advanced>
                             )
                         )}
                     </div>

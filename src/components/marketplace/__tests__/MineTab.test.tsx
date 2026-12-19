@@ -560,15 +560,14 @@ describe('MineTab Component', () => {
     expect(dayBadge).toHaveClass('bg-amber-50', 'text-amber-800');
 
     fireEvent.click(screen.getByText(/Abgelaufene Inserate \(1\)|Expired ads \(1\)/i));
-    fireEvent.click(screen.getByTestId('quick-renew-ad-ad-expired-1'));
-    expect(onQuickRenewAd).toHaveBeenCalledWith(expect.objectContaining({ id: 'ad-expired-1' }));
-
+    // Expert mode shows only the custom renew modal button on expired ads.
+    expect(screen.queryByTestId('quick-renew-ad-ad-expired-1')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('custom-renew-ad-ad-expired-1'));
     expect(onRenewAd).toHaveBeenCalledWith(expect.objectContaining({ id: 'ad-expired-1' }));
 
-    // Fallback when onQuickRenewAd is omitted
+    // Simple mode shows only the quick renew button (and falls back to onRenewAd when onQuickRenewAd is omitted).
     rerender(
-      <UiModeProvider initialMode="expert">
+      <UiModeProvider initialMode="simple">
         <MineTab
           myProfile={expiringSoonProfile}
           inbox={mockInbox}
@@ -582,6 +581,7 @@ describe('MineTab Component', () => {
         />
       </UiModeProvider>
     );
+    expect(screen.queryByTestId('custom-renew-ad-ad-expired-1')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('quick-renew-ad-ad-expired-1'));
     expect(onRenewAd).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'ad-expired-1' }));
   });

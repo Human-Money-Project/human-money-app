@@ -68,7 +68,7 @@ describe('AdEditorModal Component', () => {
     fireEvent.click(screen.getByTestId('ad-more-details-toggle'));
     fireEvent.click(screen.getByTestId('ad-is-remote-checkbox'));
 
-    // Submit (defaults to saving as local draft)
+    // Submit (defaults to publishing when card is published and under limit)
     fireEvent.click(screen.getByTestId('ad-submit-button'));
 
     expect(onSave).toHaveBeenCalledWith({
@@ -80,7 +80,7 @@ describe('AdEditorModal Component', () => {
       durationDays: 90,
       allowInquiries: false,
       isRemote: true,
-      published: false,
+      published: true,
     });
   });
 
@@ -108,6 +108,7 @@ describe('AdEditorModal Component', () => {
     fireEvent.click(duration30Tab);
 
     fireEvent.click(screen.getByTestId('ad-is-remote-checkbox'));
+    // Defaults to checked on create when card is published & under limit; clicking toggles it off.
     fireEvent.click(screen.getByTestId('ad-publish-now-checkbox'));
     fireEvent.click(screen.getByTestId('ad-submit-button'));
 
@@ -119,7 +120,7 @@ describe('AdEditorModal Component', () => {
       durationDays: 30,
       allowInquiries: true,
       isRemote: true,
-      published: true,
+      published: false,
     }));
   });
 

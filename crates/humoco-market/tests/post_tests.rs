@@ -588,14 +588,17 @@ fn test_auxiliary_payload_validations() {
     assert_eq!(validate_wot_handshake_assertion(&handshake), Ok(()));
 
     let mut level0_handshake = handshake.clone();
-    level0_handshake.proposed_level = 0;
-    assert_eq!(validate_wot_handshake_assertion(&level0_handshake), Ok(()));
+    level0_handshake.proposed_level = 0; // level 0 stays strictly local
+    assert_validation_err(
+        validate_wot_handshake_assertion(&level0_handshake),
+        "proposed_level must be 1, got 0",
+    );
 
     let mut bad_level = handshake.clone();
-    bad_level.proposed_level = 2; // only 0 or 1 allowed
+    bad_level.proposed_level = 2; // only 1 allowed
     assert_validation_err(
         validate_wot_handshake_assertion(&bad_level),
-        "proposed_level must be 0 or 1, got 2",
+        "proposed_level must be 1, got 2",
     );
 
     // ThreadContext context_key tests

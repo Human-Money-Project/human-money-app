@@ -204,7 +204,7 @@ uuid = "minuto-uuid-123"`,
     await waitFor(() => {
       expect(screen.getByText(/Signature Request/i)).toBeInTheDocument();
       expect(screen.getByText(/Voucher Details/i)).toBeInTheDocument();
-      expect(screen.getByText(/guarantor/i)).toBeInTheDocument();
+      expect(screen.getAllByText(/guarantor/i).length).toBeGreaterThan(0);
     });
   });
 
@@ -267,8 +267,8 @@ uuid = "minuto-uuid-123"`,
 
     render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
 
-    const saveBtn = await screen.findByRole('button', { name: /Save to Profile & Verify/i });
-    expect(screen.getByText(/Gender Specification Required in Profile/i)).toBeInTheDocument();
+    const saveBtn = await screen.findByRole('button', { name: /Save to profile too/i });
+    expect(screen.getByText(/Gender required for this standard/i)).toBeInTheDocument();
     expect(saveBtn).toBeDisabled();
 
     // Selecting '1' keeps the card mounted, enables Save, and still allows switching to '2'
@@ -1430,20 +1430,20 @@ allowed_signature_roles = ["notary"]
     (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
       if (cmd === 'evaluate_guarantor_anchor_check') {
         return Promise.resolve({
-          required: true,
-          passed: false,
+          required: false,
+          passed: true,
           hasLayer2Anchor: false,
           retentionOk: null,
           offenderCheckUnverified: false,
           server: null,
-          issues: ['missing_layer2_anchor'],
+          issues: [],
         });
       }
       return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
     });
 
     render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
-    const simpleStatus = await screen.findByTestId('guarantor-anchor-simple-status');
-    expect(simpleStatus).toHaveTextContent(/no online protection \(offline voucher\)|keinen Online-Schutz \(Offline-Gutschein\)/i);
+    const offlineWarning = await screen.findByTestId('guarantor-offline-warning');
+    expect(offlineWarning).toHaveTextContent(/no online protection \(offline voucher\)|keinen Online-Schutz \(Offline-Gutschein\)/i);
   });
 });

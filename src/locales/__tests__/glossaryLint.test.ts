@@ -354,6 +354,7 @@ describe('UX Glossary Linting (docs/UX_GLOSSARY.md)', () => {
                 'settings.l2ModeSourcePublic',
                 'settings.privacyModePublic',
                 'settings.reachStep1Label',
+                'settings.syncChannelLabelPost',
                 'sidebar.messages',
                 'standards.divisibleLabel',
                 'transfer.public',

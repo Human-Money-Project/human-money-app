@@ -34,6 +34,7 @@ import { PageLayout } from '../ui/PageLayout';
 import { SignConfirmModal, SignConfirmMode, SignConfirmSnapshot } from './SignConfirmModal';
 import { AlertBanner } from '../ui/AlertBanner';
 import { TrustBadge } from '../ui/TrustBadge';
+import { VoucherProtectionBadge } from '../ui/VoucherProtectionBadge';
 import { Advanced } from '../ui/Advanced';
 import { formatAmount, getDecimalFractionLength } from '../../utils/format';
 import { useTranslation } from 'react-i18next';
@@ -583,6 +584,12 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
             ? formatDateTime(voucherData.voucher.validUntil)
             : null;
 
+        const isOfflineGuarantor = Boolean(
+            !voucherData.isTestVoucher &&
+                !voucherData.voucher.layer2Anchor &&
+                roleMeta.carriesLiability,
+        );
+
         setSignConfirmSnapshot({
             mode,
             roleLabel,
@@ -592,6 +599,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
             currency: voucherData.displayCurrency,
             validUntilLabel,
             untrustedServicesCount: untrustedCount,
+            isOfflineGuarantor,
         });
     };
 
@@ -744,7 +752,30 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                             <div className="p-4 bg-theme-primary/5 rounded-2xl border border-theme-primary/10">
                                 <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                                     <span className="text-[10px] font-black uppercase tracking-widest text-theme-light">{t('voucher.signRequest.value')}</span>
-                                    <div className="bg-emerald-500 text-white px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-widest shrink-0">{t('voucher.signRequest.validAsset')}</div>
+                                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                        {voucherData.isTestVoucher && (
+                                            <span
+                                                data-testid="sign-request-test-badge"
+                                                className="bg-rose-500 text-white px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tighter shrink-0"
+                                            >
+                                                {t('voucher.testVoucher')}
+                                            </span>
+                                        )}
+                                        <span
+                                            data-testid="sign-request-incomplete-badge"
+                                            className="bg-amber-100 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tighter shrink-0"
+                                        >
+                                            {t('voucher.statusIncomplete')}
+                                        </span>
+                                        <VoucherProtectionBadge
+                                            isTestVoucher={voucherData.isTestVoucher}
+                                            hasLayer2Anchor={Boolean(voucherData.voucher.layer2Anchor)}
+                                            l2BackendKind={voucherData.l2BackendKind}
+                                            pastL2Retention={voucherData.pastL2Retention}
+                                            size="sm"
+                                            testId="sign-request-l2-badge"
+                                        />
+                                    </div>
                                 </div>
                                 <p className="text-2xl font-black text-theme-primary tracking-tight break-words">
                                     {formatAmount(
@@ -1195,49 +1226,6 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                             </div>
                                         </Disclosure>
 
-                                        {requiresGender && (
-                                            <div className="space-y-1">
-                                                <label
-                                                    htmlFor="signer-editor-gender"
-                                                    className="text-[10px] font-black text-theme-light uppercase tracking-widest"
-                                                >
-                                                    {t('profile.gender')}
-                                                </label>
-                                                <select
-                                                    id="signer-editor-gender"
-                                                    data-testid="signer-editor-gender-select"
-                                                    value={
-                                                        isBinaryIsoGender(signerIdentity.gender)
-                                                            ? signerIdentity.gender
-                                                            : ''
-                                                    }
-                                                    onChange={(e) =>
-                                                        handleSignerFieldChange(
-                                                            'gender',
-                                                            e.target.value || '0',
-                                                        )
-                                                    }
-                                                    className="w-full bg-white border border-theme-subtle rounded-xl px-3 py-2 text-xs font-bold text-theme-secondary focus:ring-2 focus:ring-theme-primary/10 outline-none"
-                                                >
-                                                    <option value="">
-                                                        {t('profile.genderSelectPlaceholder', {
-                                                            defaultValue: 'Bitte Geschlecht wählen...',
-                                                        })}
-                                                    </option>
-                                                    <option value="1">
-                                                        {t('gender.male', {
-                                                            defaultValue: 'Männlich',
-                                                        })}
-                                                    </option>
-                                                    <option value="2">
-                                                        {t('gender.female', {
-                                                            defaultValue: 'Weiblich',
-                                                        })}
-                                                    </option>
-                                                </select>
-                                            </div>
-                                        )}
-
                                         <div className="flex items-center justify-between gap-2 pt-1">
                                             <span className="text-[11px] text-theme-light">
                                                 {t(
@@ -1294,15 +1282,14 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                 </p>
                             </div>
 
-                            {/* Schutz: Wenn Standard details.gender verlangt und noch nicht im Profil gespeichert */}
+                            {/* Single required gender field when standard requires details.gender */}
                             {requiresGender &&
-                                (!hasValidSignerGender ||
-                                    userProfile?.gender !== signerIdentity.gender) && (
+                                (!hasValidSignerGender || isEditingSignerDetails || userProfile?.gender !== signerIdentity.gender) && (
                                 <div
                                     data-testid="signer-gender-card"
                                     className={`p-4 border rounded-2xl space-y-3 ${
                                         hasValidSignerGender
-                                            ? 'bg-emerald-50/70 border-emerald-200'
+                                            ? 'bg-slate-50 border-slate-200'
                                             : 'bg-amber-50 border-amber-200'
                                     }`}
                                 >
@@ -1316,7 +1303,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                             <p
                                                 className={`text-xs font-black uppercase tracking-wider ${
                                                     hasValidSignerGender
-                                                        ? 'text-emerald-900'
+                                                        ? 'text-theme-primary'
                                                         : 'text-amber-900'
                                                 }`}
                                             >
@@ -1325,7 +1312,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                             <p
                                                 className={`text-xs font-medium mt-0.5 ${
                                                     hasValidSignerGender
-                                                        ? 'text-emerald-800'
+                                                        ? 'text-theme-secondary'
                                                         : 'text-amber-800'
                                                 }`}
                                             >
@@ -1333,25 +1320,32 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                             </p>
                                         </div>
                                     </div>
-                                    <div className="flex items-center gap-3 pt-1">
+                                    <div className="flex flex-wrap items-center gap-3 pt-1">
                                         <select
                                             data-testid="signer-gender-select"
                                             value={isBinaryIsoGender(signerIdentity.gender) ? signerIdentity.gender : ''}
                                             onChange={(e) => handleSignerFieldChange('gender', e.target.value || '0')}
-                                            className="flex-1 bg-white border border-amber-300 rounded-xl px-3 py-2 text-xs font-bold text-theme-secondary focus:ring-2 focus:ring-amber-400 outline-none"
+                                            className={`flex-1 min-w-[180px] bg-white border rounded-xl px-3 py-2 text-xs font-bold text-theme-secondary focus:ring-2 outline-none ${
+                                                hasValidSignerGender
+                                                    ? 'border-theme-subtle focus:ring-theme-primary/20'
+                                                    : 'border-amber-300 focus:ring-amber-400'
+                                            }`}
                                         >
                                             <option value="">{t('profile.genderSelectPlaceholder', { defaultValue: 'Bitte Geschlecht wählen...' })}</option>
                                             <option value="1">{t('gender.male', { defaultValue: 'Männlich' })}</option>
                                             <option value="2">{t('gender.female', { defaultValue: 'Weiblich' })}</option>
                                         </select>
-                                        <Button
-                                            size="sm"
-                                            onClick={handleSaveGenderToProfile}
-                                            disabled={isSavingGender || !hasValidSignerGender}
-                                            className="text-xs shrink-0"
-                                        >
-                                            {isSavingGender ? t('common.loading') : t('voucher.signRequest.saveGenderAndVerify')}
-                                        </Button>
+                                        {hasValidSignerGender && userProfile?.gender !== signerIdentity.gender && (
+                                            <Button
+                                                variant="outline"
+                                                size="xs"
+                                                onClick={handleSaveGenderToProfile}
+                                                disabled={isSavingGender}
+                                                className="text-xs shrink-0"
+                                            >
+                                                {isSavingGender ? t('common.loading') : t('voucher.signRequest.saveGenderAndVerify')}
+                                            </Button>
+                                        )}
                                     </div>
                                 </div>
                             )}
@@ -1382,14 +1376,21 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                     </div>
                                 )}
 
-                            {selectedRole.toLowerCase() === 'guarantor' && (
-                                <div className="p-4 bg-amber-50/70 border border-amber-200 rounded-2xl flex items-start gap-3">
-                                    <Info size={18} className="text-amber-700 shrink-0 mt-0.5" />
-                                    <p className="text-xs font-medium text-amber-900 leading-relaxed">
-                                        {t('voucher.signRequest.guarantorHumanHint').replace(/guarantor/gi, (m) => m[0] + '\u200B' + m.slice(1))}
-                                    </p>
-                                </div>
-                            )}
+                            {selectedRole &&
+                                !voucherData.isTestVoucher &&
+                                !voucherData.voucher.layer2Anchor &&
+                                getRoleMeta(selectedRole).carriesLiability && (
+                                    <div
+                                        data-testid="guarantor-offline-warning"
+                                        className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex items-start gap-3"
+                                    >
+                                        <AlertCircle size={18} className="text-amber-700 shrink-0 mt-0.5" />
+                                        <p className="text-xs font-medium text-amber-900 leading-relaxed flex items-center gap-1.5 flex-wrap">
+                                            <span>{t('voucher.signRequest.guarantorAnchorOfflineOnly')}</span>
+                                            <HelpIcon topic="l2Protection" size={13} />
+                                        </p>
+                                    </div>
+                                )}
 
                             {shouldCheckCosignerAnchor && isGuarantorCheckLoading && (
                                 <div
@@ -1481,13 +1482,8 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
                                                 <span>
                                                     {guarantorCheck.passed
                                                         ? t('voucher.signRequest.guarantorAnchorSimpleOk')
-                                                        : !guarantorCheck.hasLayer2Anchor
-                                                          ? t('voucher.signRequest.guarantorAnchorOfflineOnly')
-                                                          : t('voucher.signRequest.guarantorAnchorSimpleFail')}
+                                                        : t('voucher.signRequest.guarantorAnchorSimpleFail')}
                                                 </span>
-                                                {!guarantorCheck.passed && !guarantorCheck.hasLayer2Anchor && (
-                                                    <HelpIcon topic="l2Protection" size={13} />
-                                                )}
                                             </p>
                                         }
                                     >

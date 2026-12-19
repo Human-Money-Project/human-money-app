@@ -2453,6 +2453,7 @@ pub async fn sync_post_channels_with_options_impl(
         new_message_threads: stats.new_message_threads,
         new_thread_messages: stats.new_thread_messages,
         new_tolerance_payments: stats.new_tolerance_payments,
+        new_non_contact_payments: stats.new_non_contact_payments,
         pruned_boxes: stats.pruned_boxes,
         deferred_outbox_boxes: flush_outcome.deferred_count,
         skipped_wifi_only: false,

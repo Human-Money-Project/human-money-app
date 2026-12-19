@@ -23,7 +23,11 @@ import { readFromClipboard } from '../../../utils/clipboard';
 interface ReceiveInputStepProps {
     isProcessing: boolean;
     isCheckingPost?: boolean;
-    postCheckStatus?: { variant: 'info' | 'success' | 'error'; message: string } | null;
+    postCheckStatus?: {
+        variant: 'info' | 'success' | 'error';
+        message: string;
+        action?: { label: string; onClick: () => void };
+    } | null;
     onCheckPostNow?: () => void;
     onPasteRawInput?: (rawText: string) => Promise<boolean>;
     onOpenLocalPeerSync?: () => void;
@@ -200,7 +204,20 @@ export function ReceiveInputStep({
 
             {postCheckStatus && (
                 <AlertBanner variant={postCheckStatus.variant}>
-                    {postCheckStatus.message}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>{postCheckStatus.message}</span>
+                        {postCheckStatus.action && (
+                            <Button
+                                type="button"
+                                size="xs"
+                                variant="secondary"
+                                data-testid="receive-post-check-action-btn"
+                                onClick={postCheckStatus.action.onClick}
+                            >
+                                {postCheckStatus.action.label}
+                            </Button>
+                        )}
+                    </div>
                 </AlertBanner>
             )}
 

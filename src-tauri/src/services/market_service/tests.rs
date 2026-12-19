@@ -153,9 +153,15 @@ fn test_ad_duration_validation_and_renewals() {
     );
 
     // Renew ad with 180 days succeeds
-    let p3 = renew_ad_impl(ad_id, 180, Some(password.to_string()), &alice_state).unwrap();
+    let p3 = renew_ad_impl(ad_id.clone(), 180, Some(password.to_string()), &alice_state).unwrap();
     assert_eq!(p3.ads[0].published_at, pub_at);
     assert!(p3.ads[0].expires_at > p2.ads[0].expires_at);
+
+    // Renewing to a shorter duration than remaining lifetime is rejected
+    assert_frontend_err_code(
+        renew_ad_impl(ad_id, 30, Some(password.to_string()), &alice_state),
+        "error.market.renewWouldShorten",
+    );
 }
 
 #[test]

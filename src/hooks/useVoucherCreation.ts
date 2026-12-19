@@ -113,17 +113,34 @@ export function useVoucherCreation() {
         };
     }, []);
 
-    const refreshLockOverview = useCallback(async () => {
+    const refreshLockOverview = useCallback(async (options?: {
+        standardToml?: string | null;
+        validityDuration?: string | null;
+    }) => {
         if (typeof settingsService?.getLockProtectionOverview !== 'function') {
             if (isMountedRef.current) setIsLoadingLockOverview(false);
             return null;
         }
         const seq = ++overviewSeqRef.current;
+        if (isMountedRef.current) setIsLoadingLockOverview(true);
         try {
-            const res = await settingsService.getLockProtectionOverview();
+            const res = await (options
+                ? settingsService.getLockProtectionOverview(options)
+                : settingsService.getLockProtectionOverview());
             if (!isMountedRef.current || seq !== overviewSeqRef.current) return null;
             if (res) {
                 setLockOverview(res);
+                setSelectedLockPub((prev) => {
+                    const trimmed = prev?.trim();
+                    if (!trimmed) return prev;
+                    const stillEligible = (res.servers ?? []).some(
+                        (s) =>
+                            s.trusted &&
+                            s.status === 'ok' &&
+                            s.lockPub?.trim().toLowerCase() === trimmed.toLowerCase(),
+                    );
+                    return stillEligible ? prev : null;
+                });
                 return res;
             }
             return null;
@@ -138,8 +155,19 @@ export function useVoucherCreation() {
     }, []);
 
     useEffect(() => {
-        void refreshLockOverview();
-    }, [refreshLockOverview]);
+        if (isParsingStandard) return;
+        const selectedStd = standards.find((s) => s.id === selectedStandardId);
+        if (!selectedStd) {
+            void refreshLockOverview();
+            return;
+        }
+        const validityDuration =
+            validityValue > 0 && validityUnit ? `P${validityValue}${validityUnit}` : null;
+        void refreshLockOverview({
+            standardToml: selectedStd.content,
+            validityDuration,
+        });
+    }, [isParsingStandard, selectedStandardId, standards, validityValue, validityUnit, refreshLockOverview]);
 
     const refreshStandards = useCallback(async () => {
         try {
@@ -367,12 +395,7 @@ export function useVoucherCreation() {
         const normalizedSelectedLockPub = selectedLockPub?.trim() || null;
         const resolvedLockPub =
             !effectiveNonRedeemable && !effectiveOfflineOnly
-                ? normalizedSelectedLockPub ||
-                  lockOverview?.expectedLockPub?.trim() ||
-                  (lockOverview?.servers ?? []).find(
-                      (s) => s.trusted && s.status === 'ok' && Boolean(s.lockPub?.trim())
-                  )?.lockPub?.trim() ||
-                  null
+                ? normalizedSelectedLockPub
                 : null;
 
         return {
@@ -404,7 +427,7 @@ export function useVoucherCreation() {
                 : {}),
             ...(resolvedLockPub ? { selectedLockPub: resolvedLockPub } : {}),
         };
-    }, [identity, collateral, amount, effectiveNonRedeemable, parsedStandard, validityValue, validityUnit, allowOfflineOnly, lockOverview, requiredSignatures, selectedLockPub]);
+    }, [identity, collateral, amount, effectiveNonRedeemable, parsedStandard, validityValue, validityUnit, allowOfflineOnly, requiredSignatures, selectedLockPub]);
 
     return {
         standards,

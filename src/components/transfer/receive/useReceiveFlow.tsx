@@ -67,7 +67,11 @@ export function useReceiveFlow({ onBack, onReceiveSuccess, droppedFile, onFinish
     const [isDragOver, setIsDragOver] = useState(false);
     const [config, setConfig] = useState<AppConfigDto | null>(null);
     const [isCheckingPost, setIsCheckingPost] = useState(false);
-    const [postCheckStatus, setPostCheckStatus] = useState<{ variant: 'info' | 'success' | 'error'; message: string } | null>(null);
+    const [postCheckStatus, setPostCheckStatus] = useState<{
+        variant: 'info' | 'success' | 'error';
+        message: string;
+        action?: { label: string; onClick: () => void };
+    } | null>(null);
     const processedDroppedFileRef = useRef<{ name: string; bytes: number[]; launchItem?: string } | null>(null);
     const activeLaunchItemRef = useRef<string | null>(null);
     const execInFlightRef = useRef(false);
@@ -491,16 +495,39 @@ export function useReceiveFlow({ onBack, onReceiveSuccess, droppedFile, onFinish
         setFeedbackMsg('');
         try {
             const res = await postService.syncPostChannels();
+            const messageOrRequestCount =
+                (res.newPaymentRequests ?? 0) +
+                (res.newMessageThreads ?? 0) +
+                (res.newThreadMessages ?? 0);
+            const dashboardCount =
+                (res.newSignRequests ?? 0) +
+                (res.newTolerancePayments ?? 0) +
+                (res.newNonContactPayments ?? 0) +
+                (res.newWotHandshakes ?? 0);
             const incomingCount =
                 (res.importedPayments ?? 0) +
-                (res.newSignRequests ?? 0) +
-                (res.importedSignatures ?? 0);
+                (res.importedSignatures ?? 0) +
+                messageOrRequestCount +
+                dashboardCount;
             if (incomingCount > 0) {
+                const action =
+                    messageOrRequestCount > 0 && navigate
+                        ? {
+                              label: t('transfer.receivePostOpenMessages'),
+                              onClick: () => navigate({ view: 'messages' }),
+                          }
+                        : navigate
+                        ? {
+                              label: t('transfer.receivePostOpenDashboard'),
+                              onClick: () => navigate({ view: 'logged_in' }),
+                          }
+                        : undefined;
                 setPostCheckStatus({
                     variant: 'success',
                     message: t('transfer.receivePostFound', '{{count}} neue Eingänge im Postfach abgerufen.', {
                         count: incomingCount,
                     }),
+                    action,
                 });
             } else if ((res.errors?.length ?? 0) > 0) {
                 setPostCheckStatus({

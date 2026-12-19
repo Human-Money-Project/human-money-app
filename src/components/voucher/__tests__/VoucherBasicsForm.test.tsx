@@ -264,7 +264,7 @@ describe('VoucherBasicsForm', () => {
         fireEvent.click(screen.getByTestId('required-sig-inc-guarantor'));
         expect(onReqChange).toHaveBeenCalledWith({ guarantor: 3 });
 
-        // 4. min == 0 && max > 0 (FreeTaler [0, 12]) -> directly visible in simple mode (no <Advanced> disclosure)
+        // 4. min == 0 && max > 0 (FreeTaler [0, 12]) -> hidden inside <Advanced> in Simple Mode, visible in Expert Mode
         const optionalStd: VoucherStandardDefinition = {
             ...mockParsedStandard,
             immutable: {
@@ -278,6 +278,31 @@ describe('VoucherBasicsForm', () => {
         };
         rerender(
             <UiModeProvider initialMode="simple">
+                <VoucherBasicsForm
+                    standards={mockStandardsWithNames}
+                    selectedStandardId="freetaler_v1"
+                    onStandardChange={() => {}}
+                    amount=""
+                    onAmountChange={() => {}}
+                    validityValue={1}
+                    onValidityValueChange={() => {}}
+                    validityUnit="Y"
+                    onValidityUnitChange={() => {}}
+                    nonRedeemable={true}
+                    onNonRedeemableChange={() => {}}
+                    isLoading={false}
+                    errors={{}}
+                    standardRef={{ current: null }}
+                    amountRef={{ current: null }}
+                    parsedStandard={optionalStd}
+                    requiredSignatures={{ guarantor: 0 }}
+                    onRequiredSignaturesChange={onReqChange}
+                />
+            </UiModeProvider>
+        );
+        expect(screen.queryByTestId('required-signatures-card')).not.toBeInTheDocument();
+        rerender(
+            <UiModeProvider initialMode="expert">
                 <VoucherBasicsForm
                     standards={mockStandardsWithNames}
                     selectedStandardId="freetaler_v1"
@@ -599,9 +624,7 @@ describe('VoucherBasicsForm', () => {
         expect(screen.getByTestId('voucher-l2-offline-cosigner-hint')).toBeInTheDocument();
 
         await userEvent.click(screen.getByTestId('voucher-lock-server-picker-toggle'));
-        const notaryRow = screen.getByTestId('lock-server-option-notary-disabled');
-        expect(notaryRow).toHaveAttribute('aria-disabled', 'true');
-        expect(notaryRow.querySelector('input[type="radio"]')).toBeDisabled();
+        expect(screen.queryByTestId('lock-server-option-notary-disabled')).not.toBeInTheDocument();
 
         rerender(
             <UiModeProvider initialMode="simple">

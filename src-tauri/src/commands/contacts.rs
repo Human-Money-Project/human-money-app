@@ -64,11 +64,11 @@ pub async fn save_contact(
             .await;
         }
         if let Some(lvl) = trust_level {
-            if lvl <= 3 && state.is_generation_current(session.generation) {
+            if (1..=3).contains(&lvl) && state.is_generation_current(session.generation) {
                 let _ = crate::services::post_service::send_wot_handshake_via_post_with_session(
                     &session,
                     contact_did,
-                    lvl.min(1),
+                    1,
                     true,
                     follow_pw,
                     &state,

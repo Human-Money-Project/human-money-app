@@ -613,6 +613,7 @@ export interface FrontendPostSyncResult {
     newMessageThreads: number;
     newThreadMessages: number;
     newTolerancePayments?: number;
+    newNonContactPayments?: number;
     prunedBoxes: number;
     deferredOutboxBoxes?: number;
     skippedWifiOnly?: boolean;

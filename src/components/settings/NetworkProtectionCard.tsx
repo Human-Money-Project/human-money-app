@@ -18,6 +18,7 @@ import { HelpIcon } from '../ui/HelpIcon';
 import { Disclosure } from '../ui/Disclosure';
 import { HmnnCellsSection } from './HmnnCellsSection';
 import { stringifyError, translateError } from '../../utils/errorHelper';
+import { notifySyncStatusUpdated } from '../../utils/syncEvents';
 import { logger } from '../../utils/log';
 
 export interface NetworkProtectionCardProps {
@@ -81,6 +82,7 @@ export const NetworkProtectionCard: React.FC<NetworkProtectionCardProps> = ({
             const next = await settingsService.refreshLockServers();
             if (!mountedRef.current || seq !== overviewSeqRef.current) return;
             setOverview(next);
+            notifySyncStatusUpdated();
             const freshCfg = await settingsService.getConfig().catch(() => null);
             if (!mountedRef.current || seq !== overviewSeqRef.current) return;
             if (freshCfg) onConfigUpdated?.(freshCfg);
@@ -115,6 +117,7 @@ export const NetworkProtectionCard: React.FC<NetworkProtectionCardProps> = ({
                 if (!mountedRef.current || seq !== overviewSeqRef.current) return;
                 if (next) {
                     setOverview(next);
+                    notifySyncStatusUpdated();
                     setActionSuccess(t('settings.l2ModeTrustUpdated', 'Trust setting saved.'));
                     const freshCfg = await settingsService.getConfig().catch(() => null);
                     if (!mountedRef.current || seq !== overviewSeqRef.current) return;
@@ -168,6 +171,12 @@ export const NetworkProtectionCard: React.FC<NetworkProtectionCardProps> = ({
                 return (
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">
                         {t('settings.l2ModeStatusNoLock', 'No protection')}
+                    </span>
+                );
+            case 'retention_too_short':
+                return (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                        {t('settings.l2ModeStatusRetentionTooShort', 'Laufzeit zu kurz')}
                     </span>
                 );
             case 'unverified':
@@ -254,7 +263,7 @@ export const NetworkProtectionCard: React.FC<NetworkProtectionCardProps> = ({
                                 >
                                     {isReady
                                         ? `${overview?.readyTrustedCount ?? 0} ${t('settings.l2ModeActiveBadge', 'active')}`
-                                        : 'N = 0'}
+                                        : t('settings.l2ModeOfflineBadge', 'Nur offline')}
                                 </span>
                             </div>
                             <p className="text-xs text-theme-secondary/80 leading-relaxed font-medium">

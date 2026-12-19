@@ -320,9 +320,9 @@ export function ReceivePreviewStep({
                                 <div className="grid grid-cols-4 gap-2">
                                     {[
                                         { level: 0, labelKey: 'contacts.providerTrustInactive' },
-                                        { level: 1, labelKey: 'contacts.trustLevel1' },
-                                        { level: 2, labelKey: 'contacts.trustLevel2' },
-                                        { level: 3, labelKey: 'contacts.trustLevel3' },
+                                        { level: 1, labelKey: 'contacts.providerTrustLevel1' },
+                                        { level: 2, labelKey: 'contacts.providerTrustLevel2' },
+                                        { level: 3, labelKey: 'contacts.providerTrustLevel3' },
                                     ].map((opt) => (
                                         <button
                                             key={opt.level}

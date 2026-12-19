@@ -18,7 +18,7 @@ interface VoucherDetailsModalsProps {
     missingSignaturesSummary?: string | null;
     onCloseExportModal: () => void;
     onConfigRefresh: (config: AppConfigDto) => void;
-    onAskSaved: (savedPath: string) => void;
+    onAskSaved: (result: { path?: string | null; shared?: boolean; downloaded?: boolean }) => void;
     pendingSigImport: { fileBytes: Uint8Array } | null;
     sigContainerPassword: string;
     sigPasswordError: string;

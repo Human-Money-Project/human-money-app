@@ -27,7 +27,7 @@ export interface LockServerItemDto {
     adminPub: string;
     lockPub: string;
     source: 'own' | 'circle' | 'public' | 'cache' | string;
-    status: 'ok' | 'unreachable' | 'no_lock' | 'unverified' | string;
+    status: 'ok' | 'unreachable' | 'no_lock' | 'unverified' | 'retention_too_short' | string;
     trusted: boolean;
     allowPowTickets: boolean;
     maxRetentionQuarter: number;
@@ -267,6 +267,7 @@ export type AppState =
           initialPaymentUri?: string;
           initialRecipientGeo?: string[];
           initialEphemeralWotList?: string;
+          initialPaymentRequestMsgId?: string;
       }
     | { view: "receive_bundle"; droppedFile?: { name: string; bytes: number[]; launchItem?: string } }
     | { view: "transaction_history"; initialExpandedId?: string }

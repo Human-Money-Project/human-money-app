@@ -62,6 +62,12 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
                     onChange={onGeoChange}
                     addressForShortcut={profile.address}
                 />
+                <p className="text-[11px] text-theme-light leading-snug">
+                    {t(
+                        'marketplace.geoCardPrimaryRegionHint',
+                        'Diese Region zeigt anderen, wo du aktiv bist. Für die genaue Umkreissuche unten optional einen Ort setzen.',
+                    )}
+                </p>
 
                 <div className="flex items-center justify-between border-b border-theme-subtle pb-2 pt-2">
                     <h3 className="text-xs font-black uppercase tracking-wider text-theme-secondary flex items-center gap-2">

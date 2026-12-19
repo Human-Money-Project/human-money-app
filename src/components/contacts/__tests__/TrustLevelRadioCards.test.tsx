@@ -62,7 +62,7 @@ describe('TrustLevelRadioCards Component', () => {
     // Verifies privacy disclosure note is shown for level >= 1
     const privacyNote = screen.getByTestId('trust-privacy-disclosure-note');
     expect(privacyNote).toBeInTheDocument();
-    expect(privacyNote.textContent).toMatch(/contacts\.trustPrivacyDisclaimer|kryptografisch geschützt|shared cryptographically/i);
+    expect(privacyNote.textContent).toMatch(/contacts\.trustPrivacyDisclaimer|shared encrypted|verschlüsselt mit deinem Vertrauensnetz/i);
   });
 
   it('hides unrated option when allowUnrated is false', () => {
