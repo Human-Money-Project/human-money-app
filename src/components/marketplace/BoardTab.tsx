@@ -319,6 +319,7 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                                 trust={item.trust}
                                 daysLeft={item.daysLeft}
                                 isOwn={item.isOwn}
+                                allowInquiries={ownerPerson?.allowInquiries}
                                 ownerCity={ownerCity}
                                 distanceKm={distanceKm}
                                 authorHops={

@@ -23,19 +23,26 @@ describe('AdEditorModal Component', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders Simple mode with price chips, hides duration tabs & allowInquiries toggle, and saves new ad', () => {
+  it('renders Simple mode with price chips, shows non-blocking inquiries-disabled banner, and saves new ad', async () => {
     const onSave = vi.fn();
     const onClose = vi.fn();
+    const onEnableInquiries = vi.fn().mockResolvedValue(undefined);
 
     render(
       <AdEditorModal
         isOpen={true}
         onClose={onClose}
         onSave={onSave}
+        onEnableInquiries={onEnableInquiries}
         activeAdsCount={1}
         allowInquiries={false}
       />
     );
+
+    const banner = screen.getByTestId('ad-editor-inquiries-disabled-banner');
+    expect(banner).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('enable-inquiries-quick-btn'));
+    await waitFor(() => expect(onEnableInquiries).toHaveBeenCalledTimes(1));
 
     expect(screen.getByRole('heading', { level: 2, name: /Neues Inserat|New ad/i })).toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: /90 Tage|90 days/i })).not.toBeInTheDocument();

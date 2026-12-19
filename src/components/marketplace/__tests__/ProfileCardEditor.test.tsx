@@ -1101,4 +1101,29 @@ describe('ProfileCardEditor Component', () => {
       );
     });
   });
+
+  it('does not render allow-inquiries checkbox and preserves allowInquiries unchanged on save', async () => {
+    for (const initialAllow of [true, false]) {
+      const onSave = vi.fn().mockResolvedValue(undefined);
+      const { unmount } = render(
+        <UiModeProvider initialMode="simple">
+          <ProfileCardEditor
+            isOpen={true}
+            onClose={vi.fn()}
+            myProfile={{ ...mockMyProfile, allowInquiries: initialAllow }}
+            onSave={onSave}
+          />
+        </UiModeProvider>,
+      );
+
+      expect(screen.queryByTestId('profile-allow-inquiries-checkbox')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('save-profile-card-button'));
+      await waitFor(() => {
+        expect(onSave).toHaveBeenCalledWith(
+          expect.objectContaining({ allowInquiries: initialAllow }),
+        );
+      });
+      unmount();
+    }
+  });
 });

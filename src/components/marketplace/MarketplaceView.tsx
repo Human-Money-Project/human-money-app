@@ -333,6 +333,9 @@ export function MarketplaceView({
                             }}
                             onOpenShareCard={() => view.setIsShareModalOpen(true)}
                             onTogglePublished={view.handleTogglePublished}
+                            onEnableInquiries={() =>
+                                view.handleUpdateMyProfileOptions({ allowInquiries: true })
+                            }
                             onCreateAd={view.handleCreateAdClick}
                             onEditAd={(ad) => {
                                 view.setEditingAd(ad);
@@ -364,6 +367,9 @@ export function MarketplaceView({
                     view.setEditingAd(null);
                 }}
                 onSaveAd={view.handleSaveAd}
+                onEnableInquiries={() =>
+                    view.handleUpdateMyProfileOptions({ allowInquiries: true })
+                }
                 onCloseRenewModal={() => view.setRenewingAd(null)}
                 onRenewAd={view.handleRenewAd}
                 onCloseProfileEditor={() => view.setIsProfileEditorOpen(false)}

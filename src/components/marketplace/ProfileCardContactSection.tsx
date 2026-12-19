@@ -16,7 +16,6 @@ export interface ProfileCardContactSectionProps {
     coordPrecision: CoordinatePrecision;
     isLocating: boolean;
     geoError: string | null;
-    allowInquiries: boolean;
     onProfileChange: React.Dispatch<React.SetStateAction<FrontendUserProfile>>;
     onCycleVisibility: (key: keyof CardFieldVisibility) => void;
     onPrecisionChange: (precision: CoordinatePrecision) => void;
@@ -25,7 +24,6 @@ export interface ProfileCardContactSectionProps {
     onFetchGps: () => void;
     onGeocodeAddress: () => void;
     onHideCityAndZip?: () => void;
-    onAllowInquiriesChange: (allow: boolean) => void;
 }
 
 /**
@@ -37,7 +35,6 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
     coordPrecision,
     isLocating,
     geoError,
-    allowInquiries,
     onProfileChange,
     onCycleVisibility,
     onPrecisionChange,
@@ -46,7 +43,6 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
     onFetchGps,
     onGeocodeAddress,
     onHideCityAndZip,
-    onAllowInquiriesChange,
 }) => {
     const { t } = useTranslation();
 
@@ -352,27 +348,6 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
                         onChange={(e) => onProfileChange({ ...profile, url: e.target.value })}
                     />
                 </div>
-
-                <label className="flex items-start gap-3 p-3 rounded-xl bg-bg-app/50 border border-theme-subtle cursor-pointer hover:bg-bg-app transition-colors">
-                    <input
-                        type="checkbox"
-                        checked={allowInquiries}
-                        onChange={(e) => onAllowInquiriesChange(e.target.checked)}
-                        className="mt-0.5 rounded text-theme-primary focus:ring-theme-primary cursor-pointer"
-                        data-testid="profile-allow-inquiries-checkbox"
-                    />
-                    <div className="min-w-0">
-                        <span className="text-xs font-bold text-theme-secondary block">
-                            {t('marketplace.allowInquiriesLabel', 'Anfragen erlauben')}
-                        </span>
-                        <span className="text-[11px] text-theme-light block mt-0.5 leading-snug">
-                            {t(
-                                'marketplace.profileAllowInquiriesDesc',
-                                'Andere können dir über ihr Online-Postfach eine Nachricht oder Reservierungsanfrage senden (gilt für alle deine Inserate).',
-                            )}
-                        </span>
-                    </div>
-                </label>
             </div>
         </>
     );

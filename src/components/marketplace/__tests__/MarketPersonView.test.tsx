@@ -452,7 +452,8 @@ describe('MarketPersonView Component', () => {
     );
   });
 
-  it('hides skill and ad message triggers when allowInquiries is false', () => {
+  it('hides skill and ad message triggers and shows calm notice when allowInquiries is false for non-contact', async () => {
+    vi.mocked(contactService.getContacts).mockResolvedValue([]);
     render(
       <MarketPersonView
         person={{
@@ -466,6 +467,35 @@ describe('MarketPersonView Component', () => {
 
     expect(screen.queryByTestId('market-person-message-btn')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Anfragen$|^Inquire$/i })).not.toBeInTheDocument();
+    expect(await screen.findByTestId('market-person-inquiries-disabled-notice')).toBeInTheDocument();
+    expect(screen.queryByTestId('market-person-contacts-only-inquiries-notice')).not.toBeInTheDocument();
+  });
+
+  it('keeps direct message button and shows contacts-only notice when allowInquiries is false for existing contact', async () => {
+    vi.mocked(contactService.getContacts).mockResolvedValue([
+      {
+        did: basePerson.did,
+        profile: { id: basePerson.did, firstName: 'Bob', lastName: 'Builder' },
+        tags: [],
+        addedAt: '2026-01-01T00:00:00Z',
+        syncs: [],
+        trustLevel: 2,
+      },
+    ]);
+    render(
+      <MarketPersonView
+        person={{
+          ...basePerson,
+          allowInquiries: false,
+          skills: [{ title: 'Imkerei', origin: 'card' }],
+        }}
+        onBack={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByTestId('market-person-message-btn')).toBeInTheDocument();
+    expect(await screen.findByTestId('market-person-contacts-only-inquiries-notice')).toBeInTheDocument();
+    expect(screen.queryByTestId('market-person-inquiries-disabled-notice')).not.toBeInTheDocument();
   });
 
   it('adapts contact action button label across unknown, unrated pending, and rated contacts', async () => {

@@ -176,7 +176,6 @@ export function useProfileCardEditor({
         clampStreetVisibility(myProfile.visibility),
     );
     const [skills, setSkills] = useState<Skill[]>(myProfile.skills || []);
-    const [allowInquiries, setAllowInquiries] = useState<boolean>(myProfile.allowInquiries);
     const [published, setPublished] = useState<boolean>(myProfile.published);
     const [previewPerspective, setPreviewPerspective] = useState<'contact' | 'forwarded'>('contact');
     const [isSaving, setIsSaving] = useState(false);
@@ -219,7 +218,6 @@ export function useProfileCardEditor({
         setProfile(initialProfile);
         setVisibility(clampedVis);
         setSkills(myProfile.skills || []);
-        setAllowInquiries(myProfile.allowInquiries);
         setPublished(myProfile.published);
         setPreviewPerspective('contact');
         if (clampedVis.coordinates !== 'contacts') {
@@ -441,7 +439,7 @@ export function useProfileCardEditor({
                 })),
                 maxHops: myProfile.maxHops,
                 validityYears: myProfile.validityYears ?? 2,
-                allowInquiries,
+                allowInquiries: myProfile.allowInquiries,
                 published,
             });
             onClose();
@@ -458,8 +456,6 @@ export function useProfileCardEditor({
         setProfile,
         visibility,
         skills,
-        allowInquiries,
-        setAllowInquiries,
         published,
         setPublished,
         previewPerspective,

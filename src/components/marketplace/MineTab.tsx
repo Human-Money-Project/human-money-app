@@ -26,6 +26,7 @@ import { Advanced } from '../ui/Advanced';
 import { MyProfileCard } from '../profile/MyProfileCard';
 import { formatEventDateTime, getAdKindBadgeClass } from '../../utils/adEventFormat';
 import { formatAdPricing } from '../../utils/adPricing';
+import { InquiriesDisabledBanner } from './InquiriesDisabledBanner';
 
 export interface MineTabProps {
     myProfile: FrontendMyMarketProfile;
@@ -33,6 +34,7 @@ export interface MineTabProps {
     onOpenProfileEditor: () => void;
     onOpenShareCard: () => void;
     onTogglePublished: (published: boolean) => Promise<void>;
+    onEnableInquiries?: () => Promise<void>;
     onCreateAd: () => void;
     onEditAd: (ad: FrontendMyAd) => void;
     onToggleAdPublished?: (ad: FrontendMyAd, published: boolean) => Promise<void> | void;
@@ -48,6 +50,7 @@ export const MineTab: React.FC<MineTabProps> = ({
     onOpenProfileEditor,
     onOpenShareCard,
     onTogglePublished,
+    onEnableInquiries,
     onCreateAd,
     onEditAd,
     onToggleAdPublished,
@@ -223,6 +226,13 @@ export const MineTab: React.FC<MineTabProps> = ({
                             )}
                         </span>
                     </div>
+                )}
+
+                {!myProfile.allowInquiries && publishedAds.length > 0 && (
+                    <InquiriesDisabledBanner
+                        onEnableInquiries={onEnableInquiries}
+                        testId="mine-inquiries-disabled-banner"
+                    />
                 )}
 
                 {publishedAds.length === 0 && draftAds.length === 0 && (

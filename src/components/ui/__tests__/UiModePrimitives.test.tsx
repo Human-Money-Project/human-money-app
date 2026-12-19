@@ -31,6 +31,7 @@ describe('UI Mode Primitives', () => {
                 <ModeReader />
                 <UiModeToggle variant="compact" />
                 <UiModeToggle variant="full" />
+                <UiModeToggle variant="bar" />
             </UiModeProvider>
         );
 
@@ -52,6 +53,16 @@ describe('UI Mode Primitives', () => {
 
         fireEvent.click(screen.getByTestId('ui-mode-simple'));
         expect(screen.getByTestId('mode-reader')).toHaveTextContent('simple:false');
+        expect(screen.getByTestId('ui-mode-bar-simple')).toHaveAttribute('aria-pressed', 'true');
+        expect(screen.getByTestId('ui-mode-bar-expert')).toHaveAttribute('aria-pressed', 'false');
+        const simpleBarDesc = screen.getByTestId('ui-mode-bar-desc').textContent;
+        expect(simpleBarDesc).toMatch(/everyday essentials|das Wesentliche|common\.uiModeSimpleDesc/i);
+
+        fireEvent.click(screen.getByTestId('ui-mode-bar-expert'));
+        expect(screen.getByTestId('mode-reader')).toHaveTextContent('expert:true');
+        expect(screen.getByTestId('ui-mode-bar-expert')).toHaveAttribute('aria-pressed', 'true');
+        expect(screen.getByTestId('ui-mode-bar-simple')).toHaveAttribute('aria-pressed', 'false');
+        expect(screen.getByTestId('ui-mode-bar-desc').textContent).toMatch(/technical details|alle technischen|common\.uiModeExpertDesc/i);
         expect(localStorage.length).toBe(0);
     });
 

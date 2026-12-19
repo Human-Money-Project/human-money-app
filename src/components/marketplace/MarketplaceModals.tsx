@@ -26,6 +26,7 @@ interface MarketplaceModalsProps {
     isPublishPromptOpen: boolean;
     onCloseAdEditor: () => void;
     onSaveAd: (input: FrontendAdInput) => Promise<void>;
+    onEnableInquiries?: () => Promise<void>;
     onCloseRenewModal: () => void;
     onRenewAd: (id: string, durationDays: number) => Promise<void>;
     onCloseProfileEditor: () => void;
@@ -50,6 +51,7 @@ export function MarketplaceModals({
     isPublishPromptOpen,
     onCloseAdEditor,
     onSaveAd,
+    onEnableInquiries,
     onCloseRenewModal,
     onRenewAd,
     onCloseProfileEditor,
@@ -73,6 +75,7 @@ export function MarketplaceModals({
                 maxAds={currentProfile?.mediaMaxCount ?? 10}
                 cardPublished={currentProfile.published}
                 allowInquiries={currentProfile.allowInquiries}
+                onEnableInquiries={onEnableInquiries}
                 ownerDid={currentProfile?.profile?.id}
                 mediaMaxBytes={currentProfile?.mediaMaxBytes}
                 mediaMaxCount={currentProfile?.mediaMaxCount}

@@ -629,4 +629,77 @@ describe('MineTab Component', () => {
     expect(onEditAd).toHaveBeenCalledWith(expect.objectContaining({ id: 'ev-draft-expired' }));
     expect(onToggleAdPublished).not.toHaveBeenCalled();
   });
+
+  it('shows InquiriesDisabledBanner only when allowInquiries is false with published active ads and triggers onEnableInquiries', async () => {
+    const onEnableInquiries = vi.fn().mockResolvedValue(undefined);
+    const activePublishedAd = {
+      id: 'ad-pub-1',
+      kind: 'offer' as const,
+      title: 'Sauerteigbrot',
+      publishedAt: nowSecs - 3600,
+      expiresAt: nowSecs + 86400 * 30,
+      allowInquiries: false,
+      status: 'active' as const,
+      daysLeft: 30,
+      published: true,
+    };
+
+    // Hidden when allowInquiries is true
+    const { rerender } = render(
+      <MineTab
+        myProfile={{ ...mockMyProfile, allowInquiries: true, ads: [activePublishedAd] }}
+        inbox={mockInbox}
+        onOpenProfileEditor={vi.fn()}
+        onOpenShareCard={vi.fn()}
+        onTogglePublished={vi.fn()}
+        onEnableInquiries={onEnableInquiries}
+        onCreateAd={vi.fn()}
+        onEditAd={vi.fn()}
+        onRenewAd={vi.fn()}
+        onDeleteAd={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId('mine-inquiries-disabled-banner')).not.toBeInTheDocument();
+
+    // Hidden when only drafts exist
+    rerender(
+      <MineTab
+        myProfile={{
+          ...mockMyProfile,
+          allowInquiries: false,
+          ads: [{ ...activePublishedAd, published: false }],
+        }}
+        inbox={mockInbox}
+        onOpenProfileEditor={vi.fn()}
+        onOpenShareCard={vi.fn()}
+        onTogglePublished={vi.fn()}
+        onEnableInquiries={onEnableInquiries}
+        onCreateAd={vi.fn()}
+        onEditAd={vi.fn()}
+        onRenewAd={vi.fn()}
+        onDeleteAd={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId('mine-inquiries-disabled-banner')).not.toBeInTheDocument();
+
+    // Shown with published active ads and 1-click button enables inquiries
+    rerender(
+      <MineTab
+        myProfile={{ ...mockMyProfile, allowInquiries: false, ads: [activePublishedAd] }}
+        inbox={mockInbox}
+        onOpenProfileEditor={vi.fn()}
+        onOpenShareCard={vi.fn()}
+        onTogglePublished={vi.fn()}
+        onEnableInquiries={onEnableInquiries}
+        onCreateAd={vi.fn()}
+        onEditAd={vi.fn()}
+        onRenewAd={vi.fn()}
+        onDeleteAd={vi.fn()}
+      />,
+    );
+    const banner = screen.getByTestId('mine-inquiries-disabled-banner');
+    expect(banner).toBeInTheDocument();
+    fireEvent.click(within(banner).getByTestId('enable-inquiries-quick-btn'));
+    await waitFor(() => expect(onEnableInquiries).toHaveBeenCalledTimes(1));
+  });
 });

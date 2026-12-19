@@ -28,6 +28,7 @@ import {
     Heart,
     MessageSquare,
     Clock,
+    Info,
     ShieldBan,
 } from 'lucide-react';
 import {
@@ -373,6 +374,30 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                         </Button>
                     )}
                 </div>
+
+                {!currentPerson.allowInquiries && (
+                    <div
+                        data-testid={
+                            existingContact
+                                ? 'market-person-contacts-only-inquiries-notice'
+                                : 'market-person-inquiries-disabled-notice'
+                        }
+                        className="mt-3 flex items-start gap-2 text-xs text-theme-light leading-snug"
+                    >
+                        <Info size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>
+                            {existingContact
+                                ? t(
+                                      'marketplace.inquiriesContactsOnlyNotice',
+                                      'Nimmt Anfragen über das Online-Postfach nur von eigenen Kontakten an.',
+                                  )
+                                : t(
+                                      'marketplace.inquiriesDisabledViewerNotice',
+                                      'Diese Person nimmt aktuell keine Anfragen von neuen Kontakten über das Online-Postfach an.',
+                                  )}
+                        </span>
+                    </div>
+                )}
             </div>
 
             {/* Forward Error Banner */}
@@ -723,6 +748,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                                     ownerPictureUrl={currentPerson.profile.pictureUrl}
                                     trust={currentPerson.trust}
                                     daysLeft={daysLeft}
+                                    allowInquiries={currentPerson.allowInquiries}
                                     authorHops={authorHops}
                                     mediaAutoLoadMaxHops={mediaAutoLoadMaxHops}
                                     wifiOnly={wifiOnly}

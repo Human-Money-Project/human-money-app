@@ -7,8 +7,9 @@ import { settingsService } from '../../../services/settingsService';
 import { recoveryService } from '../../../services/recoveryService';
 import { authService } from '../../../services/authService';
 import { profileService } from '../../../services/profileService';
+import { marketService } from '../../../services/marketService';
 import { writeText as tauriWriteText } from '@tauri-apps/plugin-clipboard-manager';
-import { AppConfigDto, RecoveryProtectionStatusDto, UiMode } from '../../../types';
+import { AppConfigDto, FrontendMyMarketProfile, RecoveryProtectionStatusDto, UiMode } from '../../../types';
 
 const { mockChangeLanguage, mockNavigate } = vi.hoisted(() => ({
   mockChangeLanguage: vi.fn(),
@@ -128,6 +129,34 @@ vi.mock('../../../services/marketService', () => ({
     probeContactSyncs: vi.fn().mockResolvedValue([]),
     prepareSyncSetup: vi.fn(),
     setCardMaxHops: vi.fn().mockResolvedValue(2),
+    getMyMarketProfile: vi.fn().mockResolvedValue({
+      profile: { id: 'did:key:z6MkTest', firstName: 'Alice', lastName: 'Original' },
+      visibility: {
+        name: 'everyone',
+        organization: 'contacts',
+        community: 'everyone',
+        city: 'everyone',
+        street: 'contacts',
+        email: 'contacts',
+        phone: 'contacts',
+        coordinates: 'everyone',
+        gender: 'nobody',
+        url: 'contacts',
+        picture: 'everyone',
+      },
+      skills: [],
+      maxHops: 2,
+      validityYears: 2,
+      allowInquiries: true,
+      published: true,
+      qrIsPartial: false,
+      ads: [],
+    }),
+    saveMyMarketProfile: vi.fn().mockImplementation(async (req) => ({
+      ...req,
+      qrIsPartial: false,
+      ads: [],
+    })),
   },
 }));
 
@@ -912,5 +941,146 @@ describe('SettingsView Component', () => {
       );
       expect(mockRefreshSessionStatus).toHaveBeenCalled();
     });
+  });
+
+  it('keeps #settings-view-section stationary above ExpertTabsLayout with no duplicate toggle in ProfileTab', async () => {
+    const user = userEvent.setup();
+    renderSettingsView('simple');
+
+    const viewBarSection = await screen.findByTestId('ui-mode-toggle-bar');
+    const wrapperBefore = document.getElementById('settings-view-section')!;
+    const simpleLayout = screen.getByTestId('simple-blocks-layout');
+
+    expect(wrapperBefore).toContainElement(viewBarSection);
+    expect(simpleLayout.contains(wrapperBefore)).toBe(false);
+    expect(
+      Boolean(wrapperBefore.compareDocumentPosition(simpleLayout) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    expect(screen.queryByTestId('ui-mode-toggle-full')).not.toBeInTheDocument();
+
+    // Switch simple -> expert and verify exact same DOM node remains anchored above the layout
+    await user.click(screen.getByTestId('ui-mode-bar-expert'));
+    const expertLayout = await screen.findByTestId('expert-tabs-layout');
+    const wrapperAfterExpert = document.getElementById('settings-view-section')!;
+    expect(wrapperAfterExpert).toBe(wrapperBefore);
+    expect(expertLayout.contains(wrapperAfterExpert)).toBe(false);
+    expect(screen.queryByTestId('ui-mode-toggle-full')).not.toBeInTheDocument();
+
+    // Switch expert -> simple and verify same node still mounted
+    await user.click(screen.getByTestId('ui-mode-bar-simple'));
+    await screen.findByTestId('simple-blocks-layout');
+    expect(document.getElementById('settings-view-section')).toBe(wrapperBefore);
+  });
+
+  it('AllowInquiriesToggle re-fetches fresh profile before saving, warns about active ads, and rolls back on cancel/error', async () => {
+    const user = userEvent.setup();
+    const baseVis = {
+      name: 'everyone' as const,
+      organization: 'contacts' as const,
+      community: 'everyone' as const,
+      city: 'everyone' as const,
+      street: 'contacts' as const,
+      email: 'contacts' as const,
+      phone: 'contacts' as const,
+      coordinates: 'everyone' as const,
+      gender: 'nobody' as const,
+      url: 'contacts' as const,
+      picture: 'everyone' as const,
+    };
+    const activeAd = {
+      id: 'ad-live-1',
+      kind: 'offer' as const,
+      title: 'Fresh Bread',
+      publishedAt: 1000,
+      expiresAt: 9999999999,
+      allowInquiries: true,
+      status: 'active' as const,
+      daysLeft: 30,
+      published: true,
+    };
+
+    const getSpy = vi.mocked(marketService.getMyMarketProfile);
+    const saveSpy = vi.mocked(marketService.saveMyMarketProfile);
+    saveSpy.mockClear();
+
+    // Dynamic backend snapshot so sibling components (e.g. MyProfileCard) calling
+    // getMyMarketProfile don't consume positional mockResolvedValueOnce entries.
+    let backendProfile: FrontendMyMarketProfile = {
+      profile: { id: 'did:key:z6MkTest', firstName: 'OldAlice', lastName: 'Original' },
+      visibility: baseVis,
+      skills: [],
+      maxHops: 2,
+      validityYears: 2,
+      allowInquiries: true,
+      published: true,
+      qrIsPartial: false,
+      ads: [activeAd],
+    };
+    const origGetImpl = getSpy.getMockImplementation();
+    const origSaveImpl = saveSpy.getMockImplementation();
+    getSpy.mockImplementation(async () => backendProfile);
+    saveSpy.mockImplementation(async (req) => {
+      backendProfile = {
+        ...backendProfile,
+        ...req,
+        ads: backendProfile.ads.map((a) => ({ ...a, allowInquiries: req.allowInquiries })),
+      };
+      return backendProfile;
+    });
+
+    try {
+      renderSettingsView('simple');
+
+      const toggle = await screen.findByTestId('settings-allow-inquiries-toggle');
+      await waitFor(() => expect(toggle).not.toBeDisabled());
+      expect(toggle).toBeChecked();
+      expect(screen.queryByTestId('allow-inquiries-active-ads-warning')).not.toBeInTheDocument();
+
+      // Simulate concurrent edit to MyProfileCard before user toggles AllowInquiries
+      backendProfile = {
+        ...backendProfile,
+        profile: { ...backendProfile.profile, firstName: 'UpdatedAlice' },
+      };
+
+      // Toggling off must refetch fresh profile and preserve 'UpdatedAlice' (never overwrite with 'OldAlice')
+      await user.click(toggle);
+      await waitFor(() => {
+        expect(saveSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            allowInquiries: false,
+            profile: expect.objectContaining({ firstName: 'UpdatedAlice' }),
+          }),
+          'test-password',
+        );
+      });
+      expect(toggle).not.toBeChecked();
+      expect(screen.getByTestId('allow-inquiries-active-ads-warning')).toHaveTextContent(/1 active ad\b/i);
+
+      // Cancelling auth prompt reverts optimistic toggle back to unchecked (false)
+      mockProtectAction.mockResolvedValueOnce(undefined);
+      await user.click(toggle);
+      await waitFor(() => expect(toggle).not.toBeChecked());
+
+      // Saving error reverts optimistic toggle and displays alert error message
+      saveSpy.mockRejectedValueOnce(new Error('Disk write failed'));
+      await user.click(toggle);
+      await waitFor(() => {
+        expect(toggle).not.toBeChecked();
+        expect(screen.getByRole('alert')).toHaveTextContent(/Disk write failed/i);
+      });
+    } finally {
+      if (origGetImpl) getSpy.mockImplementation(origGetImpl);
+      if (origSaveImpl) saveSpy.mockImplementation(origSaveImpl);
+    }
+  });
+
+  it('renders AllowInquiriesToggle in expert ConnectionTab', async () => {
+    const user = userEvent.setup();
+    renderSettingsView('expert');
+
+    await user.click(await screen.findByText('Sync & Visibility'));
+    const toggle = await screen.findByTestId('settings-allow-inquiries-toggle');
+    await waitFor(() => expect(toggle).not.toBeDisabled());
+    expect(toggle).toBeChecked();
   });
 });

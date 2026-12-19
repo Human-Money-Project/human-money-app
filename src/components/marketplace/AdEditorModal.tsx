@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Tag, HandHeart, Search, Calendar, Upload, Trash2 } from 'lucide-react';
 import { AD_CATEGORIES, AD_CATEGORY_LABEL_KEYS, Ad, AdCategory, AdKind, FrontendAdInput, FrontendMyAd } from '../../types';
 import { ModalShell } from '../ui/ModalShell';
+import { InquiriesDisabledBanner } from './InquiriesDisabledBanner';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { DatePickerInput } from '../ui/DatePickerInput';
@@ -59,6 +60,7 @@ export interface AdEditorModalProps {
     activeAdsCount?: number;
     maxAds?: number;
     allowInquiries?: boolean;
+    onEnableInquiries?: () => Promise<void>;
     onSave: (input: FrontendAdInput) => Promise<void>;
     ownerDid?: string;
     mediaMaxBytes?: number;
@@ -74,6 +76,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
     activeAdsCount,
     maxAds = MAX_ADS_PER_CARD,
     allowInquiries: allowInquiriesProp,
+    onEnableInquiries,
     onSave,
     ownerDid,
     mediaMaxBytes,
@@ -352,6 +355,13 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                     >
                         {error}
                     </div>
+                )}
+
+                {allowInquiriesProp === false && (
+                    <InquiriesDisabledBanner
+                        onEnableInquiries={onEnableInquiries}
+                        testId="ad-editor-inquiries-disabled-banner"
+                    />
                 )}
 
                 {/* 1. Kind selection: three tiles */}

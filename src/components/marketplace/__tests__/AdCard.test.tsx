@@ -437,9 +437,27 @@ describe('AdCard Component', () => {
     fireEvent.click(screen.getByTestId('ad-card-ad-1'));
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).queryByRole('button', { name: /Anfragen|Inquire/i })).not.toBeInTheDocument();
+    expect(within(dialog).getByTestId('ad-detail-inquiries-disabled-notice')).toBeInTheDocument();
     const payBtn = within(dialog).getByRole('button', { name: /Gutschein senden|Send voucher/i });
     fireEvent.click(payBtn);
     expect(onPay).toHaveBeenCalledWith('did:key:z6MkuAlice');
+  });
+
+  it('omits inquiries-disabled notice in detail modal when ad allows inquiries', () => {
+    render(
+      <AdCard
+        ad={{ ...mockAdOffer, allowInquiries: true }}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice Imkerei"
+        allowInquiries={true}
+        onInquire={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('ad-card-ad-1'));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('button', { name: /Anfragen|Inquire/i })).toBeInTheDocument();
+    expect(within(dialog).queryByTestId('ad-detail-inquiries-disabled-notice')).not.toBeInTheDocument();
   });
 
   it('shows clamped preview on card, full un-clamped text and uncropped image in modal, and closes cleanly via Escape or close button without reopening', async () => {

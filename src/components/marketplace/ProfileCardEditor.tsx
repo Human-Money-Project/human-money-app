@@ -49,8 +49,6 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
         setProfile,
         visibility,
         skills,
-        allowInquiries,
-        setAllowInquiries,
         published,
         setPublished,
         previewPerspective,
@@ -171,7 +169,6 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
                             coordPrecision={coordPrecision}
                             isLocating={isLocating}
                             geoError={geoError}
-                            allowInquiries={allowInquiries}
                             onProfileChange={setProfile}
                             onCycleVisibility={cycleVisibility}
                             onPrecisionChange={handlePrecisionChange}
@@ -180,7 +177,6 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
                             onFetchGps={handleFetchGps}
                             onGeocodeAddress={handleGeocodeAddress}
                             onHideCityAndZip={handleHideCityAndZip}
-                            onAllowInquiriesChange={setAllowInquiries}
                         />
 
                         <Disclosure

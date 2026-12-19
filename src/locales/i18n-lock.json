@@ -14023,8 +14023,28 @@
       "it": "ai-translated"
     }
   },
+  "marketplace.allowInquiriesDisabledActiveAdsWarning": {
+    "source_text": "You have {{count}} active ads – new people currently cannot message you about them via the online postbox.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.allowInquiriesDisabledActiveAdsWarningSingle": {
+    "source_text": "You have 1 active ad – new people currently cannot message you about it via the online postbox.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "marketplace.allowInquiriesGeneralDesc": {
-    "source_text": "Allows other contacts to send you direct messages or inquiries via the postbox.",
+    "source_text": "When turned off, only people in your own address book can message you – including on your ads.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -14034,17 +14054,7 @@
     }
   },
   "marketplace.allowInquiriesGeneralLabel": {
-    "source_text": "Allow inquiries by default",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "marketplace.allowInquiriesLabel": {
-    "source_text": "Allow buyer inquiries via Post",
+    "source_text": "Allow inquiries from new people via online postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -14623,6 +14633,16 @@
       "it": "ai-translated"
     }
   },
+  "marketplace.enableInquiriesBtn": {
+    "source_text": "Allow inquiries",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "marketplace.errorEventDatePast": {
     "source_text": "The event date must be in the future.",
     "status": {
@@ -15075,6 +15095,36 @@
   },
   "marketplace.inquireBtn": {
     "source_text": "Inquire",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.inquiriesContactsOnlyNotice": {
+    "source_text": "Only accepts inquiries via the online postbox from own contacts.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.inquiriesDisabledAdBanner": {
+    "source_text": "Inquiries from new people via the online postbox are currently turned off. People can only message you about ads if they are in your address book – or via contact details on your business card.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.inquiriesDisabledViewerNotice": {
+    "source_text": "This person is currently not accepting inquiries from new contacts via the online postbox.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -15635,16 +15685,6 @@
   },
   "marketplace.priceChipNegotiable": {
     "source_text": "Negotiable",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "marketplace.profileAllowInquiriesDesc": {
-    "source_text": "Others can send you a message or reservation request via their postbox (applies to all your ads).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -20523,7 +20563,7 @@
     }
   },
   "settings.preferencesAndIdTitle": {
-    "source_text": "Language, View & User ID",
+    "source_text": "Language & User ID",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",

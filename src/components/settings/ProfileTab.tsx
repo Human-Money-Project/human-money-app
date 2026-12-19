@@ -14,7 +14,6 @@ import {
 import { Card } from '../ui/Card';
 import { Advanced } from '../ui/Advanced';
 import { LanguageSelector } from '../ui/LanguageSelector';
-import { UiModeToggle } from '../ui/UiModeToggle';
 import { HelpIcon } from '../ui/HelpIcon';
 import { TechId } from '../ui/TechId';
 import { MyProfileCard } from '../profile/MyProfileCard';
@@ -211,12 +210,12 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                 </Card>
             </div>
 
-            {/* 3. Sprache, Ansicht & Benutzer-ID (gebündelt in 1 Karte) */}
+            {/* 3. Sprache & Benutzer-ID (gebündelt in 1 Karte) */}
             <Card header={
                 <div className="flex items-center gap-2">
                     <SlidersHorizontal size={18} className="text-theme-primary" />
                     <span className="font-black text-xs uppercase tracking-widest">
-                        {t('settings.preferencesAndIdTitle', 'Sprache, Ansicht & Benutzer-ID')}
+                        {t('settings.preferencesAndIdTitle', 'Sprache & Benutzer-ID')}
                     </span>
                 </div>
             }>
@@ -229,16 +228,6 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                             </span>
                         </div>
                         <LanguageSelector variant="select" />
-                    </div>
-
-                    <div className="pt-4 border-t border-theme-subtle/50 space-y-2.5">
-                        <span className="text-xs font-bold text-theme-secondary block">
-                            {t('settings.viewModeTitle')}
-                        </span>
-                        <p className="text-xs text-theme-light leading-relaxed">
-                            {t('settings.viewModeSubtitle')}
-                        </p>
-                        <UiModeToggle variant="full" />
                     </div>
 
                     <div className="pt-4 border-t border-theme-subtle/50 space-y-2">

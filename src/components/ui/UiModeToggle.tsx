@@ -1,11 +1,11 @@
 // src/components/ui/UiModeToggle.tsx
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Sparkles, Wrench } from 'lucide-react';
+import { SlidersHorizontal, Sparkles, Wrench } from 'lucide-react';
 import { useUiMode } from '../../context/UiModeContext';
 
 export interface UiModeToggleProps {
-    variant?: 'compact' | 'full';
+    variant?: 'compact' | 'full' | 'bar';
     className?: string;
 }
 
@@ -80,6 +80,64 @@ export const UiModeToggle: React.FC<UiModeToggleProps> = ({
                         </p>
                     </div>
                 </button>
+            </div>
+        );
+    }
+
+    if (variant === 'bar') {
+        return (
+            <div
+                className={`space-y-1.5 ${className}`.trim()}
+                data-testid="ui-mode-toggle-bar"
+                role="group"
+                aria-label={t('settings.viewModeTitle')}
+            >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 min-w-0">
+                        <SlidersHorizontal size={16} className="text-theme-primary shrink-0" aria-hidden="true" />
+                        <span className="text-xs font-bold text-theme-secondary">
+                            {t('settings.viewModeTitle')}
+                        </span>
+                    </div>
+                    <div className="inline-flex items-center p-0.5 rounded-xl bg-theme-subtle/30 border border-theme-subtle/60 shrink-0">
+                        <button
+                            type="button"
+                            onClick={() => setMode('simple')}
+                            aria-pressed={mode === 'simple'}
+                            data-testid="ui-mode-bar-simple"
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                mode === 'simple'
+                                    ? 'bg-white text-theme-primary shadow-sm ring-1 ring-theme-primary/20'
+                                    : 'text-theme-light hover:text-theme-secondary'
+                            }`}
+                        >
+                            <Sparkles size={13} aria-hidden="true" />
+                            <span>{t('common.uiModeSimple')}</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setMode('expert')}
+                            aria-pressed={mode === 'expert'}
+                            data-testid="ui-mode-bar-expert"
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                mode === 'expert'
+                                    ? 'bg-white text-theme-primary shadow-sm ring-1 ring-theme-primary/20'
+                                    : 'text-theme-light hover:text-theme-secondary'
+                            }`}
+                        >
+                            <Wrench size={13} aria-hidden="true" />
+                            <span>{t('common.uiModeExpert')}</span>
+                        </button>
+                    </div>
+                </div>
+                <p
+                    className="text-[11px] text-theme-light leading-snug"
+                    data-testid="ui-mode-bar-desc"
+                >
+                    {mode === 'simple'
+                        ? t('common.uiModeSimpleDesc')
+                        : t('common.uiModeExpertDesc')}
+                </p>
             </div>
         );
     }

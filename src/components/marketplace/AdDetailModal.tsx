@@ -9,6 +9,7 @@ import {
     Globe,
     Image as ImageIcon,
     ImageOff,
+    Info,
     MapPin,
     MessageSquare,
     Tag,
@@ -96,9 +97,8 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
 }) => {
     const { t, i18n } = useTranslation();
 
-    const showInquireBtn = Boolean(
-        !isOwn && (ad.allowInquiries ?? allowInquiries ?? true) && onInquire,
-    );
+    const inquiriesDisabled = !isOwn && !(ad.allowInquiries ?? allowInquiries ?? true);
+    const showInquireBtn = Boolean(!isOwn && !inquiriesDisabled && onInquire);
     const showPayBtn = Boolean(!isOwn && onPay);
     const showEditBtn = Boolean(isOwn && onEditOwnAd);
 
@@ -347,6 +347,21 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                                 date: expiryDateString,
                                 days: effectiveDaysLeft,
                             })}
+                        </span>
+                    </div>
+                )}
+
+                {inquiriesDisabled && (
+                    <div
+                        data-testid="ad-detail-inquiries-disabled-notice"
+                        className="flex items-start gap-2 p-2.5 rounded-xl bg-bg-app border border-theme-subtle text-xs text-theme-light leading-snug"
+                    >
+                        <Info size={14} className="shrink-0 mt-0.5 text-theme-light" aria-hidden="true" />
+                        <span>
+                            {t(
+                                'marketplace.inquiriesDisabledViewerNotice',
+                                'Diese Person nimmt aktuell keine Anfragen von neuen Kontakten über das Online-Postfach an.',
+                            )}
                         </span>
                     </div>
                 )}

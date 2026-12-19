@@ -6,6 +6,7 @@ import { PageOptionsPanel } from '../ui/PageOptionsPanel';
 import { Advanced } from '../ui/Advanced';
 import { Button } from '../ui/Button';
 import { ReachPresetSelector } from '../settings/ReachPresetSelector';
+import { AllowInquiriesToggle } from '../settings/AllowInquiriesToggle';
 import { FrontendMutedMarketPerson, FrontendMyMarketProfile } from '../../types';
 import { settingsService } from '../../services/settingsService';
 import { useSession } from '../../context/SessionContext';
@@ -191,30 +192,16 @@ export function MarketplaceOptionsPanel({
                         </Advanced>
 
                         {/* Allow general inquiries toggle */}
-                        <div className="flex items-start gap-3 p-3 bg-white/70 border border-theme-subtle rounded-xl hover:border-theme-primary/30 transition-colors">
-                            <input
-                                type="checkbox"
-                                id="panelAllowInquiries"
-                                checked={myProfile.allowInquiries}
-                                disabled={isSaving || isUpdatingProfile}
-                                onChange={(e) => handleUpdateProfile({ allowInquiries: e.target.checked })}
-                                className="mt-0.5 accent-theme-primary cursor-pointer"
-                            />
-                            <div className="flex-1">
-                                <label
-                                    htmlFor="panelAllowInquiries"
-                                    className="text-xs font-bold text-theme-secondary leading-relaxed cursor-pointer"
-                                >
-                                    {t('marketplace.allowInquiriesGeneralLabel', 'Anfragen grundsätzlich erlauben')}
-                                </label>
-                                <label
-                                    htmlFor="panelAllowInquiries"
-                                    className="block text-xs text-theme-light font-normal cursor-pointer mt-0.5"
-                                >
-                                    {t('marketplace.allowInquiriesGeneralDesc', 'Ermöglicht anderen Kontakten, dir direkte Nachrichten oder Anfragen zu deinen Fähigkeiten zu senden.')}
-                                </label>
-                            </div>
-                        </div>
+                        <AllowInquiriesToggle
+                            allowInquiries={myProfile.allowInquiries}
+                            activePublishedAdsCount={
+                                myProfile.ads.filter((a) => a.published && a.status === 'active').length
+                            }
+                            disabled={isSaving || isUpdatingProfile}
+                            onToggle={(next) => handleUpdateProfile({ allowInquiries: next })}
+                            inputId="panelAllowInquiries"
+                            testId="panel-allow-inquiries-toggle"
+                        />
                     </div>
                 )}
 

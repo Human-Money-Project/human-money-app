@@ -22,6 +22,7 @@ import { HelpIcon } from '../ui/HelpIcon';
 import { UiModeToggle } from '../ui/UiModeToggle';
 import { BackupSettingsCard } from './BackupSettingsCard';
 import { ReachPresetSelector } from './ReachPresetSelector';
+import { AllowInquiriesToggle } from './AllowInquiriesToggle';
 import { ProfileTab } from './ProfileTab';
 import { SecurityBackupTab } from './SecurityBackupTab';
 import { ConnectionTab } from './ConnectionTab';
@@ -49,7 +50,6 @@ import {
     Cloud,
     Settings as SettingsIcon,
     Radio,
-    SlidersHorizontal,
     Globe,
 } from 'lucide-react';
 
@@ -419,30 +419,19 @@ export function SettingsView({ onBack }: SettingsViewProps) {
                                 onChanged={() => setReachRefreshKey((k) => k + 1)}
                             />
                         </div>
+                        <div className="border-t border-theme-subtle/50 pt-4 mt-4">
+                            <AllowInquiriesToggle
+                                protectAction={protectAction}
+                                inputId="settingsAllowInquiries"
+                                testId="settings-allow-inquiries-toggle"
+                            />
+                        </div>
                     </Card>
                 </div>
             </div>
 
-            {/* 5. Ansicht, Updates & Diagnose */}
-            <div id="settings-view-section" className="space-y-4">
-                <Card
-                    header={
-                        <div className="flex items-center gap-2">
-                            <SlidersHorizontal size={18} className="text-theme-primary" />
-                            <span className="font-black text-xs uppercase tracking-widest">
-                                {t('settings.viewModeTitle')}
-                            </span>
-                        </div>
-                    }
-                >
-                    <div className="space-y-2.5">
-                        <p className="text-xs text-theme-light leading-relaxed">
-                            {t('settings.viewModeSubtitle')}
-                        </p>
-                        <UiModeToggle variant="full" />
-                    </div>
-                </Card>
-
+            {/* 5. Updates & Diagnose */}
+            <div className="space-y-4">
                 {initialOpenSection === 'network' && (
                     <NetworkProtectionCard
                         config={config}
@@ -558,6 +547,13 @@ export function SettingsView({ onBack }: SettingsViewProps) {
             <div className="max-w-4xl mx-auto space-y-6">
                 {error && <AlertBanner variant="error">{error}</AlertBanner>}
                 {devFeedback && <AlertBanner variant="success">{devFeedback}</AlertBanner>}
+
+                <div
+                    id="settings-view-section"
+                    className="px-4 py-3 rounded-2xl bg-white border border-theme-subtle shadow-sm"
+                >
+                    <UiModeToggle variant="bar" />
+                </div>
 
                 <ExpertTabsLayout
                     simpleContent={simpleBlocksContent}
