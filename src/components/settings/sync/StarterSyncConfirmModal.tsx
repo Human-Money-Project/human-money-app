@@ -45,6 +45,8 @@ export interface StarterSyncConfirmModalProps {
     singleTarget?: FrontendPublicSyncInfo | null;
 }
 
+export const POW_ELEVATED_HINT_MIN_BITS = 26;
+
 export const StarterSyncConfirmModal: React.FC<StarterSyncConfirmModalProps> = ({
     isOpen,
     onClose,
@@ -297,7 +299,7 @@ export const StarterSyncConfirmModal: React.FC<StarterSyncConfirmModalProps> = (
     const hasPowGate = gates.includes('pow');
     const hasWebFallbackGate =
         hasSafeRegUrl && (gates.includes('code') || gates.includes('open') || (!hasEmailGate && !hasPowGate));
-    const isHighLoadPow = (candidate?.powDifficultyBits ?? 0) > 24;
+    const isHighLoadPow = (candidate?.powDifficultyBits ?? 0) >= POW_ELEVATED_HINT_MIN_BITS;
 
     const title =
         step === 'choose'

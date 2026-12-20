@@ -63,7 +63,7 @@ describe('StarterSyncConfirmModal', () => {
         accessPubkey: 'bb'.repeat(32),
         authorizedChannels: [],
         registrationGates: ['email', 'pow'],
-        powDifficultyBits: 25,
+        powDifficultyBits: 26,
         isStarterSync: true,
     };
 
@@ -98,7 +98,7 @@ describe('StarterSyncConfirmModal', () => {
             jobId: 1,
             phase: 'solving_pow',
             serverHost: 'starter.example.org',
-            difficultyBits: 25,
+            difficultyBits: 26,
             attempt: 1,
             total: 1,
             highLoadFallback: true,
@@ -224,6 +224,23 @@ describe('StarterSyncConfirmModal', () => {
                 'secret',
             );
         });
+    });
+
+    it('does not show elevated spam-protection hint at 25 bits', async () => {
+        probeSyncConnectCandidateMock.mockResolvedValueOnce({
+            primary: { ...dualGateCandidate, powDifficultyBits: 25 },
+            fallbackUrls: [],
+        });
+
+        render(<StarterSyncConfirmModal isOpen={true} onClose={vi.fn()} />);
+        fireEvent.click(screen.getByTestId('starter-sync-confirm-btn'));
+
+        await waitFor(() => {
+            expect(screen.getByTestId('sync-connect-method-pow')).toBeInTheDocument();
+        });
+        expect(screen.getByTestId('sync-connect-method-pow')).not.toHaveTextContent(
+            'settings.starterSyncModal.methodPowHighLoadHint',
+        );
     });
 
     it('renders generic browser registration fallback for code/open gates and warns if background setup is already active', async () => {

@@ -258,8 +258,11 @@ export function useSessionEventBridge({
                                     variant: 'success',
                                 });
                             } else {
+                                const isDailyRegLimit =
+                                    status.errorCode === 'error.sync.dailyRegistrationLimit';
                                 const hasEmailFallback = Boolean(
-                                    status.registerUrl &&
+                                    !isDailyRegLimit &&
+                                        status.registerUrl &&
                                         status.registrationGates?.includes('email'),
                                 );
                                 showTransientSyncToast({

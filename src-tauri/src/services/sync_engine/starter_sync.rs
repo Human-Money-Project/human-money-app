@@ -22,9 +22,9 @@ use crate::services::update_service;
 use crate::state::AppState;
 use crate::sync_client;
 
-pub const POW_DIRECT_MAX_BITS: u8 = 24;
-pub const POW_FALLBACK_MAX_BITS: u8 = 26;
-pub const POW_HARD_REJECT_BITS: u8 = 27;
+pub const POW_DIRECT_MAX_BITS: u8 = 25;
+pub const POW_FALLBACK_MAX_BITS: u8 = 27;
+pub const POW_HARD_REJECT_BITS: u8 = 28;
 pub const POW_DIRECT_TIMEOUT_SECS: u64 = 150;
 pub const POW_HIGH_LOAD_TIMEOUT_SECS: u64 = 240;
 pub const POW_EXPIRY_SAFETY_MARGIN_SECS: u64 = 15;
@@ -700,6 +700,34 @@ pub async fn start_background_pow_connect_impl(
     Ok(initial_snapshot)
 }
 
+fn is_daily_registration_limit_snippet(snippet: &str) -> bool {
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(snippet.trim()) {
+        if val
+            .get("code")
+            .and_then(|v| v.as_str())
+            .is_some_and(|c| c == "daily_registration_limit")
+        {
+            return true;
+        }
+    }
+    let lower = snippet.to_ascii_lowercase();
+    lower.contains("daily_registration_limit") || lower.contains("daily subnet registration limit")
+}
+
+/// Maps PoW registration errors cleanly without populating `retryAfterSecs` for daily subnet
+/// limits so the global `rateLimitManager` does not freeze already-connected postboxes.
+fn map_pow_registration_error(err: sync_client::SyncClientError) -> FrontendError {
+    if let sync_client::SyncClientError::RateLimited { ref snippet, .. } = err {
+        if is_daily_registration_limit_snippet(snippet) {
+            return FrontendError::with_code(
+                "error.sync.dailyRegistrationLimit",
+                "Daily subnet registration limit reached on this postbox",
+            );
+        }
+    }
+    FrontendError::from(err)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn complete_pow_registration_on_server(
     client: &reqwest::Client,
@@ -772,7 +800,7 @@ async fn complete_pow_registration_on_server(
                     "Server reported conflict on registration",
                 ));
             }
-            Err(e) => return Err(FrontendError::from(e)),
+            Err(e) => return Err(map_pow_registration_error(e)),
         };
 
         if chal.difficulty_bits >= POW_HARD_REJECT_BITS {
@@ -879,7 +907,7 @@ async fn complete_pow_registration_on_server(
         &sig_hex,
     )
     .await
-    .map_err(FrontendError::from)?;
+    .map_err(map_pow_registration_error)?;
     if !submit_res.registered {
         return Err(FrontendError::from(
             "Sync server rejected PoW registration".to_string(),
@@ -1030,7 +1058,7 @@ async fn connect_sync_candidates_ordered(
     let mut high_load_candidates: Vec<HighLoadCandidate> = Vec::new();
     let mut last_error: Option<FrontendError> = None;
 
-    // Pass 1: probe candidates in given order, connecting only to <= POW_DIRECT_MAX_BITS (24).
+    // Pass 1: probe candidates in given order, connecting only to <= POW_DIRECT_MAX_BITS (25).
     for (idx, canonical_url) in candidates.iter().enumerate() {
         if cancel_flag.load(Ordering::Relaxed) {
             return Err(FrontendError::with_code(
@@ -1173,7 +1201,7 @@ async fn connect_sync_candidates_ordered(
         }
     }
 
-    // Pass 2: Emergency high-load fallback (25-26 bits) only if no lighter server worked.
+    // Pass 2: Elevated spam-protection fallback (26-27 bits) only if no lighter server worked.
     let fb_total = high_load_candidates.len();
     for (idx, cand) in high_load_candidates.into_iter().enumerate() {
         if cancel_flag.load(Ordering::Relaxed) {
@@ -1306,20 +1334,20 @@ mod tests {
 
     #[test]
     fn classify_and_solve_pow_enforces_exact_tier_bounds_and_cancel() {
-        assert_eq!(classify_pow_difficulty(24), PowDifficultyTier::Direct);
-        assert_eq!(
-            classify_pow_difficulty(25),
-            PowDifficultyTier::HighLoadFallback
-        );
+        assert_eq!(classify_pow_difficulty(25), PowDifficultyTier::Direct);
         assert_eq!(
             classify_pow_difficulty(26),
             PowDifficultyTier::HighLoadFallback
         );
-        assert_eq!(classify_pow_difficulty(27), PowDifficultyTier::HardReject);
+        assert_eq!(
+            classify_pow_difficulty(27),
+            PowDifficultyTier::HighLoadFallback
+        );
+        assert_eq!(classify_pow_difficulty(28), PowDifficultyTier::HardReject);
 
         let never_cancel = AtomicBool::new(false);
         let too_high = solve_pow_challenge_blocking(
-            "abc.27.9999999999.1.tag",
+            "abc.28.9999999999.1.tag",
             POW_HARD_REJECT_BITS,
             &never_cancel,
             Duration::from_secs(5),
@@ -1527,7 +1555,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn connect_sync_candidates_rejects_27bit_defers_25bit_and_persists_pow_registration() {
+    async fn connect_sync_candidates_rejects_28bit_defers_26bit_and_persists_pow_registration() {
         let dir = make_temp_dir("starter_pow_e2e");
         let pw = "MasterPw123!";
         let (mut svc, _) = human_money_core::test_utils::setup_service_with_profile(
@@ -1539,10 +1567,10 @@ mod tests {
         svc.unlock_session(pw, 600).unwrap();
         let state = crate::test_support::create_test_state(svc);
 
-        // 1. 27-bit server must be hard-rejected even as sole candidate.
-        let (b27, _rk27, ch27, h27) = spawn_mock_pow_sync_server(27).await;
-        let err27 = connect_sync_candidates_impl(
-            vec![format!("{b27}/sync.php")],
+        // 1. 28-bit server must be hard-rejected even as sole candidate.
+        let (b28, _rk28, ch28, h28) = spawn_mock_pow_sync_server(28).await;
+        let err28 = connect_sync_candidates_impl(
+            vec![format!("{b28}/sync.php")],
             Vec::new(),
             true,
             Some(pw.to_string()),
@@ -1551,16 +1579,16 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(err27.code, "error.sync.powDifficultyTooHigh");
-        assert_eq!(*ch27.lock().unwrap(), 0);
-        h27.abort();
+        assert_eq!(err28.code, "error.sync.powDifficultyTooHigh");
+        assert_eq!(*ch28.lock().unwrap(), 0);
+        h28.abort();
 
-        // 2. Between a 25-bit high-load server and a 4-bit server, Pass 1 must connect to 4-bit
-        // without calling /pow/challenge on the 25-bit server regardless of shuffle order.
-        let (b25, _rk25, ch25, h25) = spawn_mock_pow_sync_server(25).await;
+        // 2. Between a 26-bit elevated-spam-protection server and a 4-bit server, Pass 1 must
+        // connect to 4-bit without calling /pow/challenge on the 26-bit server regardless of shuffle order.
+        let (b26, _rk26, ch26, h26) = spawn_mock_pow_sync_server(26).await;
         let (b4, rk4, _ch4, h4) = spawn_mock_pow_sync_server(4).await;
         let saved = connect_sync_candidates_impl(
-            vec![format!("{b25}/sync.php"), format!("{b4}/sync.php")],
+            vec![format!("{b26}/sync.php"), format!("{b4}/sync.php")],
             Vec::new(),
             true,
             Some(pw.to_string()),
@@ -1569,7 +1597,7 @@ mod tests {
         )
         .await
         .unwrap();
-        h25.abort();
+        h26.abort();
         h4.abort();
 
         assert_eq!(saved.write_url, format!("{b4}/sync.php"));
@@ -1577,9 +1605,9 @@ mod tests {
         assert_eq!(saved.registration_mode.as_deref(), Some("pow"));
         assert_eq!(saved.backup_ttl_days, Some(90));
         assert_eq!(
-            *ch25.lock().unwrap(),
+            *ch26.lock().unwrap(),
             0,
-            "25-bit server must be deferred behind lighter server"
+            "26-bit server must be deferred behind lighter server"
         );
         assert_eq!(rk4.lock().unwrap().len(), 1);
     }
@@ -1677,8 +1705,8 @@ mod tests {
         svc.unlock_session(pw, 600).unwrap();
         let state = crate::test_support::create_test_state(svc);
 
-        // 1. Dynamic escalation: info says 25 bits (deferred in Pass 1) -> Pass 2 high-load fallback runs.
-        // We reuse challenge_bits = 4 inside a custom mock that advertises 25 in ?info so solving stays fast!
+        // 1. Dynamic escalation: info says 26 bits (deferred in Pass 1) -> Pass 2 fallback runs.
+        // We reuse challenge_bits = 4 inside a custom mock that advertises 26 in ?info so solving stays fast!
         let sk = ed25519_dalek::SigningKey::from_bytes(&[0x77; 32]);
         let drop_pub_hex = hex::encode(sk.verifying_key().to_bytes());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1703,7 +1731,7 @@ mod tests {
                                 "read_url": format!("{srv_url}/d"),
                                 "register_url": format!("{srv_url}/register"),
                                 "channels": ["post", "card", "wot", "backup"],
-                                "registration": { "gates": ["pow"], "pow_difficulty_bits": 25 }
+                                "registration": { "gates": ["pow"], "pow_difficulty_bits": 26 }
                             })
                             .to_string();
                             format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", p.len(), p).into_bytes()
@@ -1908,5 +1936,145 @@ mod tests {
         // Recheck throttle allows first call and rejects immediate second call
         assert!(state.try_acquire_pending_auth_recheck_slot(Duration::from_secs(10)));
         assert!(!state.try_acquire_pending_auth_recheck_slot(Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn map_pow_registration_error_detects_daily_limit_without_cooldown_details() {
+        let rl_daily = sync_client::SyncClientError::RateLimited {
+            status: 429,
+            retry_after_secs: 43200,
+            context: "requesting PoW challenge".to_string(),
+            snippet: r#"{"error":"Daily subnet registration limit reached","code":"daily_registration_limit"}"#.to_string(),
+        };
+        let mapped = map_pow_registration_error(rl_daily);
+        assert_eq!(mapped.code, "error.sync.dailyRegistrationLimit");
+        assert!(
+            !mapped.details.contains_key("retryAfterSecs"),
+            "dailyRegistrationLimit must not trigger global rateLimitManager cooldown"
+        );
+
+        let rl_legacy_text = sync_client::SyncClientError::RateLimited {
+            status: 429,
+            retry_after_secs: 3600,
+            context: "requesting PoW challenge".to_string(),
+            snippet: r#"{"error":"Daily subnet registration limit reached"}"#.to_string(),
+        };
+        assert_eq!(
+            map_pow_registration_error(rl_legacy_text).code,
+            "error.sync.dailyRegistrationLimit"
+        );
+
+        let rl_normal = sync_client::SyncClientError::RateLimited {
+            status: 429,
+            retry_after_secs: 15,
+            context: "requesting PoW challenge".to_string(),
+            snippet: r#"{"error":"Too many requests"}"#.to_string(),
+        };
+        let mapped_normal = map_pow_registration_error(rl_normal);
+        assert_eq!(mapped_normal.code, "error.sync.rateLimited");
+        assert_eq!(
+            mapped_normal.details.get("retryAfterSecs").map(String::as_str),
+            Some("15")
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_sync_candidates_falls_back_on_daily_limit_and_reports_single_server_error() {
+        let dir = make_temp_dir("starter_daily_limit_fallback");
+        let pw = "MasterPw123!";
+        let (mut svc, _) = human_money_core::test_utils::setup_service_with_profile(
+            &dir.0,
+            &human_money_core::test_utils::ACTORS.alice,
+            "Alice",
+            pw,
+        );
+        svc.unlock_session(pw, 600).unwrap();
+        let state = crate::test_support::create_test_state(svc);
+        let auth = state
+            .authorize_session(crate::state::RequiredAccess::Full, Some(pw))
+            .unwrap();
+        let id_ctx = state
+            .with_session_required(&auth.token, "session", |s| {
+                SyncIdentityContext::from_service(s, auth.pw())
+            })
+            .unwrap();
+        let expected_gen = auth.generation();
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        // Server 1 always returns 429 daily_registration_limit on PoW challenge.
+        let sk1 = ed25519_dalek::SigningKey::from_bytes(&[0x55; 32]);
+        let dp1 = hex::encode(sk1.verifying_key().to_bytes());
+        let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base1 = format!("http://127.0.0.1:{}", l1.local_addr().unwrap().port());
+        let b1 = base1.clone();
+        let h1 = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = l1.accept().await else {
+                    break;
+                };
+                let b1 = b1.clone();
+                let dp1 = dp1.clone();
+                tokio::spawn(async move {
+                    let (method, path, _headers, _body) = read_http_request(&mut stream).await;
+                    let resp = match (method.as_str(), path.as_str()) {
+                        ("GET", "/sync.php?info") => {
+                            let p = serde_json::json!({
+                                "protocol_version": 1,
+                                "drop_pub": dp1,
+                                "read_url": format!("{b1}/d"),
+                                "register_url": format!("{b1}/register"),
+                                "channels": ["post", "card"],
+                                "registration": { "gates": ["pow"], "pow_difficulty_bits": 4 }
+                            })
+                            .to_string();
+                            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", p.len(), p)
+                        }
+                        ("POST", "/register/pow/challenge") => {
+                            let p = r#"{"error":"Daily subnet registration limit reached","code":"daily_registration_limit"}"#;
+                            format!("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 43200\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", p.len(), p)
+                        }
+                        _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string(),
+                    };
+                    stream.write_all(resp.as_bytes()).await.unwrap();
+                });
+            }
+        });
+
+        // Single-server attempt returns error.sync.dailyRegistrationLimit without retryAfterSecs.
+        let single_err = connect_sync_candidates_ordered(
+            vec![format!("{base1}/sync.php")],
+            &id_ctx,
+            true,
+            Some(pw),
+            expected_gen,
+            1,
+            &cancel,
+            &state,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(single_err.code, "error.sync.dailyRegistrationLimit");
+        assert!(!single_err.details.contains_key("retryAfterSecs"));
+
+        // Multi-server list skips server 1 and succeeds on server 2.
+        let (base2, _reg2, _chal_reqs2, h2) = spawn_mock_pow_sync_server(4).await;
+        let saved = connect_sync_candidates_ordered(
+            vec![format!("{base1}/sync.php"), format!("{base2}/sync.php")],
+            &id_ctx,
+            true,
+            Some(pw),
+            expected_gen,
+            2,
+            &cancel,
+            &state,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.write_url, format!("{base2}/sync.php"));
+
+        h1.abort();
+        h2.abort();
     }
 }

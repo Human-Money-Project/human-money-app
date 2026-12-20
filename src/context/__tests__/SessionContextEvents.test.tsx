@@ -576,6 +576,31 @@ describe('SessionContext Tauri event bridge', () => {
       expect(toasts).toHaveLength(2);
       expect(toasts[1].variant).toBe('error');
       expect(toasts[1].subtitle).not.toBe('raw english fallback');
+
+      await act(async () => {
+        emitProgress({
+          payload: {
+            jobId: 12,
+            phase: 'failed',
+            serverHost: 'limit.example.org',
+            registerUrl: 'https://limit.example.org/register',
+            registrationGates: ['email', 'pow'],
+            attempt: 1,
+            total: 1,
+            highLoadFallback: false,
+            isStarterSync: true,
+            errorCode: 'error.sync.dailyRegistrationLimit',
+            errorMessage: 'Daily subnet registration limit reached on this postbox',
+          },
+        });
+      });
+
+      expect(toasts).toHaveLength(3);
+      expect(toasts[2].variant).toBe('error');
+      expect(toasts[2].subtitle).toBe(
+        'Too many new accounts have already been registered from this network today. Try again tomorrow, switch networks briefly (e.g. mobile data instead of Wi-Fi), or choose another postbox.',
+      );
+      expect(toasts[2].subtitle).not.toContain('settings.syncConnectBgFailedTryEmail');
     } finally {
       window.removeEventListener('humoco:transient-sync-toast', onToast);
       window.removeEventListener('humoco:sync-status-updated', onStatusUpdated);
