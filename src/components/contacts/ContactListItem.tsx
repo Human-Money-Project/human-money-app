@@ -4,10 +4,11 @@ import { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import {
     AlertCircle,
+    Banknote,
     Building2,
     Edit3,
     IdCard,
-    Send,
+    MessageSquare,
     Server,
     ShieldCheck,
     Tag,
@@ -21,6 +22,7 @@ import { Advanced } from '../ui/Advanced';
 import { TechId } from '../ui/TechId';
 import { localizeContactTag } from './contactTagUtils';
 import { formatSyncHostLabel } from '../../utils/syncUrl';
+import { hasContactPostSync } from '../../utils/syncCapability';
 import { UserAvatar } from '../ui/UserAvatar';
 
 export interface ContactListItemProps {
@@ -30,6 +32,7 @@ export interface ContactListItemProps {
     knownCard?: FrontendKnownCardSummary;
     creatorBalance?: ResolvedCreatorBalance | null;
     onOpenCard?: (did: string) => void;
+    onMessageContact?: (contact: Contact) => void;
     onPayContact?: (contact: Contact) => void;
     onEdit: (contact: Contact) => void;
     onDelete: (did: string) => void;
@@ -116,6 +119,7 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
     knownCard,
     creatorBalance,
     onOpenCard,
+    onMessageContact,
     onPayContact,
     onEdit,
     onDelete,
@@ -134,6 +138,8 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
             ? TRUST_BADGE_STYLES[contact.trustLevel]
             : undefined;
     const isUnratedActionable = !trustBadge;
+
+    const hasMessagePostSync = hasContactPostSync(contact);
 
     const isPeerListStale =
         Boolean(contact.peerListUpdatedAt) &&
@@ -173,7 +179,19 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
                         )}
                     </div>
 
-                    <div className="flex gap-1 opacity-100 transition-opacity">
+                    <div className="flex gap-1 shrink-0 opacity-100 transition-opacity">
+                        {onMessageContact && hasMessagePostSync && (
+                            <button
+                                type="button"
+                                data-testid={`message-contact-${contact.did}`}
+                                onClick={() => onMessageContact(contact)}
+                                className="p-2 hover:bg-theme-primary/10 rounded-xl text-theme-light hover:text-theme-primary transition-all cursor-pointer"
+                                title={t('messages.writeMessageBtn', 'Nachricht senden')}
+                                aria-label={t('messages.writeMessageBtn', 'Nachricht senden')}
+                            >
+                                <MessageSquare size={18} />
+                            </button>
+                        )}
                         {onPayContact && (
                             <button
                                 type="button"
@@ -183,7 +201,7 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
                                 title={t('contacts.payContact')}
                                 aria-label={t('contacts.payContact')}
                             >
-                                <Send size={18} />
+                                <Banknote size={18} />
                             </button>
                         )}
                         <button

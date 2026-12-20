@@ -1,10 +1,11 @@
 // src/components/contacts/AddressBook.tsx
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Building2, Search, UserPlus, Users, X } from 'lucide-react';
 import { useOptionalNavigation } from '../../context/NavigationContext';
 import { postService } from '../../services/postService';
 import type { Contact } from '../../types';
+import { getEligibleContactPostSyncs, hasContactPostSync } from '../../utils/syncCapability';
 import { isExactSameUserId } from '../../utils/userIdHelper';
 import { PageLayout } from '../ui/PageLayout';
 import { Button } from '../ui/Button';
@@ -44,17 +45,28 @@ const AddressBook: React.FC<AddressBookProps> = ({
     const navigation = useOptionalNavigation();
     const { getActiveBalanceForDid } = useCreatorBalances();
     const [composeContact, setComposeContact] = useState<Contact | null>(null);
+    const mountedRef = useRef(true);
+    const messageOpenSeqRef = useRef(0);
     const state = useAddressBook({
         initialSearchQuery,
         initialOpenAddModal,
         initialContactPayload,
     });
 
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
+
     const handleMessageContact = async (contact: Contact) => {
+        const seq = ++messageOpenSeqRef.current;
         state.closeContactDialog();
         try {
             if (typeof postService?.getPostInboxSummary === 'function') {
                 const summary = await postService.getPostInboxSummary();
+                if (!mountedRef.current || seq !== messageOpenSeqRef.current) return;
                 const existing = summary?.messageThreads?.find(
                     (thread) =>
                         thread.context.kind === 'direct' &&
@@ -69,6 +81,7 @@ const AddressBook: React.FC<AddressBookProps> = ({
         } catch {
             // Fall through to ComposeMessageModal if inbox check fails
         }
+        if (!mountedRef.current || seq !== messageOpenSeqRef.current) return;
         setComposeContact(contact);
     };
 
@@ -172,6 +185,7 @@ const AddressBook: React.FC<AddressBookProps> = ({
                             knownCard={state.findKnownCardForContact(contact.did)}
                             creatorBalance={getActiveBalanceForDid(contact.did)}
                             onOpenCard={state.navigation ? state.handleOpenContactCard : undefined}
+                            onMessageContact={handleMessageContact}
                             onPayContact={
                                 state.navigation
                                     ? (c) =>
@@ -404,9 +418,9 @@ const AddressBook: React.FC<AddressBookProps> = ({
                         composeContact.profile?.organization ||
                         composeContact.did
                     }
-                    recipientSyncs={composeContact.syncs || []}
+                    recipientSyncs={getEligibleContactPostSyncs(composeContact.syncs)}
                     context={{ kind: 'direct' }}
-                    hasReachableSync={(composeContact.syncs?.length ?? 0) > 0}
+                    hasReachableSync={hasContactPostSync(composeContact)}
                     onSent={(thread) => {
                         setComposeContact(null);
                         navigation?.navigate({ view: 'messages', initialThreadId: thread.threadId });

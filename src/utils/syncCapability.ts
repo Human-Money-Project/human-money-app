@@ -1,4 +1,4 @@
-import type { AppConfigDto, Contact } from '../types';
+import type { AppConfigDto, Contact, FrontendSyncDescriptor } from '../types';
 
 interface SyncEndpointCandidate {
     writeUrl?: string | null;
@@ -60,11 +60,21 @@ function isEligiblePostEndpoint(
 }
 
 /**
+ * Filters a contact's sync descriptors down to writable, non-revoked endpoints
+ * eligible for Post delivery.
+ */
+export function getEligibleContactPostSyncs(
+    syncs?: FrontendSyncDescriptor[] | null,
+): FrontendSyncDescriptor[] {
+    return (syncs ?? []).filter((s) => isEligiblePostEndpoint(s));
+}
+
+/**
  * Returns true when the contact's card advertises at least one writable, non-revoked
  * sync endpoint eligible for Post delivery.
  */
 export function hasContactPostSync(contact?: Contact | null): boolean {
-    return Boolean(contact?.syncs?.some((s) => isEligiblePostEndpoint(s)));
+    return getEligibleContactPostSyncs(contact?.syncs).length > 0;
 }
 
 /**

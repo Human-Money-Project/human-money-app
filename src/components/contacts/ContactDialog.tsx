@@ -20,6 +20,7 @@ import { localizeContactTag } from './contactTagUtils';
 import { readFromClipboard } from '../../utils/clipboard';
 import { parseContactCard, parseHumocoInput, normalizeSyncUrlInput } from '../../utils/humocoUri';
 import { formatSyncHostLabel } from '../../utils/syncUrl';
+import { getEligibleContactPostSyncs } from '../../utils/syncCapability';
 import { isExactSameUserId } from '../../utils/userIdHelper';
 import { notifySyncStatusUpdated } from '../../utils/syncEvents';
 import { Clipboard, CheckCircle2, AlertCircle, ChevronUp, Server, Trash2, MessageSquare } from 'lucide-react';
@@ -443,9 +444,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
         }
     };
 
-    const activeMessageSyncs = (existingContact?.syncs || syncs).filter(
-        (s) => s.status !== 'revoked' && Boolean((s.writeUrl || s.readUrl || '').trim()),
-    );
+    const activeMessageSyncs = getEligibleContactPostSyncs(existingContact?.syncs || syncs);
     const hasMessageSync = activeMessageSyncs.length > 0;
     const parsedDidInput = parseHumocoInput(did.trim());
     const hasRecognizedDid =

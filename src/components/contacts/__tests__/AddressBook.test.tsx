@@ -1,4 +1,4 @@
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi, Mock } from 'vitest';
 import AddressBook from '../AddressBook';
 import { UiModeProvider } from '../../../context/UiModeContext';
@@ -1269,5 +1269,233 @@ describe('AddressBook Component', () => {
       await screen.findByText(/Postbox is currently unreachable|Online-Postfach ist derzeit nicht erreichbar/i),
     ).toBeInTheDocument();
     expect(screen.queryByText(/error\.sync\.unreachable/)).not.toBeInTheDocument();
+  });
+
+  it('hides message-contact button for contacts without an eligible Post sync while keeping pay button visible', async () => {
+    const ineligibleContacts: Contact[] = [
+      {
+        did: 'did:key:zNoSync',
+        profile: { id: 'did:key:zNoSync', firstName: 'No', lastName: 'Sync' },
+        tags: [],
+        addedAt: '2026-01-01',
+        syncs: [],
+      },
+      {
+        did: 'did:key:zRevokedSync',
+        profile: { id: 'did:key:zRevokedSync', firstName: 'Revoked', lastName: 'Sync' },
+        tags: [],
+        addedAt: '2026-01-01',
+        syncs: [
+          {
+            readUrl: 'https://revoked.example/d',
+            writeUrl: 'https://revoked.example/sync.php',
+            dropPub: 'PubRevoked',
+            status: 'revoked',
+          },
+        ],
+      },
+      {
+        did: 'did:key:zPendingAuthSync',
+        profile: { id: 'did:key:zPendingAuthSync', firstName: 'Pending', lastName: 'Auth' },
+        tags: [],
+        addedAt: '2026-01-01',
+        syncs: [
+          {
+            readUrl: 'https://pending.example/d',
+            writeUrl: 'https://pending.example/sync.php',
+            dropPub: 'PubPending',
+            status: 'pending_auth',
+          },
+        ],
+      },
+      {
+        did: 'did:key:zReadOnlySync',
+        profile: { id: 'did:key:zReadOnlySync', firstName: 'Read', lastName: 'Only' },
+        tags: [],
+        addedAt: '2026-01-01',
+        syncs: [
+          {
+            readUrl: 'https://readonly.example/d',
+            writeUrl: '   ',
+            dropPub: 'PubReadOnly',
+            status: 'active',
+          },
+        ],
+      },
+    ];
+
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_contacts') return Promise.resolve(ineligibleContacts);
+      if (cmd === 'get_post_inbox_summary') return Promise.resolve({ pendingWotHandshakes: [], messageThreads: [] });
+      return Promise.resolve(undefined);
+    });
+
+    render(<AddressBook onBack={mockOnBack} />);
+    await screen.findByText('No Sync');
+
+    for (const contact of ineligibleContacts) {
+      expect(screen.queryByTestId(`message-contact-${contact.did}`)).not.toBeInTheDocument();
+      const payBtn = screen.getByTestId(`pay-contact-${contact.did}`);
+      expect(payBtn).toBeInTheDocument();
+      expect(payBtn.querySelector('.lucide-banknote')).toBeInTheDocument();
+      expect(payBtn.querySelector('.lucide-send')).not.toBeInTheDocument();
+    }
+  });
+
+  it('shows message-contact button for active Post sync and opens ComposeMessageModal when no direct thread exists', async () => {
+    const activeContact: Contact = {
+      did: 'did:key:zActiveMsg1',
+      profile: { id: 'did:key:zActiveMsg1', firstName: 'Alice', lastName: 'Postbox' },
+      tags: [],
+      addedAt: '2026-01-01',
+      syncs: [
+        {
+          readUrl: 'https://alice.example/d',
+          writeUrl: 'https://alice.example/sync.php',
+          dropPub: 'PubAlice',
+          status: 'active',
+        },
+      ],
+    };
+
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_contacts') return Promise.resolve([activeContact]);
+      if (cmd === 'get_post_inbox_summary') return Promise.resolve({ pendingWotHandshakes: [], messageThreads: [] });
+      return Promise.resolve(undefined);
+    });
+
+    render(<AddressBook onBack={mockOnBack} />);
+    const messageBtn = await screen.findByTestId('message-contact-did:key:zActiveMsg1');
+    fireEvent.click(messageBtn);
+
+    const form = await screen.findByTestId('compose-message-form');
+    expect(form).toBeInTheDocument();
+    expect(screen.getByText(/To: Alice Postbox|An: Alice Postbox/)).toBeInTheDocument();
+    expect(screen.queryByTestId('compose-no-sync-warning')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByTestId('compose-message-input'), { target: { value: 'Hallo Alice' } });
+    expect(screen.getByTestId('compose-message-submit')).toBeEnabled();
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('navigates directly to an existing direct message thread when clicking message-contact button', async () => {
+    const activeContact: Contact = {
+      did: 'did:key:zExistingThread1',
+      profile: { id: 'did:key:zExistingThread1', firstName: 'Bob', lastName: 'Thread' },
+      tags: [],
+      addedAt: '2026-01-01',
+      syncs: [
+        {
+          readUrl: 'https://bob.example/d',
+          writeUrl: 'https://bob.example/sync.php',
+          dropPub: 'PubBob',
+          status: 'active',
+        },
+      ],
+    };
+
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_contacts') return Promise.resolve([activeContact]);
+      if (cmd === 'get_post_inbox_summary') {
+        return Promise.resolve({
+          pendingWotHandshakes: [],
+          messageThreads: [
+            {
+              threadId: 'thread-direct-1',
+              context: { kind: 'direct' },
+              counterpartyDid: 'did:key:zExistingThread1',
+              isContact: true,
+              createdAt: 1700000000,
+              updatedAt: 1700000001,
+              unread: false,
+              replySyncs: [],
+              messages: [],
+            },
+          ],
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(<AddressBook onBack={mockOnBack} />);
+    const messageBtn = await screen.findByTestId('message-contact-did:key:zExistingThread1');
+    fireEvent.click(messageBtn);
+
+    await waitFor(() => {
+      expect(mockNavigate).toHaveBeenCalledWith({
+        view: 'messages',
+        initialThreadId: 'thread-direct-1',
+      });
+    });
+    expect(screen.queryByTestId('compose-message-form')).not.toBeInTheDocument();
+  });
+
+  it('ignores stale inbox lookup result when clicking two contacts rapidly out of order', async () => {
+    const alice: Contact = {
+      did: 'did:key:zRapidAlice',
+      profile: { id: 'did:key:zRapidAlice', firstName: 'Alice', lastName: 'First' },
+      tags: [],
+      addedAt: '2026-01-01',
+      syncs: [
+        {
+          readUrl: 'https://alice.example/d',
+          writeUrl: 'https://alice.example/sync.php',
+          dropPub: 'PubAlice',
+          status: 'active',
+        },
+      ],
+    };
+    const bob: Contact = {
+      did: 'did:key:zRapidBob',
+      profile: { id: 'did:key:zRapidBob', firstName: 'Bob', lastName: 'Second' },
+      tags: [],
+      addedAt: '2026-01-01',
+      syncs: [
+        {
+          readUrl: 'https://bob.example/d',
+          writeUrl: 'https://bob.example/sync.php',
+          dropPub: 'PubBob',
+          status: 'active',
+        },
+      ],
+    };
+
+    const pendingLookups: Array<(value: { pendingWotHandshakes: never[]; messageThreads: never[] }) => void> = [];
+    let deferLookups = false;
+
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_contacts') return Promise.resolve([alice, bob]);
+      if (cmd === 'get_post_inbox_summary') {
+        if (!deferLookups) {
+          return Promise.resolve({ pendingWotHandshakes: [], messageThreads: [] });
+        }
+        return new Promise((resolve) => {
+          pendingLookups.push(resolve);
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(<AddressBook onBack={mockOnBack} />);
+    const aliceBtn = await screen.findByTestId('message-contact-did:key:zRapidAlice');
+    const bobBtn = await screen.findByTestId('message-contact-did:key:zRapidBob');
+
+    deferLookups = true;
+    fireEvent.click(aliceBtn);
+    fireEvent.click(bobBtn);
+
+    await waitFor(() => {
+      expect(pendingLookups).toHaveLength(2);
+    });
+
+    await act(async () => {
+      pendingLookups[1]({ pendingWotHandshakes: [], messageThreads: [] });
+    });
+    expect(await screen.findByText(/To: Bob Second|An: Bob Second/)).toBeInTheDocument();
+
+    await act(async () => {
+      pendingLookups[0]({ pendingWotHandshakes: [], messageThreads: [] });
+    });
+    expect(screen.getByText(/To: Bob Second|An: Bob Second/)).toBeInTheDocument();
+    expect(screen.queryByText(/To: Alice First|An: Alice First/)).not.toBeInTheDocument();
   });
 });

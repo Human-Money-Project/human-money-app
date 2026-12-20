@@ -630,6 +630,67 @@ describe('ContactDialog Component', () => {
     expect(onMessageContact).toHaveBeenCalledWith(withSync);
   });
 
+  it('keeps contact-message-btn disabled for pending_auth and readUrl-only syncs to match contact cards', async () => {
+    const onMessageContact = vi.fn();
+    const pendingAuthContact: Contact = {
+      did: 'did:key:z6MkContactPendingAuth',
+      profile: { id: 'did:key:z6MkContactPendingAuth', firstName: 'Pending' },
+      tags: [],
+      addedAt: '2026-01-01',
+      syncs: [
+        {
+          readUrl: 'https://pending.example/r',
+          writeUrl: 'https://pending.example/w',
+          dropPub: 'pubPending',
+          status: 'pending_auth',
+        },
+      ],
+    };
+    const readOnlyContact: Contact = {
+      ...pendingAuthContact,
+      did: 'did:key:z6MkContactReadOnly',
+      profile: { id: 'did:key:z6MkContactReadOnly', firstName: 'ReadOnly' },
+      syncs: [
+        {
+          readUrl: 'https://readonly.example/r',
+          writeUrl: '   ',
+          dropPub: 'pubReadOnly',
+          status: 'active',
+        },
+      ],
+    };
+
+    const { rerender } = render(
+      <ContactDialog
+        isOpen={true}
+        onClose={mockOnClose}
+        onSave={mockOnSave}
+        existingContact={pendingAuthContact}
+        onMessageContact={onMessageContact}
+      />
+    );
+
+    const pendingBtn = await screen.findByTestId('contact-message-btn');
+    expect(pendingBtn).toBeDisabled();
+    fireEvent.click(pendingBtn);
+    expect(onMessageContact).not.toHaveBeenCalled();
+
+    rerender(
+      <ContactDialog
+        isOpen={true}
+        onClose={mockOnClose}
+        onSave={mockOnSave}
+        existingContact={readOnlyContact}
+        onMessageContact={onMessageContact}
+      />
+    );
+
+    const readOnlyBtn = await screen.findByTestId('contact-message-btn');
+    expect(readOnlyBtn).toBeDisabled();
+    fireEvent.click(readOnlyBtn);
+    expect(onMessageContact).not.toHaveBeenCalled();
+  });
+
   it('populates pictureUrl from resolved card payload on preview/save and clears it when DID is changed manually', async () => {
     const picUrl = 'data:image/webp;base64,QUJDREVGRw==';
     vi.mocked(marketService.resolveCardRecipient).mockResolvedValue({
