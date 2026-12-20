@@ -188,22 +188,31 @@ async fn resolve_partial_sync_hints_session(
             continue;
         }
         let client = client_opt.get_or_insert_with(sync_client::create_sync_http_client);
-        match sync_client::fetch_sync_info(client, &write_url).await {
-            Ok(info) => {
-                if d.read_url.trim().is_empty() {
-                    d.read_url = info.read_url;
-                }
-                if d.drop_pub.trim().is_empty() {
-                    d.drop_pub = info.drop_pub;
+        if let Ok(info) = sync_client::fetch_sync_info(client, &write_url).await {
+            if info.revocation.is_some() {
+                d.status = "revoked".to_string();
+                continue;
+            }
+            if d.read_url.trim().is_empty() {
+                let info_read_norm = normalize_sync_url(&info.read_url);
+                if !info_read_norm.is_empty()
+                    && sync_client::validate_sync_read_url(&info_read_norm).is_ok()
+                {
+                    d.read_url = info_read_norm;
                 }
             }
-            Err(err) => {
-                log::debug!(
-                    "Failed to resolve partial PoST sync hint for {}: {}",
-                    write_url,
-                    err
-                );
+            if d.drop_pub.trim().is_empty() {
+                if let Ok(clean_dp) =
+                    crate::services::common::canonical_drop_pub_hex(&info.drop_pub)
+                {
+                    d.drop_pub = clean_dp;
+                }
             }
+        } else {
+            log::debug!(
+                "Failed to resolve partial PoST sync hint for {}",
+                crate::services::post_service::format_log_host(&write_url)
+            );
         }
     }
     raw
@@ -220,7 +229,9 @@ fn resolve_delivery_status(is_direct_contact: bool, recipient_deposited_to: usiz
 }
 
 fn is_valid_slot_hex64(slot_id: &str) -> bool {
-    slot_id.len() == 64 && slot_id.bytes().all(|b| b.is_ascii_hexdigit())
+    slot_id.len() == 64
+        && slot_id.bytes().all(|b| b.is_ascii_hexdigit())
+        && !slot_id.bytes().all(|b| b == b'0')
 }
 
 fn salt_cache_key(write_url: &str, slot_hex64: &str) -> String {
@@ -733,38 +744,37 @@ pub(super) async fn try_follow_post_410_relocation(
     sync_client::validate_sync_read_url(&rep.read_url).ok()?;
     sync_client::verify_revocation_notice(notice, &old_pub, &old_target.write_url).ok()?;
 
-    let info = sync_client::fetch_sync_info(client, &rep.write_url)
-        .await
-        .ok()?;
-    if info.revocation.is_some()
-        || !crate::services::sync_endpoints::drop_pub_matches(&old_pub, &info.drop_pub)
-    {
+    let (new_w, new_r) = crate::services::sync_engine::verify_same_operator_relocation_live(
+        client,
+        &rep.write_url,
+        &rep.read_url,
+        &old_pub,
+    )
+    .await?;
+    if normalize_sync_url(&new_w) == normalize_sync_url(&old_target.write_url) {
         return None;
     }
 
-    // Retry at most 1 hop against replacement.write_url with the same slot_lower.
+    // Retry at most 1 hop against canonicalized replacement write URL with the same slot_lower.
     if let Some(tok) = explicit_open_token {
-        if let Ok(ok) =
-            sync_client::post_deposit(client, &rep.write_url, slot_lower, &tok, raw_entry).await
+        if let Ok(ok) = sync_client::post_deposit(client, &new_w, slot_lower, &tok, raw_entry).await
         {
-            return Some((rep.write_url.clone(), rep.read_url.clone(), ok));
+            return Some((new_w, new_r, ok));
         }
     }
-    if let Ok(Some(fresh)) = sync_client::get_post_salt(client, &rep.write_url, slot_lower).await {
+    if let Ok(Some(fresh)) = sync_client::get_post_salt(client, &new_w, slot_lower).await {
         if let Ok(ticket) = derive_personal_post_ticket(my_ed_sk, recipient_pk, &fresh.salt) {
             if let Ok(ok) =
-                sync_client::post_deposit(client, &rep.write_url, slot_lower, &ticket, raw_entry)
-                    .await
+                sync_client::post_deposit(client, &new_w, slot_lower, &ticket, raw_entry).await
             {
-                return Some((rep.write_url.clone(), rep.read_url.clone(), ok));
+                return Some((new_w, new_r, ok));
             }
         }
     }
     if let Some(tok) = card_open_token {
-        if let Ok(ok) =
-            sync_client::post_deposit(client, &rep.write_url, slot_lower, &tok, raw_entry).await
+        if let Ok(ok) = sync_client::post_deposit(client, &new_w, slot_lower, &tok, raw_entry).await
         {
-            return Some((rep.write_url.clone(), rep.read_url.clone(), ok));
+            return Some((new_w, new_r, ok));
         }
     }
     None
@@ -1141,15 +1151,17 @@ pub(crate) async fn flush_post_slots_impl(
                     let _ = state.with_session(session, |service| {
                         let mut batch = crate::state::ProfileBatchCommit::new();
                         let _ =
-                            crate::services::sync_engine::apply_verified_relocation_to_local_stores(
+                            crate::services::sync_engine::apply_verified_relocations_to_local_stores(
                                 state,
                                 service,
                                 password,
-                                &target.write_url,
-                                &target.read_url,
-                                &new_w,
-                                &new_r,
-                                &target.drop_pub,
+                                &[crate::services::sync_engine::VerifiedRelocation {
+                                    old_write_url: target.write_url.clone(),
+                                    old_read_url: target.read_url.clone(),
+                                    new_write_url: new_w.clone(),
+                                    new_read_url: new_r.clone(),
+                                    drop_pub: target.drop_pub.clone(),
+                                }],
                                 flush_ctx.now_secs,
                                 &mut batch,
                             );
@@ -2042,15 +2054,7 @@ pub async fn accept_wot_handshake_impl(
     };
 
     if send_return_handshake && trust_level >= 1 {
-        send_wot_handshake_via_post_with_session(
-            &session,
-            sender_did,
-            1,
-            false,
-            pw,
-            state,
-        )
-        .await
+        send_wot_handshake_via_post_with_session(&session, sender_did, 1, false, pw, state).await
     } else {
         Ok(FrontendPostDepositResult {
             deposited_to: 0,
@@ -2085,8 +2089,18 @@ pub async fn start_message_thread_via_post_impl(
     let recipient_ed_pk = validated_recipient.public_key();
     let now_secs = sync_client::current_unix_timestamp();
     let clean_text = text.trim().to_string();
+    let resolved_hint_syncs =
+        sanitize_hint_descriptors_for_outbox(&recipient_syncs, humoco_market::MAX_CARD_DROPS);
+    let resolved_hint_syncs = if resolved_hint_syncs
+        .iter()
+        .any(|d| d.read_url.trim().is_empty() || d.drop_pub.trim().is_empty())
+    {
+        resolve_partial_sync_hints_session(resolved_hint_syncs).await
+    } else {
+        resolved_hint_syncs
+    };
     let recipient_syncs = sanitize_untrusted_frontend_sync_descriptors(
-        &recipient_syncs,
+        &resolved_hint_syncs,
         humoco_market::MAX_CARD_DROPS,
     );
 
@@ -2158,7 +2172,7 @@ pub async fn start_message_thread_via_post_impl(
         container_bytes,
         now_secs,
         None,
-        recipient_syncs.clone(),
+        resolved_hint_syncs.clone(),
     )?;
     let target_tag16 = post_state
         .outbox_entries
@@ -2404,8 +2418,18 @@ pub async fn send_payment_request_via_post_impl(
     let recipient_ed_pk = validated_recipient.public_key();
     let now_secs = sync_client::current_unix_timestamp();
 
+    let raw_hint_syncs =
+        sanitize_hint_descriptors_for_outbox(&recipient_syncs, humoco_market::MAX_CARD_DROPS);
+    let resolved_hint_syncs = if raw_hint_syncs
+        .iter()
+        .any(|d| d.read_url.trim().is_empty() || d.drop_pub.trim().is_empty())
+    {
+        resolve_partial_sync_hints_session(raw_hint_syncs).await
+    } else {
+        raw_hint_syncs
+    };
     let mut clean_syncs = sanitize_untrusted_frontend_sync_descriptors(
-        &recipient_syncs,
+        &resolved_hint_syncs,
         humoco_market::MAX_CARD_DROPS,
     );
     if clean_syncs.is_empty() {
@@ -2515,6 +2539,11 @@ pub async fn send_payment_request_via_post_impl(
         "payment request",
     )?;
 
+    let queued_target_syncs = if !resolved_hint_syncs.is_empty() {
+        resolved_hint_syncs.clone()
+    } else {
+        clean_syncs.clone()
+    };
     super::enqueue_post_envelope_with_target(
         &mut post_state,
         &signing_ctx.identity.user_id,
@@ -2528,7 +2557,7 @@ pub async fn send_payment_request_via_post_impl(
         container_bytes,
         now_secs,
         None,
-        clean_syncs.clone(),
+        queued_target_syncs,
     )?;
 
     let target_tag16 = post_state
@@ -2815,8 +2844,9 @@ mod unit_tests {
         );
     }
 
-    #[tokio::test]
-    async fn l6_post_deposit_410_evicts_cached_peer_post_salt() {
+    async fn run_l6_post_deposit_salt_status_case(status_code: u16) -> (bool, usize) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
@@ -2824,35 +2854,42 @@ mod unit_tests {
         let port = listener.local_addr().unwrap().port();
         let write_url = format!("http://127.0.0.1:{port}/sync.php");
         let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-
+        let deposit_hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&deposit_hits);
         let srv = tokio::spawn(async move {
             loop {
                 tokio::select! {
                     _ = &mut shutdown_rx => break,
                     accepted = listener.accept() => {
                         let Ok((mut stream, _)) = accepted else { break; };
+                        let hits_conn = Arc::clone(&hits_srv);
                         tokio::spawn(async move {
                             let mut buf = [0u8; 4096];
                             let n = stream.read(&mut buf).await.expect("read mock post request");
                             assert!(n > 0, "expected non-empty HTTP request");
-                            let body = r#"{"error":"sync endpoint revoked"}"#;
+                            let head = String::from_utf8_lossy(&buf[..n]);
+                            let first_line = head.lines().next().unwrap_or("");
+                            if first_line.starts_with("POST ") && first_line.contains("post_deposit") {
+                                hits_conn.fetch_add(1, Ordering::SeqCst);
+                            }
+                            let (reason, body) = if status_code == 410 {
+                                ("410 Gone", r#"{"error":"sync endpoint revoked"}"#)
+                            } else {
+                                ("500 Internal Server Error", r#"{"error":"transient"}"#)
+                            };
                             let resp = format!(
-                                "HTTP/1.1 410 Gone\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                                "HTTP/1.1 {reason}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
                                 body.len(),
                                 body
                             );
-                            stream
-                                .write_all(resp.as_bytes())
-                                .await
-                                .expect("write mock 410 response");
+                            stream.write_all(resp.as_bytes()).await.expect("write mock response");
                         });
                     }
                 }
             }
         });
-
         let dir_guard = crate::services::fs_helpers::TempDirGuard(
-            crate::test_support::temp_test_dir("l6_salt_evict"),
+            crate::test_support::temp_test_dir("l6_salt_status"),
         );
         let pw = "StrongPassword123!";
         let svc = crate::test_support::setup_test_app(
@@ -2864,10 +2901,8 @@ mod unit_tests {
         let bob_sk = ed25519_dalek::SigningKey::from_bytes(&[0xB2u8; 32]);
         let bob_did = human_money_core::crypto::create_user_id(&bob_sk.verifying_key()).unwrap();
         let slot_lower = hex::encode(bob_sk.verifying_key().as_bytes());
-        let drop_pub = hex::encode([0xD4u8; 32]);
         let cache_key = super::salt_cache_key(&write_url, &slot_lower);
         let now_secs = crate::sync_client::current_unix_timestamp();
-
         let state = crate::test_support::create_test_state(svc);
         let session = state
             .authorize_session(crate::state::RequiredAccess::Full, Some(pw))
@@ -2890,32 +2925,30 @@ mod unit_tests {
                 Some(pw),
             )
             .unwrap();
-            let bob_sync = humoco_market::DropDescriptor {
-                write_url: write_url.clone(),
-                read_url: format!("http://127.0.0.1:{port}/d"),
-                slot_id: Some(slot_lower.clone()),
-                drop_pub,
-            };
             let mut outbox_state = crate::state::StoredPostState::default();
-            let sealed_box = humoco_market::PostBoxEntry {
-                ephemeral_pk: [0x11; 32],
-                msg_nonce: [0x22; 24],
-                tag16: [0x33; 16],
-                ciphertext: vec![0xAAu8; 4_096],
-            };
             outbox_state
                 .outbox_entries
                 .push(crate::state::PostOutboxEntry {
-                    msg_id: "msg-410-evict".to_string(),
-                    recipient_did: bob_did.clone(),
+                    msg_id: format!("msg-{status_code}-salt"),
+                    recipient_did: bob_did,
                     tag16_hex: hex::encode([0x33u8; 16]),
                     bundle_id: None,
                     message_class: crate::state::OutboxMessageClass::Control,
-                    entry: sealed_box,
+                    entry: humoco_market::PostBoxEntry {
+                        ephemeral_pk: [0x11; 32],
+                        msg_nonce: [0x22; 24],
+                        tag16: [0x33; 16],
+                        ciphertext: vec![0xAAu8; 4_096],
+                    },
                     created_at: now_secs,
                     deposited_server_count: 0,
                     target_open_token_b64: None,
-                    target_syncs: vec![bob_sync],
+                    target_syncs: vec![humoco_market::DropDescriptor {
+                        write_url,
+                        read_url: format!("http://127.0.0.1:{port}/d"),
+                        slot_id: Some(slot_lower),
+                        drop_pub: hex::encode([0xD4u8; 32]),
+                    }],
                 });
             crate::state::save_store(
                 &mut s,
@@ -2925,7 +2958,6 @@ mod unit_tests {
             )
             .unwrap();
         }
-
         let mut post_state = state
             .with_session_required(&session, "sess", |s| {
                 crate::services::post_service::load_post_state_with_service(s, Some(pw))
@@ -2935,18 +2967,68 @@ mod unit_tests {
             super::flush_post_slots_impl(&state, &session, &mut post_state, None, &[], Some(pw))
                 .await;
         assert_eq!(outcome.deposited_to, 0);
-
         let after_cache: crate::state::StoredPostPollCache = state
             .with_session_required(&session, "sess", |s| {
                 crate::services::post_service::load_post_poll_cache_with_service(s, Some(pw))
             })
             .unwrap();
+        let retained = after_cache.peer_post_salt_cache.contains_key(&cache_key);
+        let hits = deposit_hits.load(Ordering::SeqCst);
+        shutdown_tx.send(()).expect("l6 salt shutdown signal");
+        srv.await.expect("l6 salt server join");
+        (retained, hits)
+    }
+
+    #[tokio::test]
+    async fn l6_post_deposit_410_evicts_cached_peer_post_salt() {
+        let (retained, hits) = run_l6_post_deposit_salt_status_case(410).await;
+        assert_eq!(hits, 1, "expected exactly one POST ?post_deposit attempt");
         assert!(
-            !after_cache.peer_post_salt_cache.contains_key(&cache_key),
+            !retained,
             "L6: HTTP 410 on post_deposit must evict stale cached peer_post_salt"
         );
+    }
 
-        shutdown_tx.send(()).expect("l6 salt evict shutdown signal");
-        srv.await.expect("l6 salt evict server join");
+    #[tokio::test]
+    async fn l6_post_deposit_500_preserves_cached_peer_post_salt() {
+        let (retained, hits) = run_l6_post_deposit_salt_status_case(500).await;
+        assert_eq!(hits, 1, "expected exactly one POST ?post_deposit attempt");
+        assert!(
+            retained,
+            "HTTP 500 transient failure must preserve cached peer_post_salt"
+        );
+    }
+
+    #[test]
+    fn is_valid_slot_hex64_rejects_all_zero_and_malformed_slots() {
+        assert!(super::is_valid_slot_hex64(&"a1".repeat(32)));
+        assert!(!super::is_valid_slot_hex64(&"0".repeat(64)));
+        assert!(!super::is_valid_slot_hex64(&"a1".repeat(31)));
+        assert!(!super::is_valid_slot_hex64(&"g1".repeat(32)));
+    }
+
+    #[test]
+    fn sanitize_hint_descriptors_for_outbox_keeps_partial_https_hint_and_rejects_zero_slot() {
+        let valid_slot = crate::test_support::test_ed25519_pub_hex(0xab);
+        let valid_partial = crate::models::FrontendSyncDescriptor {
+            write_url: "https://hint.example/sync.php".to_string(),
+            read_url: String::new(),
+            drop_pub: String::new(),
+            slot_id: Some(valid_slot.clone()),
+            status: "active".to_string(),
+            ..Default::default()
+        };
+        let zero_slot = crate::models::FrontendSyncDescriptor {
+            write_url: "https://zero.example/sync.php".to_string(),
+            read_url: String::new(),
+            drop_pub: String::new(),
+            slot_id: Some("0".repeat(64)),
+            status: "active".to_string(),
+            ..Default::default()
+        };
+        let sanitized = super::sanitize_hint_descriptors_for_outbox(&[valid_partial, zero_slot], 4);
+        assert_eq!(sanitized.len(), 1);
+        assert_eq!(sanitized[0].write_url, "https://hint.example/sync.php");
+        assert_eq!(sanitized[0].slot_id.as_deref(), Some(valid_slot.as_str()));
     }
 }

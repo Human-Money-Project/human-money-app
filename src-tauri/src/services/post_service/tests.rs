@@ -6942,7 +6942,7 @@ async fn emergency_qr_rotation_revokes_old_token_and_enforces_cooldown() {
         .expect("Cooldown error must carry POST_OPEN_TOKEN_COOLDOWN:<secs>");
     let remaining: u64 = remaining_str.parse().unwrap();
     assert!(
-        remaining >= 1 && remaining <= POST_OPEN_TOKEN_ROTATION_COOLDOWN_SECS,
+        (1..=POST_OPEN_TOKEN_ROTATION_COOLDOWN_SECS).contains(&remaining),
         "unexpected remaining cooldown: {}",
         remaining
     );
@@ -8063,42 +8063,172 @@ fn club_slot_discovery_supports_multi_hint_vec_roundtrip() {
 }
 
 #[tokio::test]
-async fn try_follow_post_410_relocation_rejects_forged_drop_pub() {
+async fn try_follow_post_410_relocation_accepts_valid_1hop_and_rejects_single_faults() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let client = crate::sync_client::create_sync_http_client();
+    let admin_sk = ed25519_dalek::SigningKey::from_bytes(&[0x44; 32]);
+    let drop_pub = hex::encode(admin_sk.verifying_key().as_bytes());
+    let slot_lower = "11".repeat(32);
+    let rep_server = MockSyncServer::start("d-rep".to_string(), drop_pub.clone()).await;
+    let rep_write = format!("{}/sync.php", rep_server.base_url);
+    let rep_read = format!("{}/d-rep", rep_server.base_url);
+    let old_write = "http://127.0.0.1:1/old/sync.php".to_string();
     let old_target = humoco_market::DropDescriptor {
-        write_url: "https://old.example/sync".to_string(),
-        read_url: "https://old.example/d".to_string(),
-        slot_id: Some("11".repeat(32)),
-        drop_pub: "aa".repeat(32),
-    };
-    let forged = crate::sync_client::SyncRevocationNotice {
-        drop_pub: "ff".repeat(32), // forged mismatch!
-        write_url: "https://old.example/sync".to_string(),
-        issued_at: 1_750_000_000,
-        effective_at: 1_750_000_000,
-        reason: Some("hijack".to_string()),
-        replacement: Some(crate::sync_client::SyncReplacementTarget {
-            write_url: "https://evil.example/sync".to_string(),
-            read_url: "https://evil.example/d".to_string(),
-            drop_pub: "aa".repeat(32),
-        }),
-        signature: "00".repeat(64),
+        write_url: old_write.clone(),
+        read_url: "http://127.0.0.1:1/old/d".to_string(),
+        slot_id: Some(slot_lower.clone()),
+        drop_pub: drop_pub.clone(),
     };
     let sk = ed25519_dalek::SigningKey::from_bytes(&[0x33; 32]);
     let pk = sk.verifying_key();
-    let res = super::outbox::try_follow_post_410_relocation(
+    let open_tok = [0x01; 16];
+    rep_server.post_acls.lock().unwrap().insert(
+        slot_lower.clone(),
+        crate::test_support::MockPostAcl {
+            ticket_hashes: vec![],
+            open_token_hashes: vec![hex::encode(humoco_market::hash_post_ticket_16(&open_tok))],
+            salt_b64: base64::Engine::encode(
+                &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                [0x55u8; 16],
+            ),
+        },
+    );
+    let raw_entry = humoco_market::encode_post_box_entry(&humoco_market::PostBoxEntry {
+        ephemeral_pk: [0x22; 32],
+        msg_nonce: [0x33; 24],
+        tag16: [0x44; 16],
+        ciphertext: vec![0xAA; 4_096],
+    })
+    .unwrap();
+    let valid_notice = crate::sync_client::sign_revocation_notice(
+        &admin_sk,
+        &old_write,
+        1_750_000_000,
+        1_750_000_000,
+        Some("moved".to_string()),
+        Some(crate::sync_client::SyncReplacementTarget {
+            write_url: rep_write.clone(),
+            read_url: rep_read.clone(),
+            drop_pub: drop_pub.clone(),
+        }),
+    )
+    .unwrap();
+    // Positive baseline: valid signed notice + live replacement server succeeds in 1 hop.
+    let ok = super::outbox::try_follow_post_410_relocation(
         &client,
         &old_target,
-        &forged,
-        &"11".repeat(32),
-        None,
+        &valid_notice,
+        &slot_lower,
+        Some(open_tok),
         None,
         &sk,
         &pk,
-        &[0x01; 16],
+        &raw_entry,
     )
     .await;
-    assert!(res.is_none(), "forged drop_pub 410 notice must be rejected");
+    let (new_w, new_r, _) = ok.expect("valid signed 1-hop 410 relocation must succeed");
+    assert_eq!(new_w, rep_write);
+    assert_eq!(new_r, rep_read);
+
+    // Fault 1: forged drop_pub on notice.
+    let mut forged = valid_notice.clone();
+    forged.drop_pub = "ff".repeat(32);
+    assert!(super::outbox::try_follow_post_410_relocation(
+        &client,
+        &old_target,
+        &forged,
+        &slot_lower,
+        Some(open_tok),
+        None,
+        &sk,
+        &pk,
+        &raw_entry
+    )
+    .await
+    .is_none());
+
+    // Fault 2: self-redirect to same normalized write URL.
+    let mut self_redir = valid_notice.clone();
+    self_redir.replacement.as_mut().unwrap().write_url = old_write.clone();
+    assert!(super::outbox::try_follow_post_410_relocation(
+        &client,
+        &old_target,
+        &self_redir,
+        &slot_lower,
+        Some(open_tok),
+        None,
+        &sk,
+        &pk,
+        &raw_entry
+    )
+    .await
+    .is_none());
+
+    // Fault 3: replacement server reports itself revoked in ?info.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rev_port = listener.local_addr().unwrap().port();
+    let rev_write = format!("http://127.0.0.1:{rev_port}/sync.php");
+    let rev_read = format!("http://127.0.0.1:{rev_port}/d");
+    let rev_notice_for_rep = crate::sync_client::sign_revocation_notice(
+        &admin_sk,
+        &rev_write,
+        1_750_000_000,
+        1_750_000_000,
+        Some("dead".to_string()),
+        None,
+    )
+    .unwrap();
+    let info_body = serde_json::json!({
+        "drop_pub": drop_pub,
+        "read_url": rev_read,
+        "channels": ["card", "wot", "backup", "post"],
+        "revocation": rev_notice_for_rep,
+    })
+    .to_string();
+    let rev_srv = tokio::spawn(async move {
+        let (mut s, _) = listener
+            .accept()
+            .await
+            .expect("accept revoked info request");
+        let mut b = [0u8; 2048];
+        let n = s.read(&mut b).await.expect("read revoked info request");
+        assert!(n > 0, "expected non-empty ?info request");
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+            info_body.len(),
+            info_body
+        );
+        s.write_all(resp.as_bytes())
+            .await
+            .expect("write revoked info");
+    });
+    let point_to_revoked = crate::sync_client::sign_revocation_notice(
+        &admin_sk,
+        &old_write,
+        1_750_000_000,
+        1_750_000_000,
+        Some("moved".to_string()),
+        Some(crate::sync_client::SyncReplacementTarget {
+            write_url: rev_write,
+            read_url: rev_read,
+            drop_pub,
+        }),
+    )
+    .unwrap();
+    assert!(super::outbox::try_follow_post_410_relocation(
+        &client,
+        &old_target,
+        &point_to_revoked,
+        &slot_lower,
+        Some(open_tok),
+        None,
+        &sk,
+        &pk,
+        &raw_entry
+    )
+    .await
+    .is_none());
+    rev_srv.abort();
 }
 
 fn render_test_standard_toml(
@@ -8146,11 +8276,17 @@ async fn incoming_contact_payment_standard_hash_mismatch_surfaces_banner_and_ack
         human_money_core::test_utils::create_custom_standard(&base_def, |s| {
             s.immutable.blueprint.unit = "OldTaler".to_string();
         });
-    assert_eq!(stale_def.immutable.identity.uuid, base_def.immutable.identity.uuid);
+    assert_eq!(
+        stale_def.immutable.identity.uuid,
+        base_def.immutable.identity.uuid
+    );
     assert_ne!(stale_hash, base_hash);
     let stale_toml = render_test_standard_toml(base_toml, &stale_def);
     let mut alice_std_map = HashMap::new();
-    alice_std_map.insert(stale_def.immutable.identity.uuid.clone(), stale_toml.clone());
+    alice_std_map.insert(
+        stale_def.immutable.identity.uuid.clone(),
+        stale_toml.clone(),
+    );
 
     let local_id = {
         let mut s = fix.alice_state.service.lock().unwrap();
@@ -8212,15 +8348,10 @@ async fn incoming_contact_payment_standard_hash_mismatch_surfaces_banner_and_ack
         dep_res
     );
 
-    let bob_sync1 = sync_post_channels_impl(
-        None,
-        None,
-        None,
-        Some(password.to_string()),
-        &fix.bob_state,
-    )
-    .await
-    .unwrap();
+    let bob_sync1 =
+        sync_post_channels_impl(None, None, None, Some(password.to_string()), &fix.bob_state)
+            .await
+            .unwrap();
     assert_eq!(bob_sync1.imported_payments, 0);
     assert_eq!(bob_sync1.new_unsupported_messages, 1);
     assert!(
@@ -8236,17 +8367,21 @@ async fn incoming_contact_payment_standard_hash_mismatch_surfaces_banner_and_ack
         "payment_standard_mismatch"
     );
     assert_eq!(summary.unsupported_messages[0].sender_did, fix.alice_did);
+    assert!(
+        fix.server_b
+            .post_boxes
+            .lock()
+            .unwrap()
+            .values()
+            .all(|v| v.is_empty()),
+        "standard mismatch message must be ACKed and deleted off Postbox"
+    );
 
     // Server box must be ACKed so subsequent polls do not enter a 90-day retry loop.
-    let bob_sync2 = sync_post_channels_impl(
-        None,
-        None,
-        None,
-        Some(password.to_string()),
-        &fix.bob_state,
-    )
-    .await
-    .unwrap();
+    let bob_sync2 =
+        sync_post_channels_impl(None, None, None, Some(password.to_string()), &fix.bob_state)
+            .await
+            .unwrap();
     assert_eq!(bob_sync2.imported_payments, 0);
     assert_eq!(bob_sync2.new_unsupported_messages, 0);
     assert!(bob_sync2.errors.is_empty());
@@ -8265,11 +8400,10 @@ async fn incoming_contact_payment_missing_standard_retries_and_imports_once_inst
         )
         .unwrap();
     let custom_uuid = "99999999-8888-4777-8666-555555555555";
-    let (custom_def, _) =
-        human_money_core::test_utils::create_custom_standard(&base_def, |s| {
-            s.immutable.identity.uuid = custom_uuid.to_string();
-            s.immutable.blueprint.unit = "CustomTaler".to_string();
-        });
+    let (custom_def, _) = human_money_core::test_utils::create_custom_standard(&base_def, |s| {
+        s.immutable.identity.uuid = custom_uuid.to_string();
+        s.immutable.blueprint.unit = "CustomTaler".to_string();
+    });
     let custom_toml = render_test_standard_toml(base_toml, &custom_def);
     let mut custom_std_map = HashMap::new();
     custom_std_map.insert(custom_uuid.to_string(), custom_toml.clone());
@@ -8335,23 +8469,22 @@ async fn incoming_contact_payment_missing_standard_retries_and_imports_once_inst
     );
 
     // Poll 1: missing standard -> RetryLater, stays un-ACKed on server, NOT pushed to unsupported_messages
-    let bob_sync1 = sync_post_channels_impl(
-        None,
-        None,
-        None,
-        Some(password.to_string()),
-        &fix.bob_state,
-    )
-    .await
-    .unwrap();
+    let bob_sync1 =
+        sync_post_channels_impl(None, None, None, Some(password.to_string()), &fix.bob_state)
+            .await
+            .unwrap();
     assert_eq!(bob_sync1.imported_payments, 0);
     assert_eq!(bob_sync1.new_unsupported_messages, 0);
     assert!(
-        !bob_sync1.errors.is_empty(),
-        "missing standard must report a retryable error"
+        !bob_sync1.errors.is_empty()
+            && bob_sync1
+                .errors
+                .iter()
+                .any(|e| e.contains(custom_uuid) || e.to_ascii_lowercase().contains("standard")),
+        "missing standard must report a retryable standard error: {:?}",
+        bob_sync1.errors
     );
-    let summary1 =
-        get_post_inbox_summary_impl(Some(password.to_string()), &fix.bob_state).unwrap();
+    let summary1 = get_post_inbox_summary_impl(Some(password.to_string()), &fix.bob_state).unwrap();
     assert!(summary1.unsupported_messages.is_empty());
 
     // Poll 2: once missing standard is installed/provided, payment auto-imports cleanly
@@ -8367,4 +8500,161 @@ async fn incoming_contact_payment_missing_standard_retries_and_imports_once_inst
     assert_eq!(bob_sync2.imported_payments, 1, "bob_sync2: {:?}", bob_sync2);
     assert_eq!(bob_sync2.new_unsupported_messages, 0);
     assert!(bob_sync2.errors.is_empty());
+}
+
+#[test]
+fn format_error_preview_masks_did_key_and_drop_data_dir() {
+    let raw = vec![
+        "Peer did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK failed at https://box.example/d-0123abcd9876/inbox".to_string(),
+    ];
+    let preview = super::format_error_preview(&raw, 3, 240);
+    assert!(
+        preview.contains("did:key:…ta2doK"),
+        "DID must keep only redacted tail: {preview}"
+    );
+    assert!(
+        !preview.contains("z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"),
+        "full DID must be scrubbed: {preview}"
+    );
+    assert!(
+        preview.contains("/d-***"),
+        "drop data dir hex path must be redacted: {preview}"
+    );
+    assert!(
+        !preview.contains("0123abcd9876"),
+        "raw drop data dir hex must be scrubbed: {preview}"
+    );
+}
+
+#[tokio::test]
+async fn incoming_non_contact_payment_standard_hash_mismatch_surfaces_banner_and_acks() {
+    let dir_guard = TempDirGuard(temp_test_dir("nc_std_hash_mismatch"));
+    let pw = "StrongPassword123!";
+    let (anna_state, anna_did, _srv_a, _, _, elena_state, elena_did, srv_b, _, drop_b) =
+        setup_plan07_two_peers_on_separate_servers(&dir_guard.0, pw).await;
+    setup_3hop_wot_for_sender(&elena_state, &anna_did, pw);
+    upload_own_post_acl_for_test(&anna_state, pw).await;
+    upload_own_post_acl_for_test(&elena_state, pw).await;
+    store_peer_card_with_sync(
+        &anna_state,
+        &elena_state,
+        &elena_did,
+        vec![drop_b],
+        None,
+        pw,
+    );
+
+    let l2_srv = spawn_plan07_online_lock_server(&anna_state, 68, pw).await;
+    {
+        let mut s = elena_state.service.lock().unwrap();
+        s.update_l2_anchor_manifest(l2_srv.manifest.clone(), Some(pw))
+            .unwrap();
+    }
+
+    let base_toml = human_money_core::BUILTIN_FREETALER_V1_TOML;
+    let (base_def, _) =
+        human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(
+            base_toml,
+        )
+        .unwrap();
+    let (stale_def, _) = human_money_core::test_utils::create_custom_standard(&base_def, |s| {
+        s.immutable.blueprint.unit = "OldNcTaler".to_string();
+    });
+    let stale_toml = render_test_standard_toml(base_toml, &stale_def);
+    let mut anna_std_map = HashMap::new();
+    anna_std_map.insert(
+        stale_def.immutable.identity.uuid.clone(),
+        stale_toml.clone(),
+    );
+
+    let local_id = {
+        let mut s = anna_state.service.lock().unwrap();
+        let voucher = s
+            .create_new_voucher(
+                &stale_toml,
+                human_money_core::NewVoucherData {
+                    creator_profile: human_money_core::models::profile::PublicProfile {
+                        id: Some(anna_did.clone()),
+                        first_name: Some("Anna".to_string()),
+                        ..Default::default()
+                    },
+                    nominal_value: human_money_core::models::voucher::ValueDefinition {
+                        amount: "25".to_string(),
+                        unit: "OldNcTaler".to_string(),
+                        ..Default::default()
+                    },
+                    validity_duration: Some("P1M".to_string()),
+                    non_redeemable_test_voucher: true,
+                    collateral: None,
+                    layer2_anchor: Some(l2_srv.anchor_id),
+                    required_signatures: std::collections::BTreeMap::new(),
+                },
+                Some(pw),
+            )
+            .unwrap();
+        human_money_core::Wallet::calculate_local_instance_id(&voucher, &anna_did).unwrap()
+    };
+
+    let bundle_res = crate::services::transfer_service::create_transfer_bundle_impl(
+        None,
+        elena_did.clone(),
+        vec![crate::models::FrontendSourceTransfer {
+            local_instance_id: local_id,
+            amount_to_send: "10".to_string(),
+        }],
+        Some("Old nc standard test".to_string()),
+        Some("Anna".to_string()),
+        anna_std_map,
+        Some(false),
+        Some(false),
+        None,
+        Some(pw.to_string()),
+        &anna_state,
+    )
+    .await
+    .unwrap();
+    let dep =
+        deposit_transfer_to_post_impl(bundle_res.bundle_id, Some(pw.to_string()), &anna_state)
+            .await
+            .unwrap();
+    assert_eq!(dep.deposited_to, 1);
+
+    let sync1 = sync_post_channels_impl(None, None, None, Some(pw.to_string()), &elena_state)
+        .await
+        .unwrap();
+    assert_eq!(sync1.imported_payments, 0);
+    assert_eq!(
+        sync1.new_unsupported_messages,
+        1,
+        "sync1={sync1:?} l2_reqs={} boxes_left={} summary={:?}",
+        l2_srv
+            .lock_req_count
+            .load(std::sync::atomic::Ordering::SeqCst),
+        srv_b
+            .post_boxes
+            .lock()
+            .unwrap()
+            .values()
+            .map(|v| v.len())
+            .sum::<usize>(),
+        get_post_inbox_summary_impl(Some(pw.to_string()), &elena_state)
+            .unwrap()
+            .pending_non_contact_payments
+            .len()
+    );
+    let summary = get_post_inbox_summary_impl(Some(pw.to_string()), &elena_state).unwrap();
+    assert_eq!(summary.unsupported_messages.len(), 1);
+    assert_eq!(
+        summary.unsupported_messages[0].payload_type,
+        "payment_standard_mismatch"
+    );
+    assert!(
+        srv_b
+            .post_boxes
+            .lock()
+            .unwrap()
+            .values()
+            .all(|v| v.is_empty()),
+        "non-contact standard mismatch must be ACKed off Postbox"
+    );
 }

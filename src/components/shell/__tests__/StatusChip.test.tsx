@@ -6,6 +6,7 @@ import { marketService } from '../../../services/marketService';
 import { integrityService } from '../../../services/integrityService';
 import { postService } from '../../../services/postService';
 import { settingsService } from '../../../services/settingsService';
+import type { FrontendMyMarketProfile, FrontendPostSyncResult, ProofOfDoubleSpendSummary } from '../../../types';
 import { APP_EVENTS, emitAppEvent } from '../../../utils/appEvents';
 import { notifySyncStatusUpdated } from '../../../utils/syncEvents';
 import { rateLimitManager } from '../../../sync/rateLimitManager';
@@ -13,6 +14,16 @@ import { rateLimitManager } from '../../../sync/rateLimitManager';
 vi.mock('../../../services/backupService');
 vi.mock('../../../services/marketService');
 vi.mock('../../../services/integrityService');
+vi.mock('../../../services/settingsService', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../../../services/settingsService')>();
+    return {
+        ...actual,
+        settingsService: {
+            ...actual.settingsService,
+            getLockProtectionOverview: vi.fn(),
+        },
+    };
+});
 vi.mock('../../../services/postService', () => ({
     postService: {
         syncPostChannels: vi.fn().mockResolvedValue(undefined),
@@ -77,12 +88,71 @@ describe('StatusChip Component', () => {
         hasAuthorizedSyncBackupTarget: true,
     };
 
+    const emptyMarketProfile: FrontendMyMarketProfile = {
+        profile: { id: 'did:key:z6MkAliceTest' },
+        visibility: {
+            name: 'nobody',
+            organization: 'nobody',
+            community: 'nobody',
+            city: 'nobody',
+            url: 'nobody',
+            picture: 'nobody',
+            street: 'nobody',
+            email: 'nobody',
+            phone: 'nobody',
+            coordinates: 'nobody',
+            gender: 'nobody',
+        },
+        skills: [],
+        ads: [],
+        maxHops: 2,
+        allowInquiries: false,
+        published: false,
+        qrIsPartial: false,
+    };
+
+    const emptyPostSync: FrontendPostSyncResult = {
+        uploadedTo: 0,
+        polledSyncs: 0,
+        importedPayments: 0,
+        importedReceipts: 0,
+        importedSignatures: 0,
+        newSignRequests: 0,
+        newWotHandshakes: 0,
+        newMessageThreads: 0,
+        newThreadMessages: 0,
+        prunedBoxes: 0,
+        errors: [],
+    };
+
+    const makeConflict = (
+        overrides: Partial<ProofOfDoubleSpendSummary> & { proofId: string },
+    ): ProofOfDoubleSpendSummary => ({
+        offenderId: 'did:key:z6MkOffender',
+        forkPointPrevHash: '00'.repeat(32),
+        reportTimestamp: '2026-12-01T00:00:00Z',
+        localOverride: false,
+        endorsementCount: 0,
+        conflictRole: 'victim',
+        isTestVoucher: false,
+        ...overrides,
+    });
+
     beforeEach(() => {
         vi.clearAllMocks();
         vi.mocked(integrityService.getDoubleSpendConflicts).mockResolvedValue([]);
-        vi.mocked(marketService.getMyMarketProfile).mockResolvedValue(undefined as never);
+        vi.mocked(marketService.getMyMarketProfile).mockResolvedValue(emptyMarketProfile);
         vi.mocked(marketService.syncMarketChannels).mockReset();
-        vi.mocked(postService.syncPostChannels).mockResolvedValue(undefined as never);
+        vi.mocked(postService.syncPostChannels).mockResolvedValue(emptyPostSync);
+        vi.mocked(settingsService.getLockProtectionOverview).mockResolvedValue({
+            status: 'none',
+            readyTrustedCount: 0,
+            servers: [],
+            hasOfflineCachedAnchor: false,
+            unresolvedIntentsCount: 0,
+            pendingRestoreReconciliation: false,
+            expectedSource: 'none',
+        });
     });
 
     it('renders "Alles in Ordnung" when backup, sync, and voucher protection are healthy', async () => {
@@ -234,7 +304,7 @@ describe('StatusChip Component', () => {
             lastSyncAt: Math.floor(Date.now() / 1000),
         });
         vi.mocked(integrityService.getDoubleSpendConflicts).mockResolvedValue([
-            { proofId: 'proof-1' } as never,
+            makeConflict({ proofId: 'proof-1' }),
         ]);
 
         render(<StatusChip />);
@@ -373,8 +443,8 @@ describe('StatusChip Component', () => {
             lastSyncAt: Math.floor(Date.now() / 1000),
         });
         vi.mocked(integrityService.getDoubleSpendConflicts).mockResolvedValue([
-            { proofId: 'witness-1', conflictRole: 'witness' } as never,
-            { proofId: 'override-1', conflictRole: 'victim', localOverride: 'dismissed' } as never,
+            makeConflict({ proofId: 'witness-1', conflictRole: 'witness' }),
+            makeConflict({ proofId: 'override-1', conflictRole: 'victim', localOverride: true }),
         ]);
 
         render(<StatusChip />);
@@ -386,7 +456,7 @@ describe('StatusChip Component', () => {
         fireEvent.click(screen.getByTestId('status-chip-button'));
         const protRow = screen.getByTestId('status-chip-row-protection');
         expect(mockNavigateToSettingsSection).not.toHaveBeenCalled();
-        fireEvent.click(within(protRow).getByRole('button', { name: 'Schutz prüfen' }));
+        fireEvent.click(within(protRow).getByRole('button', { name: 'Prüfen' }));
         expect(mockNavigateToSettingsSection).toHaveBeenCalledWith('network');
     });
 

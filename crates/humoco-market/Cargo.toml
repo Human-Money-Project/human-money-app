@@ -34,3 +34,11 @@ flate2 = "1"
 [dev-dependencies]
 proptest = "1.11"
 human_money_core = { path = "../../../human-money-core", features = ["test-utils"] }
+
+[profile.mutants]
+inherits = "test"
+debug = 0
+opt-level = 0
+
+[profile.mutants.package."*"]
+opt-level = 2

@@ -10,16 +10,18 @@ pub(crate) use admin::sync_channel_members_impl;
 pub use admin::{
     complete_own_sync_relocation_impl, compute_admin_sync_members_with_stats,
     compute_channel_members_hash, delete_sync_admin_impl, finalize_sync_setup_impl,
-    get_sync_admin_status_impl, prepare_sync_setup_impl,
-    prepare_sync_setup_with_base_url_impl, revoke_own_sync_server_impl, test_sync_connection_impl,
-    update_sync_admin_config_impl,
+    get_sync_admin_status_impl, prepare_sync_setup_impl, prepare_sync_setup_with_base_url_impl,
+    revoke_own_sync_server_impl, test_sync_connection_impl, update_sync_admin_config_impl,
 };
 pub(crate) use card_sync::probe_contact_syncs_with_session;
 pub use card_sync::{
     discover_available_syncs_impl, probe_contact_syncs_impl, set_selected_upload_syncs_impl,
     set_selected_upload_syncs_with_options_impl,
 };
-pub(crate) use channel_reader::apply_verified_relocation_to_local_stores;
+pub(crate) use channel_reader::{
+    apply_verified_relocations_to_local_stores, record_public_sync_reachability_in_service,
+    verify_same_operator_relocation_live, VerifiedRelocation,
+};
 pub use channel_reader::{
     delete_public_sync_account_impl, probe_public_sync_impl, recheck_pending_public_syncs_impl,
     remove_public_sync_impl, save_public_sync_impl, save_public_sync_with_metadata_impl,
@@ -558,10 +560,7 @@ pub async fn sync_market_channels_with_options(
                         observed_at: now_secs,
                     };
                     let norm_write = normalize_sync_url(&hint.descriptor.write_url);
-                    let entry_vec = poll_cache
-                        .club_slot_discovery
-                        .entry(can_did)
-                        .or_default();
+                    let entry_vec = poll_cache.club_slot_discovery.entry(can_did).or_default();
                     let prev_vec = entry_vec.clone();
                     if let Some(existing) = entry_vec
                         .iter_mut()

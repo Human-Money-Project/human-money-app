@@ -78,6 +78,122 @@ export function showTransientSyncToast(detail: TransientSyncToastDetail): void {
     }
 }
 
+export interface SyncResultsSummary {
+    importedCards: number;
+    newAds: number;
+    importedPayments: number;
+    importedReceipts: number;
+    importedSignatures: number;
+    newSignRequests: number;
+    newWotHandshakes: number;
+    newPaymentRequests: number;
+    mktImportedWotLists: number;
+    postImportedWotLists: number;
+    totalImportedWotLists: number;
+    appliedTombstones: number;
+    newMessageThreads: number;
+    newThreadMessages: number;
+    newNonContactPayments: number;
+    newTolerancePayments: number;
+    newUnsupportedMessages: number;
+    messageOrRequestCount: number;
+    dashboardCount: number;
+    incomingPostCount: number;
+    hasUpdates: boolean;
+    hasMarketActivity: boolean;
+    skippedWifiOnly: boolean;
+    errors: string[];
+    hasQuotaExceeded: boolean;
+}
+
+export function summarizeSyncResults(
+    mkt: FrontendMarketSyncResult | null | undefined,
+    post: FrontendPostSyncResult | null | undefined,
+): SyncResultsSummary {
+    const importedCards = mkt?.importedCards ?? 0;
+    const newAds = mkt?.newAds ?? 0;
+    const mktImportedWotLists = mkt?.importedWotLists ?? 0;
+    const appliedTombstones = mkt?.appliedTombstones ?? 0;
+
+    const importedPayments = post?.importedPayments ?? 0;
+    const importedReceipts = post?.importedReceipts ?? 0;
+    const importedSignatures = post?.importedSignatures ?? 0;
+    const newSignRequests = post?.newSignRequests ?? 0;
+    const newWotHandshakes = post?.newWotHandshakes ?? 0;
+    const newPaymentRequests = post?.newPaymentRequests ?? 0;
+    const postImportedWotLists = post?.importedWotLists ?? 0;
+    const newMessageThreads = post?.newMessageThreads ?? 0;
+    const newThreadMessages = post?.newThreadMessages ?? 0;
+    const newNonContactPayments = post?.newNonContactPayments ?? 0;
+    const newTolerancePayments = post?.newTolerancePayments ?? 0;
+    const newUnsupportedMessages = post?.newUnsupportedMessages ?? 0;
+
+    const totalImportedWotLists = mktImportedWotLists + postImportedWotLists;
+    const messageOrRequestCount =
+        newPaymentRequests + newMessageThreads + newThreadMessages;
+    const dashboardCount =
+        newSignRequests +
+        newTolerancePayments +
+        newNonContactPayments +
+        newWotHandshakes;
+    const incomingPostCount =
+        importedPayments +
+        importedReceipts +
+        importedSignatures +
+        postImportedWotLists +
+        messageOrRequestCount +
+        dashboardCount +
+        newUnsupportedMessages;
+    const hasUpdates =
+        importedCards > 0 ||
+        newAds > 0 ||
+        mktImportedWotLists > 0 ||
+        appliedTombstones > 0 ||
+        incomingPostCount > 0;
+    const hasMarketActivity =
+        importedCards > 0 ||
+        newAds > 0 ||
+        mktImportedWotLists > 0 ||
+        appliedTombstones > 0 ||
+        (mkt?.polledSyncs ?? 0) > 0 ||
+        (mkt?.uploadedTo ?? 0) > 0;
+    const skippedWifiOnly = Boolean(
+        post?.skippedWifiOnly || mkt?.status === 'skippedWifiOnly',
+    );
+    const errors = [...(mkt?.errors ?? []), ...(post?.errors ?? [])];
+    const hasQuotaExceeded = errors.some((e) =>
+        /\b507\b|quota exceeded|insufficient storage/i.test(e),
+    );
+
+    return {
+        importedCards,
+        newAds,
+        importedPayments,
+        importedReceipts,
+        importedSignatures,
+        newSignRequests,
+        newWotHandshakes,
+        newPaymentRequests,
+        mktImportedWotLists,
+        postImportedWotLists,
+        totalImportedWotLists,
+        appliedTombstones,
+        newMessageThreads,
+        newThreadMessages,
+        newNonContactPayments,
+        newTolerancePayments,
+        newUnsupportedMessages,
+        messageOrRequestCount,
+        dashboardCount,
+        incomingPostCount,
+        hasUpdates,
+        hasMarketActivity,
+        skippedWifiOnly,
+        errors,
+        hasQuotaExceeded,
+    };
+}
+
 export function dispatchPostSyncEvents(res: FrontendPostSyncResult | null | undefined): {
     hasBackupChanges: boolean;
 } {

@@ -665,6 +665,7 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
                     unresolved_missing_count += 1;
                 }
                 inconclusive_count += 1;
+                unresolved_ids.insert(local_id.clone());
                 continue;
             }
             Ok(None) => {}
@@ -678,6 +679,7 @@ pub(crate) async fn reconcile_vouchers_via_static_locks(
                     break;
                 }
                 inconclusive_count += 1;
+                unresolved_ids.insert(local_id.clone());
                 continue;
             }
         }

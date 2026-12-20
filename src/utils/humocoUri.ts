@@ -12,6 +12,7 @@ import type { FrontendSyncDescriptor } from '../types/market';
 import { NON_NEGATIVE_DECIMAL_RE } from './format';
 import { normalizeGeoList } from './geoUtils';
 import { formatShortSyncUrl, isSyncListJsonUrl } from './syncUrl';
+import { isValidSlotHex64 } from './syncCapability';
 
 const POST_SLOT_ID_B64_RE = /^[A-Za-z0-9_-]{43}$/;
 const POST_OPEN_TOKEN_B64_RE = /^[A-Za-z0-9_-]{22}$/;
@@ -595,7 +596,7 @@ export function base64UrlToHex64(rawBase64?: string | null): string | undefined 
     for (let i = 0; i < 32; i++) {
       hex += binStr.charCodeAt(i).toString(16).padStart(2, '0');
     }
-    return hex;
+    return isValidSlotHex64(hex) ? hex : undefined;
   } catch {
     return undefined;
   }
@@ -630,6 +631,48 @@ export function buildContactSyncDescriptors(
 }
 
 /**
+ * Merges incoming sync descriptors into an existing contact sync list (capped at 3),
+ * deduplicating by normalized write/read URL and backfilling missing valid `slotId`s.
+ */
+export function mergeContactSyncDescriptors(
+  existing: FrontendSyncDescriptor[],
+  incoming: FrontendSyncDescriptor[],
+  maxCount = 3,
+): { merged: FrontendSyncDescriptor[]; addedCount: number } {
+  const merged = [...existing].slice(0, maxCount);
+  let addedCount = 0;
+  for (const candidate of incoming) {
+    const normWrite = (normalizeSyncUrlInput(candidate.writeUrl) || candidate.writeUrl).trim();
+    const normRead = (normalizeSyncUrlInput(candidate.readUrl) || candidate.readUrl).trim();
+    const candidateKey = (normWrite || normRead).toLowerCase();
+    if (!candidateKey) continue;
+    const duplicateIndex = merged.findIndex((d) => {
+      const existingWrite = (normalizeSyncUrlInput(d.writeUrl) || d.writeUrl).toLowerCase();
+      const existingRead = (normalizeSyncUrlInput(d.readUrl) || d.readUrl).toLowerCase();
+      return existingWrite === candidateKey || existingRead === candidateKey;
+    });
+    if (duplicateIndex >= 0) {
+      const existingEntry = merged[duplicateIndex];
+      if (!isValidSlotHex64(existingEntry.slotId) && isValidSlotHex64(candidate.slotId)) {
+        merged[duplicateIndex] = {
+          ...existingEntry,
+          slotId: candidate.slotId,
+        };
+        addedCount += 1;
+      }
+    } else if (merged.length < maxCount) {
+      merged.push({
+        ...candidate,
+        writeUrl: normWrite || candidate.writeUrl,
+        readUrl: normRead || candidate.readUrl,
+      });
+      addedCount += 1;
+    }
+  }
+  return { merged, addedCount };
+}
+
+/**
  * Extracts a supported `humoco://` deep link from raw dropped/pasted text,
  * unwrapping hard email line breaks and stripping trailing chat punctuation.
  */
@@ -639,7 +682,7 @@ export function extractHumocoDeepLink(rawText?: string | null): string | null {
   if (!trimmed) return null;
 
   const schemeMatch = trimmed.match(
-    /(?<![A-Za-z0-9/._-])(humoco:\/\/(?:recovery-reply|kit|recovery-req|card|pay|contact|sync|peer)(?=[?#\s]|$))/i
+    /(?<![A-Za-z0-9/._-])(humoco:\/\/(?:cell|recovery-reply|kit|recovery-req|card|pay|contact|sync|peer)(?=[?#\s]|$))/i
   );
   const candidate = schemeMatch?.[1]
     ? unwrapHumocoUriLines(trimmed, schemeMatch[1])

@@ -157,7 +157,7 @@ pub(super) fn parse_header<T: std::str::FromStr>(
 
 /// Reads an HTTP response body up to `max_bytes`, failing closed on oversized `Content-Length`
 /// or streaming chunks exceeding the cap.
-pub(super) async fn read_response_bytes_bounded(
+pub(crate) async fn read_response_bytes_bounded(
     mut resp: reqwest::Response,
     max_bytes: usize,
     op: &str,
@@ -192,7 +192,7 @@ pub(super) async fn read_response_bytes_bounded(
 }
 
 /// Streams a bounded HTTP response body up to `max_bytes` and parses it as JSON.
-pub(super) async fn read_response_json_bounded<T: serde::de::DeserializeOwned>(
+pub(crate) async fn read_response_json_bounded<T: serde::de::DeserializeOwned>(
     resp: reqwest::Response,
     max_bytes: usize,
     op: &str,

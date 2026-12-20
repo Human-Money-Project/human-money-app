@@ -20,7 +20,7 @@ import {
     parseDecimalToScaledBigInt,
     sumExactDecimalStrings,
 } from '../../utils/format';
-import { base64UrlToHex64, getUnsupportedPaymentRequestVersion, parseHumocoInput, parsePaymentRequest } from '../../utils/humocoUri';
+import { buildContactSyncDescriptors, getUnsupportedPaymentRequestVersion, parseHumocoInput, parsePaymentRequest } from '../../utils/humocoUri';
 import { isExactSameUserId } from '../../utils/userIdHelper';
 import { buildStandardDefinitionsToml } from './receive/receiveImportService';
 import {
@@ -826,17 +826,10 @@ export function useSendTransfer({
             dispatch({ type: 'SET_FEEDBACK', msg: '' });
             setRecipient(parsed.contact.did);
             setRecipientOpenTokenB64(parsed.contact.postOpenTokenB64 ?? null);
-            const slotId = base64UrlToHex64(parsed.contact.postSlotIdB64);
-            const contactSyncs: FrontendSyncDescriptor[] = (parsed.contact.syncUrls ?? [])
-                .slice(0, 3)
-                .map((url) => ({
-                    writeUrl: url,
-                    readUrl: '',
-                    dropPub: '',
-                    slotId,
-                    failCount: 0,
-                    status: 'unverified',
-                }));
+            const contactSyncs: FrontendSyncDescriptor[] = buildContactSyncDescriptors(
+                parsed.contact.syncUrls,
+                parsed.contact.postSlotIdB64,
+            );
             setRecipientSyncs(contactSyncs);
             return true;
         }

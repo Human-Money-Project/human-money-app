@@ -178,27 +178,63 @@ pub(crate) const BUNDLED_VOUCHER_STANDARD_ENTRIES: &[(&str, &str)] = &[(
     include_str!("../../../voucher_standards/freetaler_v1/standard.toml"),
 )];
 
+/// Single source of truth determining whether a bundled voucher standard should replace an
+/// installed/supplied definition with the same UUID:
+/// - Same immutable `logic_hash`: replace only when `bundled_revision > installed_revision`.
+/// - Different immutable `logic_hash`: replace only when both definitions are `test_only`.
+pub(crate) fn should_bundled_replace_installed(
+    installed_logic_hash: &str,
+    installed_revision: u64,
+    installed_test_only: bool,
+    bundled_logic_hash: &str,
+    bundled_revision: u64,
+    bundled_test_only: bool,
+) -> bool {
+    if installed_logic_hash == bundled_logic_hash {
+        bundled_revision > installed_revision
+    } else {
+        installed_test_only && bundled_test_only
+    }
+}
+
 /// Loads built-in (`freetaler_v1`), caller-supplied, and custom voucher standard TOMLs.
 pub(crate) fn load_all_standard_tomls(
     app: Option<&tauri::AppHandle>,
     extra: Option<&HashMap<String, String>>,
 ) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    let mut built_in_uuids = std::collections::HashSet::new();
+    let mut map: HashMap<String, String> = HashMap::new();
+    let mut bundled_meta: HashMap<String, (String, u64, bool)> = HashMap::new();
     for &(_slug, raw_toml) in BUNDLED_VOUCHER_STANDARD_ENTRIES {
-        if let Ok((std, _)) = VoucherStandardDefinition::from_toml(raw_toml) {
-            built_in_uuids.insert(std.immutable.identity.uuid.clone());
-            map.insert(std.immutable.identity.uuid, raw_toml.to_string());
+        if let Ok((std, logic_hash)) = VoucherStandardDefinition::from_toml(raw_toml) {
+            let uuid = std.immutable.identity.uuid.clone();
+            bundled_meta.insert(
+                uuid.clone(),
+                (
+                    logic_hash,
+                    std.mutable.revision,
+                    std.immutable.features.test_only,
+                ),
+            );
+            map.insert(uuid, raw_toml.to_string());
         }
     }
     #[cfg(test)]
     {
-        if let Ok((minuto_def, _)) =
+        if let Ok((minuto_def, logic_hash)) =
             VoucherStandardDefinition::from_toml(human_money_core::BUILTIN_MINUTO_V1_TOML)
         {
-            built_in_uuids.insert(minuto_def.immutable.identity.uuid.clone());
-            map.entry(minuto_def.immutable.identity.uuid)
-                .or_insert_with(|| human_money_core::BUILTIN_MINUTO_V1_TOML.to_string());
+            let uuid = minuto_def.immutable.identity.uuid.clone();
+            if let std::collections::hash_map::Entry::Vacant(e) = map.entry(uuid) {
+                bundled_meta.insert(
+                    e.key().clone(),
+                    (
+                        logic_hash,
+                        minuto_def.mutable.revision,
+                        minuto_def.immutable.features.test_only,
+                    ),
+                );
+                e.insert(human_money_core::BUILTIN_MINUTO_V1_TOML.to_string());
+            }
         }
         let reg_uuid = human_money_core::test_utils::REGULAR_TEST_STANDARD
             .0
@@ -206,17 +242,44 @@ pub(crate) fn load_all_standard_tomls(
             .identity
             .uuid
             .clone();
-        built_in_uuids.insert(reg_uuid.clone());
-        map.entry(reg_uuid)
-            .or_insert_with(|| human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone());
+        if let std::collections::hash_map::Entry::Vacant(e) = map.entry(reg_uuid) {
+            let reg_toml = human_money_core::test_utils::REGULAR_TEST_STANDARD_TOML.clone();
+            if let Ok((reg_def, logic_hash)) = VoucherStandardDefinition::from_toml(&reg_toml) {
+                bundled_meta.insert(
+                    e.key().clone(),
+                    (
+                        logic_hash,
+                        reg_def.mutable.revision,
+                        reg_def.immutable.features.test_only,
+                    ),
+                );
+                e.insert(reg_toml);
+            }
+        }
     }
+    let maybe_insert_candidate = |map: &mut HashMap<String, String>, uuid: String, toml: String| {
+        if let Some((b_hash, b_rev, b_test_only)) = bundled_meta.get(&uuid) {
+            if let Ok((cand_def, cand_hash)) = VoucherStandardDefinition::from_toml(&toml) {
+                if !should_bundled_replace_installed(
+                    &cand_hash,
+                    cand_def.mutable.revision,
+                    cand_def.immutable.features.test_only,
+                    b_hash,
+                    *b_rev,
+                    *b_test_only,
+                ) {
+                    map.insert(uuid, toml);
+                }
+            }
+        } else {
+            map.entry(uuid).or_insert(toml);
+        }
+    };
     if let Some(extra_map) = extra {
         let mut extra_entries: Vec<(&String, &String)> = extra_map.iter().collect();
         extra_entries.sort_by(|a, b| a.0.cmp(b.0));
         for (uuid, toml) in extra_entries {
-            if !built_in_uuids.contains(uuid) {
-                map.entry(uuid.clone()).or_insert_with(|| toml.clone());
-            }
+            maybe_insert_candidate(&mut map, uuid.clone(), toml.clone());
         }
     }
     if let Some(a) = app {
@@ -224,9 +287,7 @@ pub(crate) fn load_all_standard_tomls(
         custom.sort_by(|a, b| a.0.cmp(&b.0));
         for (_id, toml) in custom {
             if let Ok((std, _)) = VoucherStandardDefinition::from_toml(&toml) {
-                if !built_in_uuids.contains(&std.immutable.identity.uuid) {
-                    map.entry(std.immutable.identity.uuid).or_insert(toml);
-                }
+                maybe_insert_candidate(&mut map, std.immutable.identity.uuid, toml);
             }
         }
     }
@@ -1527,6 +1588,64 @@ mod tests {
     }
 
     #[test]
+    fn test_should_bundled_replace_installed_and_load_all_standard_tomls_precedence() {
+        // Same immutable hash: only strictly higher bundled revision replaces installed.
+        assert!(!should_bundled_replace_installed(
+            "h1", 2, false, "h1", 1, false
+        ));
+        assert!(!should_bundled_replace_installed(
+            "h1", 2, false, "h1", 2, false
+        ));
+        assert!(should_bundled_replace_installed(
+            "h1", 1, false, "h1", 2, false
+        ));
+        // Different immutable hash: only (test_only, test_only) replaces installed.
+        assert!(should_bundled_replace_installed(
+            "h1", 9, true, "h2", 1, true
+        ));
+        assert!(!should_bundled_replace_installed(
+            "h1", 1, false, "h2", 9, true
+        ));
+        assert!(!should_bundled_replace_installed(
+            "h1", 1, true, "h2", 9, false
+        ));
+        assert!(!should_bundled_replace_installed(
+            "h1", 1, false, "h2", 9, false
+        ));
+
+        // load_all_standard_tomls must preserve a higher mutable revision of a bundled UUID supplied in extra.
+        let (base_def, base_hash) =
+            VoucherStandardDefinition::from_toml(human_money_core::BUILTIN_FREETALER_V1_TOML)
+                .unwrap();
+        let (rev_up_def, rev_up_hash) =
+            human_money_core::test_utils::create_custom_standard(&base_def, |s| {
+                s.mutable.revision = base_def.mutable.revision + 5;
+            });
+        assert_eq!(rev_up_hash, base_hash);
+        let sig = &rev_up_def.signature.as_ref().unwrap().signature;
+        let rev_up_toml = human_money_core::BUILTIN_FREETALER_V1_TOML
+            .lines()
+            .map(|l| {
+                if l.starts_with("revision = ") {
+                    format!("revision = {}", rev_up_def.mutable.revision)
+                } else if l.starts_with("signature = ") {
+                    format!("signature = \"{}\"", sig)
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut extra = HashMap::new();
+        extra.insert(base_def.immutable.identity.uuid.clone(), rev_up_toml);
+        let loaded = load_all_standard_tomls(None, Some(&extra));
+        let (got_def, _) =
+            VoucherStandardDefinition::from_toml(&loaded[&base_def.immutable.identity.uuid])
+                .unwrap();
+        assert_eq!(got_def.mutable.revision, base_def.mutable.revision + 5);
+    }
+
+    #[test]
     fn test_app_builtin_standard_tomls_match_core_bytes_and_parse_v1() {
         assert_eq!(
             BUNDLED_VOUCHER_STANDARD_ENTRIES.len(),
@@ -1595,5 +1714,21 @@ mod tests {
         );
         let expected_pk = signer.derive_slot_pubkey().unwrap();
         assert_eq!(signed.pubkey_hex, expected_pk);
+        let pk_bytes: [u8; 32] = hex::decode(&signed.pubkey_hex).unwrap().try_into().unwrap();
+        let sig_bytes: [u8; 64] = hex::decode(&signed.signature_hex)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let vk = ed25519_dalek::VerifyingKey::from_bytes(&pk_bytes).unwrap();
+        let sig = ed25519_dalek::Signature::from_bytes(&sig_bytes);
+        let msg = humoco_market::format_member_request_message(
+            "PUT",
+            "card",
+            signed.timestamp,
+            "0123456789abcdef0123456789abcdef",
+            b"hello-postbox",
+        );
+        vk.verify_strict(msg.as_bytes(), &sig)
+            .expect("sign_request_now signature must verify against derived slot pubkey");
     }
 }

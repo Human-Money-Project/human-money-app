@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use human_money_core::humoco_proto::{
     decode_hex_fixed,
@@ -73,6 +73,12 @@ pub(crate) fn collect_known_sync_sources(
     password: Option<&str>,
 ) -> Vec<KnownSyncSource> {
     let mut by_url: BTreeMap<String, KnownSyncSource> = BTreeMap::new();
+    let disabled_set: HashSet<String> = policy
+        .disabled_sync_urls
+        .iter()
+        .map(|u| normalize_sync_url(u))
+        .filter(|u| !u.is_empty())
+        .collect();
 
     if let Ok(Some(desc)) = state.get_or_load_own_sync_descriptor(service, password) {
         let own_sunset = state
@@ -95,8 +101,12 @@ pub(crate) fn collect_known_sync_sources(
     }
 
     for d in &policy.market_selected_syncs {
+        let nw = normalize_sync_url(&d.write_url);
+        let nr = normalize_sync_url(&d.read_url);
         if crate::services::sync_endpoints::is_endpoint_revoked(&d.status)
             || crate::services::sync_endpoints::is_endpoint_deprecating(&d.status)
+            || (!nw.is_empty() && disabled_set.contains(&nw))
+            || (!nr.is_empty() && disabled_set.contains(&nr))
         {
             continue;
         }
@@ -119,9 +129,13 @@ pub(crate) fn collect_known_sync_sources(
     }
 
     for s in &policy.public_syncs {
+        let nw = normalize_sync_url(&s.write_url);
+        let nr = normalize_sync_url(&s.read_url);
         if !s.enabled
             || crate::services::sync_endpoints::is_endpoint_revoked(&s.status)
             || crate::services::sync_endpoints::is_endpoint_deprecating(&s.status)
+            || (!nw.is_empty() && disabled_set.contains(&nw))
+            || (!nr.is_empty() && disabled_set.contains(&nr))
         {
             continue;
         }
@@ -483,6 +497,23 @@ pub(super) fn is_probe_draining_or_revoked(
     })
 }
 
+pub(super) fn resolve_probe_priority(
+    best_prio_by_url: &HashMap<String, u8>,
+    best_prio_by_admin: &HashMap<String, u8>,
+    probe: &FrontendLockServerProbeResult,
+    trust_override: LockAdminTrustOverride,
+) -> Option<u8> {
+    best_prio_by_url
+        .get(&normalize_sync_url(&probe.write_url))
+        .copied()
+        .or_else(|| {
+            best_prio_by_admin
+                .get(&probe.admin_pub.trim().to_ascii_lowercase())
+                .copied()
+        })
+        .or_else(|| (trust_override == LockAdminTrustOverride::ExplicitlyTrusted).then_some(1))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn select_expected_candidates_from_lifecycle(
     state: &AppState,
@@ -543,16 +574,12 @@ pub(super) fn select_expected_candidates_from_lifecycle(
         if !has_usable_ticket_auth(state, service, policy, probe, password)? {
             continue;
         }
-        let Some(prio) = best_prio_by_url
-            .get(&normalize_sync_url(&probe.write_url))
-            .copied()
-            .or_else(|| {
-                best_prio_by_admin
-                    .get(&probe.admin_pub.trim().to_ascii_lowercase())
-                    .copied()
-            })
-            .or_else(|| (trust_override == LockAdminTrustOverride::ExplicitlyTrusted).then_some(1))
-        else {
+        let Some(prio) = resolve_probe_priority(
+            &best_prio_by_url,
+            &best_prio_by_admin,
+            probe,
+            trust_override,
+        ) else {
             continue;
         };
         let Some(srv) = probe.to_server_entry() else {

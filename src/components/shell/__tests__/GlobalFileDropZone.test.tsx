@@ -354,15 +354,26 @@ describe('GlobalFileDropZone', () => {
       const emitNative = mockNativeDropListeners.get('humoco://native-file-drop')!;
 
       // Enter / Leave overlay toggle
+      emitNative({ payload: { kind: 'enter' } });
+      await waitFor(() => {
+        expect(screen.getByText(/Release File to Process|Datei hier loslassen zum Einlesen/i)).toBeInTheDocument();
+      });
       fireEvent.blur(window);
       await waitFor(() => {
-        emitNative({ payload: { kind: 'enter' } });
+        expect(screen.queryByText(/Release File to Process|Datei hier loslassen zum Einlesen/i)).not.toBeInTheDocument();
+      });
+      emitNative({ payload: { kind: 'enter' } });
+      await waitFor(() => {
         expect(screen.getByText(/Release File to Process|Datei hier loslassen zum Einlesen/i)).toBeInTheDocument();
       });
       emitNative({ payload: { kind: 'leave' } });
       await waitFor(() => {
         expect(screen.queryByText(/Release File to Process|Datei hier loslassen zum Einlesen/i)).not.toBeInTheDocument();
       });
+
+      // Rejection: unreadable
+      emitNative({ payload: { kind: 'drop', rejection: 'unreadable' } });
+      expect(await screen.findByText(/failed to read|could not be read|konnte nicht gelesen|lesen.*fehlgeschlagen|error\.file\.readFailed/i)).toBeInTheDocument();
 
       // Rejection: too_large
       emitNative({ payload: { kind: 'drop', rejection: 'too_large' } });

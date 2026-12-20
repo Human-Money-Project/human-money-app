@@ -1849,6 +1849,20 @@ mod tests {
             crate::services::sync_engine::channel_reader::usable_registration_gates(&info);
         assert_eq!(gates, vec!["email".to_string(), "code".to_string()]);
         assert_eq!(bits, Some(POW_HARD_REJECT_BITS));
+
+        // Positive boundary: difficulty just below hard-reject cap must keep "pow".
+        let mut usable = info.clone();
+        usable.registration = Some(sync_client::SyncServerRegistrationInfo {
+            gates: vec![" Email ".to_string(), "POW".to_string(), "code".to_string()],
+            pow_difficulty_bits: Some(POW_HARD_REJECT_BITS - 1),
+        });
+        let (usable_gates, usable_bits) =
+            crate::services::sync_engine::channel_reader::usable_registration_gates(&usable);
+        assert_eq!(
+            usable_gates,
+            vec!["email".to_string(), "pow".to_string(), "code".to_string()]
+        );
+        assert_eq!(usable_bits, Some(POW_HARD_REJECT_BITS - 1));
     }
 
     #[test]

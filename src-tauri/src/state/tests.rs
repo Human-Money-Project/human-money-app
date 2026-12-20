@@ -4343,3 +4343,44 @@ fn apply_revocation_notice_preserves_slot_id_only_on_same_drop_pub() {
         "different-drop_pub relocation must clear slot_id"
     );
 }
+
+#[test]
+fn cancel_active_sync_connect_increments_job_id_blocking_stale_worker() {
+    let dir_guard = crate::services::fs_helpers::TempDirGuard(crate::test_support::temp_test_dir(
+        "sync_connect_cancel_gen",
+    ));
+    let svc = crate::test_support::setup_test_app(
+        &dir_guard.0,
+        "Alice Cancel",
+        crate::test_support::ALICE_PHRASE,
+        "pw-cancel",
+    );
+    let state = crate::test_support::create_test_state(svc);
+    let (job_id, token) = state.begin_sync_connect_job(crate::models::FrontendSyncConnectStatus {
+        phase: "solving_pow".to_string(),
+        ..Default::default()
+    });
+    let cancelled = state
+        .cancel_active_sync_connect()
+        .expect("active job must cancel");
+    assert_eq!(cancelled.phase, "cancelled");
+    assert_eq!(cancelled.job_id, job_id);
+
+    // Late worker from the cancelled job must NOT overwrite "cancelled".
+    assert!(!state.update_sync_connect_status(
+        job_id,
+        crate::models::FrontendSyncConnectStatus {
+            phase: "connecting".to_string(),
+            ..Default::default()
+        }
+    ));
+    assert!(!state.finish_sync_connect_job(
+        job_id,
+        &token,
+        crate::models::FrontendSyncConnectStatus {
+            phase: "succeeded".to_string(),
+            ..Default::default()
+        }
+    ));
+    assert_eq!(state.get_sync_connect_status().phase, "cancelled");
+}

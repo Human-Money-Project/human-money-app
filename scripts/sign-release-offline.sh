@@ -201,12 +201,18 @@ node "${SCRIPT_DIR}/release-manifest.mjs" sign-manifest \
     --sums-out "$SUMS_OUT" \
     --passphrase-env "$MANIFEST_PW_ENV"
 
-# Step 3: Verify the freshly signed manifest using the key's embedded public key.
-PUBKEY="$(node -e "const fs = require('node:fs'); const k = JSON.parse(fs.readFileSync(process.argv[1], 'utf8')); if (!k.public_key_hex) process.exit(1); console.log(k.public_key_hex);" "$MANIFEST_KEY")"
+# Step 3: Verify the freshly signed manifest against pinned public keys in release_keys.rs.
+RELEASE_KEYS_RS="${SCRIPT_DIR}/../src-tauri/src/services/release_keys.rs"
+ACTIVE_PUBKEY="$(sed -n 's/.*pub const ACTIVE_RELEASE_PUBKEY_HEX: &str = "\([0-9a-fA-F]\{64\}\)";.*/\1/p' "$RELEASE_KEYS_RS" | head -n 1)"
+BACKUP_PUBKEY="$(sed -n 's/.*pub const BACKUP_RELEASE_PUBKEY_HEX: &str = "\([0-9a-fA-F]\{64\}\)";.*/\1/p' "$RELEASE_KEYS_RS" | head -n 1)"
+if [[ -z "$ACTIVE_PUBKEY" || -z "$BACKUP_PUBKEY" ]]; then
+    echo "Error: Could not extract pinned release public keys from ${RELEASE_KEYS_RS}." >&2
+    exit 1
+fi
 node "${SCRIPT_DIR}/release-manifest.mjs" verify-manifest \
     --manifest "$MANIFEST_OUT" \
-    --pubkey "$PUBKEY" \
-    --backup-pubkey "$PUBKEY"
+    --pubkey "$ACTIVE_PUBKEY" \
+    --backup-pubkey "$BACKUP_PUBKEY"
 
 echo ""
 echo "Offline release signing complete:"

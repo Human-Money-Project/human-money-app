@@ -143,11 +143,25 @@ function stripRustTestsAndComments(src: string): string {
 describe("Tauri backend/frontend event parity guard", () => {
     it("maintains exact 1:1 parity between Rust emit('humoco://...') and TS listen('humoco://...') events", () => {
         const rustEvents = new Set<string>();
-        const emitRe = /\.emit(?:_to|_filter)?\s*\([^;)]*?"(humoco:\/\/[^"]+)"/g;
-        for (const file of walkFiles(RUST_SRC_ROOT, [".rs"])) {
-            const src = stripRustTestsAndComments(fs.readFileSync(file, "utf-8"));
-            for (const m of src.matchAll(emitRe)) {
+        const rustConsts = new Map<string, string>();
+        const constRe = /\bconst\s+([A-Z][A-Z0-9_]*)\s*:\s*&str\s*=\s*"(humoco:\/\/[^"]+)"/g;
+        const emitLitRe = /\.emit(?:_to|_filter)?\s*\([^;)]*?"(humoco:\/\/[^"]+)"/g;
+        const emitIdentRe = /\.emit(?:_to|_filter)?\s*\(\s*(?:[^,()]*,\s*)?([A-Z][A-Z0-9_]*)\s*(?:,|\))/g;
+        const rustSources = walkFiles(RUST_SRC_ROOT, [".rs"]).map((file) =>
+            stripRustTestsAndComments(fs.readFileSync(file, "utf-8")),
+        );
+        for (const src of rustSources) {
+            for (const m of src.matchAll(constRe)) {
+                rustConsts.set(m[1], m[2]);
+            }
+        }
+        for (const src of rustSources) {
+            for (const m of src.matchAll(emitLitRe)) {
                 rustEvents.add(m[1]);
+            }
+            for (const m of src.matchAll(emitIdentRe)) {
+                const resolved = rustConsts.get(m[1]);
+                if (resolved) rustEvents.add(resolved);
             }
         }
 
@@ -177,11 +191,25 @@ describe("Tauri backend/frontend event parity guard", () => {
         ];
 
         const rustEvents = new Set<string>();
-        const emitRe = /\.emit(?:_to|_filter)?\s*\([^;)]*?"(humoco:\/\/[^"]+)"/g;
-        for (const file of walkFiles(RUST_SRC_ROOT, [".rs"])) {
-            const src = stripRustTestsAndComments(fs.readFileSync(file, "utf-8"));
-            for (const m of src.matchAll(emitRe)) {
+        const rustConsts = new Map<string, string>();
+        const constRe = /\bconst\s+([A-Z][A-Z0-9_]*)\s*:\s*&str\s*=\s*"(humoco:\/\/[^"]+)"/g;
+        const emitLitRe = /\.emit(?:_to|_filter)?\s*\([^;)]*?"(humoco:\/\/[^"]+)"/g;
+        const emitIdentRe = /\.emit(?:_to|_filter)?\s*\(\s*(?:[^,()]*,\s*)?([A-Z][A-Z0-9_]*)\s*(?:,|\))/g;
+        const rustSources = walkFiles(RUST_SRC_ROOT, [".rs"]).map((file) =>
+            stripRustTestsAndComments(fs.readFileSync(file, "utf-8")),
+        );
+        for (const src of rustSources) {
+            for (const m of src.matchAll(constRe)) {
+                rustConsts.set(m[1], m[2]);
+            }
+        }
+        for (const src of rustSources) {
+            for (const m of src.matchAll(emitLitRe)) {
                 rustEvents.add(m[1]);
+            }
+            for (const m of src.matchAll(emitIdentRe)) {
+                const resolved = rustConsts.get(m[1]);
+                if (resolved) rustEvents.add(resolved);
             }
         }
 

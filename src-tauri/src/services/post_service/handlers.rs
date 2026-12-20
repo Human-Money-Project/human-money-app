@@ -969,6 +969,16 @@ async fn handle_non_contact_transaction_bundle(
                     l2_evidence_owned,
                 );
             }
+            if is_standard_mismatch_error(&e) {
+                log::warn!(
+                    "Incoming non-contact/to-creator PoST payment rejected due to standard mismatch (tag={}..): {}",
+                    &hex::encode(ctx.tag16)[..8],
+                    e
+                );
+                return PostDispatchOutcome::UnsupportedPayload {
+                    payload_type: "payment_standard_mismatch".to_string(),
+                };
+            }
             if matches!(e, human_money_core::Error::BundleAlreadyProcessed { .. }) {
                 queue_ack_receipt(ctx, post_state, None);
                 PostDispatchOutcome::Handled
@@ -980,6 +990,16 @@ async fn handle_non_contact_transaction_bundle(
         }
         Ok(None) | Err(_) => PostDispatchOutcome::RetryLater,
     }
+}
+
+fn is_standard_mismatch_error(e: &human_money_core::Error) -> bool {
+    matches!(
+        e,
+        human_money_core::Error::Standard(_)
+            | human_money_core::Error::Validation(
+                human_money_core::error::ValidationError::StandardUuidMismatch { .. }
+            )
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1348,13 +1368,7 @@ async fn handle_transaction_bundle(
                 ));
                 return PostDispatchOutcome::Handled;
             }
-            if matches!(
-                e,
-                human_money_core::Error::Standard(_)
-                    | human_money_core::Error::Validation(
-                        human_money_core::error::ValidationError::StandardUuidMismatch { .. }
-                    )
-            ) {
+            if is_standard_mismatch_error(&e) {
                 log::warn!(
                     "Incoming PoST payment rejected due to standard mismatch (tag={}..): {}",
                     &hex::encode(ctx.tag16)[..8],

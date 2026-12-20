@@ -1,7 +1,7 @@
 import type { TFunction } from 'i18next';
 import { marketService } from '../../services/marketService';
 import { postService } from '../../services/postService';
-import { showTransientSyncToast } from '../../utils/syncEvents';
+import { showTransientSyncToast, summarizeSyncResults } from '../../utils/syncEvents';
 
 /**
  * Triggers market and inbox channel sync and surfaces unified transient toast feedback.
@@ -13,26 +13,9 @@ export async function runManualSyncChannelsWithFeedback(t: TFunction): Promise<v
     ]);
     const mkt = mktRes.status === 'fulfilled' ? mktRes.value : null;
     const post = postRes.status === 'fulfilled' ? postRes.value : null;
-    const hasUpdates =
-        (mkt?.importedCards ?? 0) > 0 ||
-        (mkt?.newAds ?? 0) > 0 ||
-        (post?.importedPayments ?? 0) > 0 ||
-        (post?.newMessageThreads ?? 0) > 0 ||
-        (post?.newThreadMessages ?? 0) > 0 ||
-        (post?.newWotHandshakes ?? 0) > 0 ||
-        (post?.importedWotLists ?? 0) > 0 ||
-        (post?.newSignRequests ?? 0) > 0 ||
-        (post?.importedSignatures ?? 0) > 0 ||
-        (post?.newNonContactPayments ?? 0) > 0 ||
-        (post?.newTolerancePayments ?? 0) > 0 ||
-        (post?.newPaymentRequests ?? 0) > 0 ||
-        (post?.newUnsupportedMessages ?? 0) > 0;
-    const skippedWifiOnly = Boolean(post?.skippedWifiOnly || mkt?.status === 'skippedWifiOnly');
+    const summary = summarizeSyncResults(mkt, post);
+    const { hasUpdates, skippedWifiOnly, errors: allErrors, hasQuotaExceeded } = summary;
     const allFailed = mktRes.status === 'rejected' && postRes.status === 'rejected';
-    const allErrors = [...(mkt?.errors ?? []), ...(post?.errors ?? [])];
-    const hasQuotaExceeded = allErrors.some(
-        (e) => /\b507\b|quota exceeded|insufficient storage/i.test(e),
-    );
     const hasPartialErrors =
         mktRes.status === 'rejected' ||
         postRes.status === 'rejected' ||

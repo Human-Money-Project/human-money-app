@@ -120,18 +120,63 @@ pub(crate) fn format_log_host(raw_url: &str) -> String {
 }
 
 /// Formats up to `max_items` error strings (each truncated to `max_chars`) for concise WARN logs.
-pub(crate) fn format_error_preview(errors: &[String], max_items: usize, max_chars: usize) -> String {
+fn scrub_sensitive_log_tokens(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(did_idx) = rest.find("did:key:") {
+        out.push_str(&rest[..did_idx]);
+        let after = &rest[did_idx + "did:key:".len()..];
+        let id_len = after
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric())
+            .count();
+        let id = &after[..id_len];
+        if id.len() > 6 {
+            out.push_str("did:key:…");
+            out.push_str(&id[id.len() - 6..]);
+        } else {
+            out.push_str("did:key:");
+            out.push_str(id);
+        }
+        rest = &after[id_len..];
+    }
+    out.push_str(rest);
+
+    let stage = out;
+    let mut out = String::with_capacity(stage.len());
+    let mut rest = stage.as_str();
+    while let Some(drop_idx) = rest.find("/d-") {
+        let after = &rest[drop_idx + 3..];
+        let hex_len = after.bytes().take_while(|b| b.is_ascii_hexdigit()).count();
+        if hex_len >= 8 {
+            out.push_str(&rest[..drop_idx]);
+            out.push_str("/d-***");
+            rest = &after[hex_len..];
+        } else {
+            out.push_str(&rest[..drop_idx + 3]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+pub(crate) fn format_error_preview(
+    errors: &[String],
+    max_items: usize,
+    max_chars: usize,
+) -> String {
     errors
         .iter()
         .take(max_items)
         .map(|e| {
-            let trimmed = e.trim();
-            if trimmed.chars().count() > max_chars {
-                let mut s: String = trimmed.chars().take(max_chars).collect();
+            let scrubbed = scrub_sensitive_log_tokens(e.trim());
+            if scrubbed.chars().count() > max_chars {
+                let mut s: String = scrubbed.chars().take(max_chars).collect();
                 s.push('…');
                 s
             } else {
-                trimmed.to_string()
+                scrubbed
             }
         })
         .collect::<Vec<_>>()

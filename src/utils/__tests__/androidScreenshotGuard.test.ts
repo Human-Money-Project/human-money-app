@@ -81,4 +81,36 @@ describe('androidScreenshotGuard', () => {
         expect(getActiveSensitiveScreenGuardCountForTest()).toBe(0);
         expect(setSensitiveScreenActive).toHaveBeenLastCalledWith(false);
     });
+
+    it('degrades safely when bridge reports unavailable or throws', () => {
+        window.HumocoAndroidBridge = {
+            isAvailable: () => false,
+            isScreenshotProtectionEnabled,
+            setScreenshotProtectionEnabled,
+            setSensitiveScreenActive,
+        };
+        expect(isAndroidScreenshotPolicySupported()).toBe(false);
+        expect(getAndroidScreenshotProtectionEnabled()).toBe(false);
+        expect(setAndroidScreenshotProtectionEnabled(true)).toBe(false);
+        expect(isScreenshotProtectionEnabled).not.toHaveBeenCalled();
+
+        window.HumocoAndroidBridge = {
+            isAvailable: () => true,
+            isScreenshotProtectionEnabled: () => {
+                throw new Error('bridge crash');
+            },
+            setScreenshotProtectionEnabled: () => {
+                throw new Error('bridge crash');
+            },
+            setSensitiveScreenActive: () => {
+                throw new Error('bridge crash');
+            },
+        };
+        expect(getAndroidScreenshotProtectionEnabled()).toBe(false);
+        expect(setAndroidScreenshotProtectionEnabled(true)).toBe(false);
+        const release = acquireSensitiveScreenGuard();
+        expect(getActiveSensitiveScreenGuardCountForTest()).toBe(1);
+        release();
+        expect(getActiveSensitiveScreenGuardCountForTest()).toBe(0);
+    });
 });

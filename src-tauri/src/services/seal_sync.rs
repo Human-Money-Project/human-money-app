@@ -327,6 +327,30 @@ fn load_seal_sync_prep(
     )
 }
 
+pub(crate) fn record_wallet_sync_alert_preserving_higher(
+    lc: &mut crate::settings::InternalLifecycleState,
+    alert: WalletSyncAlert,
+) -> bool {
+    let cur_rank = lc
+        .wallet_sync_alert
+        .as_ref()
+        .map(|cur| match cur.kind.as_str() {
+            "fork_detected" | "stale_local_backup" => 2u8,
+            "anchor_expired" => 1u8,
+            _ => 0u8,
+        });
+    let next_rank = match alert.kind.as_str() {
+        "fork_detected" | "stale_local_backup" => 2u8,
+        "anchor_expired" => 1u8,
+        _ => 0u8,
+    };
+    if cur_rank.is_some_and(|r| r > next_rank) {
+        return false;
+    }
+    lc.wallet_sync_alert = Some(alert);
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 fn record_server_rollback_alert(
     state: &AppState,
@@ -350,8 +374,7 @@ fn record_server_rollback_alert(
         has_signed_ack_proof: true,
     };
     state.mutate_internal_lifecycle_for_session(session, pw, |lc| {
-        lc.wallet_sync_alert = Some(alert);
-        true
+        record_wallet_sync_alert_preserving_higher(lc, alert)
     })?;
     if let Some(app_handle) = app {
         let _ = app_handle.emit("humoco://backup-updated", serde_json::Value::Null);
@@ -686,7 +709,7 @@ pub(crate) async fn poll_and_sync_seal_impl(
             Some(RemoteSealClassification::LocalIsNewer)
         ) || hash_differs
             || effective_etag.is_none()
-            || (force_upload && effective_etag.is_none());
+            || force_upload;
 
         if !needs_put {
             continue;
@@ -1627,5 +1650,56 @@ mod tests {
             refined
         );
         srv.abort();
+    }
+
+    #[test]
+    fn record_wallet_sync_alert_preserving_higher_keeps_stale_over_rollback() {
+        let mk = |kind: &str| WalletSyncAlert {
+            kind: kind.to_string(),
+            mirror_write_url: "https://m.example/sync.php".to_string(),
+            remote_epoch: Some(1),
+            remote_tx_nonce: Some(2),
+            local_epoch: 1,
+            local_tx_nonce: 1,
+            detected_at: "2026-12-20T00:00:00Z".to_string(),
+            has_signed_ack_proof: false,
+        };
+        let mut lc = crate::settings::InternalLifecycleState::default();
+        assert!(record_wallet_sync_alert_preserving_higher(
+            &mut lc,
+            mk("server_rollback")
+        ));
+        assert!(record_wallet_sync_alert_preserving_higher(
+            &mut lc,
+            mk("anchor_expired")
+        ));
+        assert_eq!(
+            lc.wallet_sync_alert.as_ref().map(|a| a.kind.as_str()),
+            Some("anchor_expired")
+        );
+        assert!(record_wallet_sync_alert_preserving_higher(
+            &mut lc,
+            mk("stale_local_backup")
+        ));
+        assert!(!record_wallet_sync_alert_preserving_higher(
+            &mut lc,
+            mk("anchor_expired")
+        ));
+        assert!(!record_wallet_sync_alert_preserving_higher(
+            &mut lc,
+            mk("server_rollback")
+        ));
+        assert_eq!(
+            lc.wallet_sync_alert.as_ref().map(|a| a.kind.as_str()),
+            Some("stale_local_backup")
+        );
+        assert!(record_wallet_sync_alert_preserving_higher(
+            &mut lc,
+            mk("fork_detected")
+        ));
+        assert_eq!(
+            lc.wallet_sync_alert.as_ref().map(|a| a.kind.as_str()),
+            Some("fork_detected")
+        );
     }
 }

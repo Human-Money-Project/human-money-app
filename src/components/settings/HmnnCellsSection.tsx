@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { ExternalLink, QrCode, RefreshCw, ShieldAlert, Trash2, Users } from 'lucide-react';
@@ -11,7 +11,13 @@ import { QrScannerModal } from '../ui/QrScannerModal';
 import { translateError } from '../../utils/errorHelper';
 import { buildCellUri, parseCellUri } from '../../utils/humocoUri';
 import { notifySyncStatusUpdated } from '../../utils/syncEvents';
-import { isSafeExternalSyncUrl } from './sync/syncHelpers';
+import {
+    HMNN_CELL_DRAFT_KEY,
+    HUMOCO_SYNC_DRAFT_UPDATED_EVENT,
+    getSessionDraft,
+    isSafeExternalSyncUrl,
+    setSessionDraft,
+} from './sync/syncHelpers';
 
 export interface HmnnCellsSectionProps {
     protectAction: <T>(
@@ -29,12 +35,40 @@ export const HmnnCellsSection: React.FC<HmnnCellsSectionProps> = ({ protectActio
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
     const [isQrScannerOpen, setIsQrScannerOpen] = useState(false);
     const [pendingRemoveCell, setPendingRemoveCell] = useState<HmnnCellSummaryDto | null>(null);
+    const mountedRef = useRef(true);
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
+
+    useEffect(() => {
+        const applyDraft = () => {
+            const draft = getSessionDraft(HMNN_CELL_DRAFT_KEY);
+            if (draft) {
+                setJoinUri(draft);
+                setSessionDraft(HMNN_CELL_DRAFT_KEY, '');
+            }
+        };
+        applyDraft();
+        if (typeof window === 'undefined') return;
+        const onDraftUpdated = (ev: Event) => {
+            const detail = (ev as CustomEvent<{ key?: string; value?: string }>).detail;
+            if (detail?.key === HMNN_CELL_DRAFT_KEY && detail.value) {
+                applyDraft();
+            }
+        };
+        window.addEventListener(HUMOCO_SYNC_DRAFT_UPDATED_EVENT, onDraftUpdated);
+        return () => window.removeEventListener(HUMOCO_SYNC_DRAFT_UPDATED_EVENT, onDraftUpdated);
+    }, []);
 
     const loadCells = useCallback(async () => {
         if (typeof hmnnService.listHmnnCells !== 'function') return;
         try {
             const list = await hmnnService.listHmnnCells();
-            if (Array.isArray(list)) {
+            if (mountedRef.current && Array.isArray(list)) {
                 setCells(list);
             }
         } catch {
@@ -57,15 +91,15 @@ export const HmnnCellsSection: React.FC<HmnnCellsSectionProps> = ({ protectActio
                 async (password) => await hmnnService.joinHmnnCell(trimmed, password),
                 protectCommandOptions('join_hmnn_cell'),
             );
-            if (added) {
+            if (added && mountedRef.current) {
                 setCells((prev) => [...prev.filter((c) => c.networkIdHex !== added.networkIdHex), added]);
                 setJoinUri('');
                 notifySyncStatusUpdated();
             }
         } catch (err) {
-            setErrorMsg(translateError(err, t));
+            if (mountedRef.current) setErrorMsg(translateError(err, t));
         } finally {
-            setIsJoining(false);
+            if (mountedRef.current) setIsJoining(false);
         }
     };
 
@@ -98,14 +132,19 @@ export const HmnnCellsSection: React.FC<HmnnCellsSectionProps> = ({ protectActio
         setErrorMsg(null);
         setBusyNetHex(networkIdHex);
         try {
-            const updated = await hmnnService.refreshHmnnCell(networkIdHex, null);
-            setCells((prev) =>
-                prev.map((c) => (c.networkIdHex === updated.networkIdHex ? updated : c)),
+            const updated = await protectAction(
+                async (password) => await hmnnService.refreshHmnnCell(networkIdHex, password),
+                protectCommandOptions('refresh_hmnn_cell'),
             );
+            if (updated && mountedRef.current) {
+                setCells((prev) =>
+                    prev.map((c) => (c.networkIdHex === updated.networkIdHex ? updated : c)),
+                );
+            }
         } catch (err) {
-            setErrorMsg(translateError(err, t));
+            if (mountedRef.current) setErrorMsg(translateError(err, t));
         } finally {
-            setBusyNetHex(null);
+            if (mountedRef.current) setBusyNetHex(null);
         }
     };
 
@@ -118,15 +157,15 @@ export const HmnnCellsSection: React.FC<HmnnCellsSectionProps> = ({ protectActio
                     await hmnnService.switchHmnnPrimaryIssuer(networkIdHex, serverId, password),
                 protectCommandOptions('switch_hmnn_primary_issuer'),
             );
-            if (updated) {
+            if (updated && mountedRef.current) {
                 setCells((prev) =>
                     prev.map((c) => (c.networkIdHex === updated.networkIdHex ? updated : c)),
                 );
             }
         } catch (err) {
-            setErrorMsg(translateError(err, t));
+            if (mountedRef.current) setErrorMsg(translateError(err, t));
         } finally {
-            setBusyNetHex(null);
+            if (mountedRef.current) setBusyNetHex(null);
         }
     };
 
@@ -145,14 +184,14 @@ export const HmnnCellsSection: React.FC<HmnnCellsSectionProps> = ({ protectActio
                 },
                 protectCommandOptions('remove_hmnn_cell'),
             );
-            if (removed) {
+            if (removed && mountedRef.current) {
                 setCells((prev) => prev.filter((c) => c.networkIdHex !== networkIdHex));
                 notifySyncStatusUpdated();
             }
         } catch (err) {
-            setErrorMsg(translateError(err, t));
+            if (mountedRef.current) setErrorMsg(translateError(err, t));
         } finally {
-            setBusyNetHex(null);
+            if (mountedRef.current) setBusyNetHex(null);
         }
     };
 

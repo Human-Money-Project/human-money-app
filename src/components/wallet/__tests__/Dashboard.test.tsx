@@ -143,7 +143,19 @@ describe('Dashboard Component', () => {
         localStorage.clear();
         mockIntegrityReport = null;
         vi.mocked(writeText).mockResolvedValue(undefined);
-        vi.mocked(recoveryService.getRecoveryProtectionStatus).mockResolvedValue(null as never);
+        vi.mocked(recoveryService.getRecoveryProtectionStatus).mockResolvedValue({
+            hasVoucher: false,
+            confirmedGuardiansCount: 0,
+            requiredThreshold: 2,
+            guardians: [],
+            emergencySheetConfirmedAt: null,
+            hasIdentityRecovery: false,
+            syncBackupCount: 0,
+            hasSyncBackup: false,
+            hasLocalBackup: false,
+            hasVoucherBackup: false,
+            guardianWards: [],
+        });
         vi.mocked(postService.getPostInboxSummary).mockResolvedValue({
             pendingSignRequests: [],
             pendingWotHandshakes: [],

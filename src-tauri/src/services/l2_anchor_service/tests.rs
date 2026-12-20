@@ -4353,14 +4353,24 @@ fn newer_healthy_probe_wins_over_older_failed_lexicographically_larger_key() {
     let write_url = "https://postbox.example/sync.php".to_string();
     let read_url = "https://postbox.example/d".to_string();
 
-    let mut older_failed =
-        build_signed_probe_dto(&admin_sk, &old_lock_sk, &write_url, &read_url, 1_760_000_100);
+    let mut older_failed = build_signed_probe_dto(
+        &admin_sk,
+        &old_lock_sk,
+        &write_url,
+        &read_url,
+        1_760_000_100,
+    );
     older_failed.passed = false;
     older_failed.delegation_valid = false;
     older_failed.error = Some("delegation missing".to_string());
 
-    let newer_healthy =
-        build_signed_probe_dto(&admin_sk, &new_lock_sk, &write_url, &read_url, 1_760_000_500);
+    let newer_healthy = build_signed_probe_dto(
+        &admin_sk,
+        &new_lock_sk,
+        &write_url,
+        &read_url,
+        1_760_000_500,
+    );
     assert!(newer_healthy.passed && newer_healthy.delegation_valid);
 
     let mut policy = SecurityPolicy::default();
@@ -4396,10 +4406,125 @@ fn newer_healthy_probe_wins_over_older_failed_lexicographically_larger_key() {
         state.save_internal_lifecycle(&mut s, lc, Some(pw)).unwrap();
     }
 
-    let overview = get_lock_protection_overview_impl(None, None, &state)
-        .expect("overview should succeed");
+    let overview =
+        get_lock_protection_overview_impl(None, None, &state).expect("overview should succeed");
     assert_eq!(overview.ready_trusted_count, 1);
     assert_eq!(overview.servers.len(), 1);
     assert_eq!(overview.servers[0].status, "ok");
     assert_eq!(overview.servers[0].lock_pub, newer_healthy.lock_pub);
+}
+
+#[test]
+fn test_overview_marks_unreferenced_cache_only_entry_untrusted_and_clears_after_eviction() {
+    let dir_guard = TempDirGuard(crate::test_support::temp_test_dir("l2_overview_cache_only"));
+    let pw = "pw-overview-none";
+    let mut service = crate::test_support::setup_test_app(
+        &dir_guard.0,
+        "Alice",
+        crate::test_support::ALICE_PHRASE,
+        pw,
+    );
+    service.unlock_session(pw, 600).unwrap();
+    let admin_sk = ed25519_dalek::SigningKey::from_bytes(&[0x51; 32]);
+    let lock_sk = ed25519_dalek::SigningKey::from_bytes(&[0x52; 32]);
+    let lock_pub = lock_sk.verifying_key().to_bytes();
+    let del = crate::sync_client::signed_lock_delegation_dto_for_test(
+        &admin_sk,
+        lock_pub,
+        "https://removed.example/sync.php",
+        "https://removed.example/d",
+        1_760_000_000,
+    );
+    let orphan_probe = FrontendLockServerProbeResult {
+        write_url: "https://removed.example/sync.php".to_string(),
+        read_url: "https://removed.example/d".to_string(),
+        drop_pub: hex::encode(admin_sk.verifying_key().as_bytes()),
+        admin_pub: hex::encode(admin_sk.verifying_key().as_bytes()),
+        lock_pub: hex::encode(lock_pub),
+        delegation_valid: true,
+        waf_probe_passed: true,
+        selftest_passed: true,
+        key_leak_safe: true,
+        passed: false,
+        latency_ms: 10,
+        max_retention_quarter: 8200,
+        pow_base_bits: 0,
+        allow_pow_tickets: true,
+        ticket_pow_bits: 0,
+        inode_warning: false,
+        used_inodes: 0,
+        max_inodes: 1000,
+        max_entries_per_bucket: None,
+        max_entries_per_bound_bucket: None,
+        probed_at_secs: 1_760_000_000,
+        last_passed_at_secs: 1_760_000_000,
+        delegation: Some(del),
+        sunset_at: None,
+        error: Some("offline".to_string()),
+    };
+    let mut lc = InternalLifecycleState::default();
+    let orphan_key = orphan_probe.lock_pub.clone();
+    lc.l2_probe_cache.insert(orphan_key.clone(), orphan_probe);
+    let state = AppState::new(service);
+    {
+        let mut s = state.lock_service().unwrap();
+        state
+            .save_internal_lifecycle(&mut s, lc.clone(), Some(pw))
+            .unwrap();
+    }
+    let overview_cached = get_lock_protection_overview_impl(None, Some(pw), &state).unwrap();
+    assert_eq!(overview_cached.ready_trusted_count, 0);
+    assert_ne!(overview_cached.status, "ready");
+    assert_eq!(overview_cached.servers.len(), 1);
+    assert!(!overview_cached.servers[0].trusted);
+
+    // After eviction from l2_probe_cache (as finalize_public_sync_local_removal performs), overview is empty/none
+    lc.l2_probe_cache.remove(&orphan_key);
+    {
+        let mut s = state.lock_service().unwrap();
+        state.save_internal_lifecycle(&mut s, lc, Some(pw)).unwrap();
+    }
+    let overview_evicted = get_lock_protection_overview_impl(None, Some(pw), &state).unwrap();
+    assert!(overview_evicted.servers.is_empty());
+    assert_eq!(overview_evicted.status, "none");
+}
+
+#[test]
+fn test_is_transient_lock_error_classifies_retryable_vs_permanent() {
+    use crate::sync_client::SyncClientError;
+    assert!(super::anchor::is_transient_lock_error(
+        &SyncClientError::Transport("timeout".to_string())
+    ));
+    assert!(super::anchor::is_transient_lock_error(
+        &SyncClientError::RateLimited {
+            status: 429,
+            retry_after_secs: 10,
+            context: "lock".to_string(),
+            snippet: String::new(),
+        }
+    ));
+    assert!(super::anchor::is_transient_lock_error(
+        &SyncClientError::HttpStatus {
+            status: 503,
+            retry_after_secs: None,
+            context: "lock".to_string(),
+            snippet: String::new(),
+        }
+    ));
+    assert!(!super::anchor::is_transient_lock_error(
+        &SyncClientError::HttpStatus {
+            status: 422,
+            retry_after_secs: None,
+            context: "lock".to_string(),
+            snippet: String::new(),
+        }
+    ));
+    assert!(!super::anchor::is_transient_lock_error(
+        &SyncClientError::HttpStatus {
+            status: 507,
+            retry_after_secs: None,
+            context: "lock".to_string(),
+            snippet: String::new(),
+        }
+    ));
 }

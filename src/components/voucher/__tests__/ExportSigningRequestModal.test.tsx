@@ -85,8 +85,7 @@ describe('ExportSigningRequestModal', () => {
       />,
     );
 
-    const input = screen.getByPlaceholderText(/Enter User ID/i) as HTMLInputElement;
-    const sendBtn = screen.getByTestId('send-signing-request-post-button');
+    const input = screen.getByPlaceholderText(en['voucher.export.pasteCardPlaceholder']) as HTMLInputElement;
 
     fireEvent.change(input, {
       target: { value: 'humoco://card?env=eyJ0ZXN0IjoxfQ' },
@@ -95,13 +94,13 @@ describe('ExportSigningRequestModal', () => {
     await waitFor(() => {
       expect(marketService.resolveCardRecipient).toHaveBeenCalledTimes(1);
     });
-    expect(sendBtn).toBeDisabled();
+    expect(screen.getByTestId('send-signing-request-post-button')).toBeDisabled();
 
     // User replaces the input with a newer direct DID before the first async lookup settles
     fireEvent.change(input, {
       target: { value: 'did:key:z6MkNewerSigner111' },
     });
-    expect(sendBtn).not.toBeDisabled();
+    expect(screen.getByTestId('send-signing-request-post-button')).not.toBeDisabled();
 
     // Late resolution finishes -> must NOT overwrite the newer recipientId
     resolveCard({
@@ -111,7 +110,7 @@ describe('ExportSigningRequestModal', () => {
 
     await waitFor(() => {
       expect(input.value).toBe('did:key:z6MkNewerSigner111');
-      expect(sendBtn).not.toBeDisabled();
+      expect(screen.getByTestId('send-signing-request-post-button')).not.toBeDisabled();
     });
   });
 
@@ -305,7 +304,7 @@ describe('ExportSigningRequestModal', () => {
       target: { value: 'did:key:z6MkBobOffline' },
     });
 
-    expect(screen.getByTestId('send-signing-request-post-button')).toBeDisabled();
+    expect(screen.queryByTestId('send-signing-request-post-button')).not.toBeInTheDocument();
     expect(screen.getByText(en['voucher.signRequest.sentViaPostZeroSyncs'])).toBeInTheDocument();
   });
 

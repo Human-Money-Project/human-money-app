@@ -144,23 +144,27 @@ pub(crate) fn sync_bundled_standards_in_dir(
         if let Some((installed_path, installed_logic_hash, installed_rev, installed_test_only)) =
             installed_by_uuid.get(uuid)
         {
-            if *installed_logic_hash == bundled_logic_hash
-                && bundled_def.mutable.revision > *installed_rev
-            {
+            let should_replace = crate::services::common::should_bundled_replace_installed(
+                installed_logic_hash,
+                *installed_rev,
+                *installed_test_only,
+                &bundled_logic_hash,
+                bundled_def.mutable.revision,
+                bundled_def.immutable.features.test_only,
+            );
+            if should_replace {
                 write_atomic_standard_toml(installed_path, raw_toml)?;
-            } else if *installed_logic_hash != bundled_logic_hash {
-                if *installed_test_only && bundled_def.immutable.features.test_only {
-                    write_atomic_standard_toml(installed_path, raw_toml)?;
+                if *installed_logic_hash != bundled_logic_hash {
                     warn!(
                         "Refreshed bundled test_only voucher standard '{}' ({}) after immutable hash change",
                         slug, uuid
                     );
-                } else {
-                    warn!(
-                        "Preserving installed voucher standard '{}' ({}): immutable hash differs from bundled definition",
-                        slug, uuid
-                    );
                 }
+            } else if *installed_logic_hash != bundled_logic_hash {
+                warn!(
+                    "Preserving installed voucher standard '{}' ({}): immutable hash differs from bundled definition",
+                    slug, uuid
+                );
             }
         }
     }
@@ -1029,8 +1033,7 @@ mod launch_queue_tests {
             &[(real_slug, toml_conflict.as_str())],
         )
         .unwrap();
-        let after_conflict_raw =
-            std::fs::read_to_string(real_dir.join("standard.toml")).unwrap();
+        let after_conflict_raw = std::fs::read_to_string(real_dir.join("standard.toml")).unwrap();
         let (after_conflict_def, after_conflict_hash) =
             human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(&after_conflict_raw)
                 .unwrap();
@@ -1051,8 +1054,7 @@ mod launch_queue_tests {
         assert!(parsed_real.immutable.features.test_only);
 
         let deleted_entry = ("demo_minuto", human_money_core::BUILTIN_MINUTO_V1_TOML);
-        super::sync_bundled_standards_in_dir(&standards_dir, &[real_entry, deleted_entry])
-            .unwrap();
+        super::sync_bundled_standards_in_dir(&standards_dir, &[real_entry, deleted_entry]).unwrap();
         std::fs::remove_dir_all(standards_dir.join(deleted_entry.0)).unwrap();
 
         // Bundled test_only standard with same UUID and changed immutable hash refreshes cleanly
@@ -1082,14 +1084,82 @@ mod launch_queue_tests {
             "NewTestTaler"
         );
 
-        // Deleted test_only standard stays deleted even when bundled hash changes
-        assert!(!standards_dir.join(deleted_entry.0).exists());
+        // Mixed test_only combinations must preserve the installed standard.
+        let (non_test_bundled_def, _) =
+            human_money_core::test_utils::create_custom_standard(&after_test_refresh_def, |s| {
+                s.immutable.features.test_only = false;
+                s.mutable.revision = 2;
+                s.immutable.blueprint.unit = "NonTestBundled".to_string();
+            });
+        let toml_non_test_bundled =
+            render_signed_standard_toml(real_entry.1, &non_test_bundled_def);
+        super::sync_bundled_standards_in_dir(
+            &standards_dir,
+            &[(real_entry.0, toml_non_test_bundled.as_str())],
+        )
+        .unwrap();
+        let after_mixed_1_raw =
+            std::fs::read_to_string(standards_dir.join(real_entry.0).join("standard.toml"))
+                .unwrap();
+        let (after_mixed_1_def, after_mixed_1_hash) =
+            human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(&after_mixed_1_raw)
+                .unwrap();
+        assert_eq!(after_mixed_1_hash, after_test_refresh_hash);
+        assert_eq!(after_mixed_1_def.immutable.blueprint.unit, "NewTestTaler");
+
+        // Switch installed to non-test_only; a test_only bundled standard with different hash must NOT overwrite it.
+        let real_path = standards_dir.join(real_entry.0).join("standard.toml");
+        std::fs::write(&real_path, &toml_non_test_bundled).unwrap();
+        super::sync_bundled_standards_in_dir(
+            &standards_dir,
+            &[(real_entry.0, toml_test_refreshed.as_str())],
+        )
+        .unwrap();
+        let after_mixed_2_raw = std::fs::read_to_string(&real_path).unwrap();
+        let (after_mixed_2_def, _) =
+            human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(&after_mixed_2_raw)
+                .unwrap();
+        assert!(!after_mixed_2_def.immutable.features.test_only);
+        assert_eq!(after_mixed_2_def.immutable.blueprint.unit, "NonTestBundled");
+
+        // Deleted test_only standard stays deleted even when bundled hash changes.
+        let (deleted_test_def, _) =
+            human_money_core::test_utils::create_custom_standard(&parsed_real, |s| {
+                s.immutable.identity.uuid = "dddddddd-1111-4222-8333-444444444444".to_string();
+                s.immutable.features.test_only = true;
+                s.immutable.blueprint.unit = "OldDeletedTest".to_string();
+            });
+        let deleted_test_toml = render_signed_standard_toml(real_entry.1, &deleted_test_def);
         super::sync_bundled_standards_in_dir(
             &standards_dir,
             &[
-                (real_entry.0, toml_test_refreshed.as_str()),
-                deleted_entry,
+                (real_entry.0, toml_non_test_bundled.as_str()),
+                ("deleted_test", deleted_test_toml.as_str()),
             ],
+        )
+        .unwrap();
+        assert!(!standards_dir.join("deleted_test").exists());
+        let (deleted_test_changed_def, _) =
+            human_money_core::test_utils::create_custom_standard(&deleted_test_def, |s| {
+                s.immutable.blueprint.unit = "NewDeletedTest".to_string();
+            });
+        let deleted_test_changed_toml =
+            render_signed_standard_toml(real_entry.1, &deleted_test_changed_def);
+        super::sync_bundled_standards_in_dir(
+            &standards_dir,
+            &[
+                (real_entry.0, toml_non_test_bundled.as_str()),
+                ("deleted_test", deleted_test_changed_toml.as_str()),
+            ],
+        )
+        .unwrap();
+        assert!(!standards_dir.join("deleted_test").exists());
+
+        // Original deleted entry stays deleted too.
+        assert!(!standards_dir.join(deleted_entry.0).exists());
+        super::sync_bundled_standards_in_dir(
+            &standards_dir,
+            &[(real_entry.0, toml_test_refreshed.as_str()), deleted_entry],
         )
         .unwrap();
         assert!(!standards_dir.join(deleted_entry.0).exists());

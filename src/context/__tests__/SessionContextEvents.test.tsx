@@ -1,10 +1,21 @@
 import { render, act, waitFor } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { SessionProvider, useSession } from '../SessionContext';
+import { marketService } from '../../services/marketService';
 import { rateLimitManager } from '../../sync/rateLimitManager';
 import { dispatchBackupUpdated } from '../../sync/syncBridge';
+import type {
+  FrontendMyMarketProfile,
+  FrontendPublicSyncInfo,
+  FrontendSyncConnectStatus,
+} from '../../types/market';
 import { APP_EVENTS } from '../../utils/appEvents';
-import { APP_NOTICES_UPDATED_EVENT, SYNC_STATUS_UPDATED_EVENT } from '../../utils/syncEvents';
+import {
+  APP_NOTICES_UPDATED_EVENT,
+  SYNC_CONNECT_STATUS_EVENT,
+  SYNC_STATUS_UPDATED_EVENT,
+  TRANSIENT_SYNC_TOAST_EVENT,
+} from '../../utils/syncEvents';
 
 const eventListeners = new Map<string, (ev: { payload: unknown }) => void>();
 
@@ -40,6 +51,14 @@ vi.mock('../../services/settingsService', () => ({
   },
 }));
 
+vi.mock('../../services/marketService', () => ({
+  marketService: {
+    recheckPendingPublicSyncs: vi.fn().mockResolvedValue([]),
+    getSyncConnectStatus: vi.fn().mockResolvedValue(null),
+    getMyMarketProfile: vi.fn().mockResolvedValue(null),
+  },
+}));
+
 vi.mock('../../sync/syncBridge', () => ({
   updateNetworkStatus: vi.fn().mockResolvedValue(undefined),
   wakeSyncCoordinator: vi.fn().mockResolvedValue(undefined),
@@ -66,6 +85,13 @@ describe('SessionContext Tauri event bridge', () => {
   beforeEach(() => {
     eventListeners.clear();
     vi.clearAllMocks();
+    vi.mocked(marketService.recheckPendingPublicSyncs).mockResolvedValue([]);
+    vi.mocked(marketService.getSyncConnectStatus).mockImplementation(
+      () => new Promise<FrontendSyncConnectStatus>(() => {}),
+    );
+    vi.mocked(marketService.getMyMarketProfile).mockImplementation(
+      () => new Promise<FrontendMyMarketProfile>(() => {}),
+    );
   });
 
   it('S10-X4: emits POST_INBOX_UPDATED, SYNC_COMPLETED, and WOT_UPDATED when humoco://post-synced reports importedWotLists > 0', async () => {
@@ -553,6 +579,263 @@ describe('SessionContext Tauri event bridge', () => {
     } finally {
       window.removeEventListener('humoco:transient-sync-toast', onToast);
       window.removeEventListener('humoco:sync-status-updated', onStatusUpdated);
+    }
+  });
+
+  it('dispatches sync-status-updated and toast when recheckPendingPublicSyncs resolves in the same session', async () => {
+    const activated: FrontendPublicSyncInfo = {
+      writeUrl: 'https://activated.example.org/sync.php',
+      readUrl: 'https://activated.example.org/data',
+      dropPub: 'bb'.repeat(32),
+      accessPubkey: 'cc'.repeat(32),
+      authorizedChannels: ['backup'],
+    };
+    vi.mocked(marketService.recheckPendingPublicSyncs).mockResolvedValueOnce([activated]);
+
+    let sessionRef: ReturnType<typeof useSession> | null = null;
+    function Observer() {
+      sessionRef = useSession();
+      return null;
+    }
+
+    const toasts: Array<{ message: string; variant?: string }> = [];
+    let statusUpdatedCount = 0;
+    const onToast = (e: Event) => {
+      toasts.push((e as CustomEvent<{ message: string; variant?: string }>).detail);
+    };
+    const onStatus = () => {
+      statusUpdatedCount += 1;
+    };
+    window.addEventListener(TRANSIENT_SYNC_TOAST_EVENT, onToast);
+    window.addEventListener(SYNC_STATUS_UPDATED_EVENT, onStatus);
+
+    try {
+      render(
+        <SessionProvider>
+          <Observer />
+        </SessionProvider>,
+      );
+      await waitFor(() => expect(sessionRef).not.toBeNull());
+
+      await act(async () => {
+        sessionRef!.notifyLogin('Alice', 'alice');
+      });
+
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        await Promise.resolve();
+      });
+
+      await waitFor(() => {
+        expect(statusUpdatedCount).toBe(1);
+        expect(toasts).toHaveLength(1);
+      });
+      expect(toasts[0].variant).toBe('success');
+      expect(marketService.recheckPendingPublicSyncs).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(TRANSIENT_SYNC_TOAST_EVENT, onToast);
+      window.removeEventListener(SYNC_STATUS_UPDATED_EVENT, onStatus);
+    }
+  });
+
+  it('drops stale recheckPendingPublicSyncs result after logout and re-login (sessionGenRef guard)', async () => {
+    let resolveRecheck!: (items: FrontendPublicSyncInfo[]) => void;
+    vi.mocked(marketService.recheckPendingPublicSyncs).mockImplementationOnce(
+      () =>
+        new Promise<FrontendPublicSyncInfo[]>((resolve) => {
+          resolveRecheck = resolve;
+        }),
+    );
+
+    let sessionRef: ReturnType<typeof useSession> | null = null;
+    function Observer() {
+      sessionRef = useSession();
+      return null;
+    }
+
+    const toasts: Array<{ message: string; variant?: string }> = [];
+    let statusUpdatedCount = 0;
+    const onToast = (e: Event) => {
+      toasts.push((e as CustomEvent<{ message: string; variant?: string }>).detail);
+    };
+    const onStatus = () => {
+      statusUpdatedCount += 1;
+    };
+    window.addEventListener(TRANSIENT_SYNC_TOAST_EVENT, onToast);
+    window.addEventListener(SYNC_STATUS_UPDATED_EVENT, onStatus);
+
+    try {
+      render(
+        <SessionProvider>
+          <Observer />
+        </SessionProvider>,
+      );
+      await waitFor(() => expect(sessionRef).not.toBeNull());
+
+      await act(async () => {
+        sessionRef!.notifyLogin('Alice', 'alice');
+      });
+
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      expect(marketService.recheckPendingPublicSyncs).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        sessionRef!.notifyLogout();
+      });
+      await act(async () => {
+        sessionRef!.notifyLogin('Bob', 'bob');
+      });
+
+      await act(async () => {
+        resolveRecheck([
+          {
+            writeUrl: 'https://stale-alice.example.org/sync.php',
+            readUrl: 'https://stale-alice.example.org/data',
+            dropPub: 'dd'.repeat(32),
+            accessPubkey: 'ee'.repeat(32),
+            authorizedChannels: ['backup'],
+          },
+        ]);
+        await Promise.resolve();
+      });
+
+      expect(statusUpdatedCount).toBe(0);
+      expect(toasts).toHaveLength(0);
+    } finally {
+      window.removeEventListener(TRANSIENT_SYNC_TOAST_EVENT, onToast);
+      window.removeEventListener(SYNC_STATUS_UPDATED_EVENT, onStatus);
+    }
+  });
+
+  it('drops stale initial getSyncConnectStatus resolution after logout and re-login (sessionGenRef guard)', async () => {
+    const resolvers: Array<(st: FrontendSyncConnectStatus) => void> = [];
+    vi.mocked(marketService.getSyncConnectStatus).mockImplementation(
+      () =>
+        new Promise<FrontendSyncConnectStatus>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+
+    let sessionRef: ReturnType<typeof useSession> | null = null;
+    function Observer() {
+      sessionRef = useSession();
+      return null;
+    }
+
+    const receivedStatuses: FrontendSyncConnectStatus[] = [];
+    const onConnectStatus = (e: Event) => {
+      receivedStatuses.push((e as CustomEvent<FrontendSyncConnectStatus>).detail);
+    };
+    window.addEventListener(SYNC_CONNECT_STATUS_EVENT, onConnectStatus);
+
+    try {
+      render(
+        <SessionProvider>
+          <Observer />
+        </SessionProvider>,
+      );
+      await waitFor(() => expect(sessionRef).not.toBeNull());
+
+      await act(async () => {
+        sessionRef!.notifyLogin('Alice', 'alice');
+      });
+      await waitFor(() => expect(resolvers.length).toBe(1));
+
+      await act(async () => {
+        sessionRef!.notifyLogout();
+      });
+      await act(async () => {
+        sessionRef!.notifyLogin('Bob', 'bob');
+      });
+      await waitFor(() => expect(resolvers.length).toBe(2));
+
+      await act(async () => {
+        resolvers[0]({
+          jobId: 99,
+          phase: 'probing',
+          serverHost: 'alice-stale.example.org',
+          attempt: 1,
+          total: 1,
+          highLoadFallback: false,
+          isStarterSync: true,
+        });
+        await Promise.resolve();
+      });
+
+      expect(receivedStatuses).toHaveLength(0);
+
+      await act(async () => {
+        resolvers[1]({
+          jobId: 100,
+          phase: 'probing',
+          serverHost: 'bob-fresh.example.org',
+          attempt: 1,
+          total: 1,
+          highLoadFallback: false,
+          isStarterSync: true,
+        });
+        await Promise.resolve();
+      });
+
+      expect(receivedStatuses).toHaveLength(1);
+      expect(receivedStatuses[0].serverHost).toBe('bob-fresh.example.org');
+    } finally {
+      window.removeEventListener(SYNC_CONNECT_STATUS_EVENT, onConnectStatus);
+    }
+  });
+
+  it('forwards humoco://sync-connect-progress phase cancelled without toast or sync-status-updated', async () => {
+    const receivedStatuses: FrontendSyncConnectStatus[] = [];
+    const toasts: Array<{ message: string }> = [];
+    let statusUpdatedCount = 0;
+    const onConnectStatus = (e: Event) => {
+      receivedStatuses.push((e as CustomEvent<FrontendSyncConnectStatus>).detail);
+    };
+    const onToast = (e: Event) => {
+      toasts.push((e as CustomEvent<{ message: string }>).detail);
+    };
+    const onStatusUpdated = () => {
+      statusUpdatedCount += 1;
+    };
+    window.addEventListener(SYNC_CONNECT_STATUS_EVENT, onConnectStatus);
+    window.addEventListener(TRANSIENT_SYNC_TOAST_EVENT, onToast);
+    window.addEventListener(SYNC_STATUS_UPDATED_EVENT, onStatusUpdated);
+
+    try {
+      render(
+        <SessionProvider>
+          <div />
+        </SessionProvider>,
+      );
+
+      await waitFor(() => {
+        expect(eventListeners.has('humoco://sync-connect-progress')).toBe(true);
+      });
+
+      await act(async () => {
+        eventListeners.get('humoco://sync-connect-progress')!({
+          payload: {
+            jobId: 12,
+            phase: 'cancelled',
+            serverHost: 'cancel.example.org',
+            attempt: 1,
+            total: 1,
+            highLoadFallback: false,
+            isStarterSync: true,
+          },
+        });
+      });
+
+      expect(receivedStatuses).toHaveLength(1);
+      expect(receivedStatuses[0].phase).toBe('cancelled');
+      expect(toasts).toHaveLength(0);
+      expect(statusUpdatedCount).toBe(0);
+    } finally {
+      window.removeEventListener(SYNC_CONNECT_STATUS_EVENT, onConnectStatus);
+      window.removeEventListener(TRANSIENT_SYNC_TOAST_EVENT, onToast);
+      window.removeEventListener(SYNC_STATUS_UPDATED_EVENT, onStatusUpdated);
     }
   });
 });

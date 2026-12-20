@@ -286,6 +286,7 @@ impl AppState {
             .unwrap_or_else(|e| e.into_inner());
         if let Some(active) = guard.cancel_flag.take() {
             active.store(true, std::sync::atomic::Ordering::SeqCst);
+            guard.job_id = guard.job_id.wrapping_add(1);
             guard.status.phase = "cancelled".to_string();
             guard.status.error_code = Some("error.sync.cancelled".to_string());
             guard.status.error_message = Some("Sync connection cancelled".to_string());

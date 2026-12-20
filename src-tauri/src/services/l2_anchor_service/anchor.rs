@@ -23,7 +23,7 @@ pub(crate) struct BoundSingleAnchorSetup {
     pub offline_deferred: bool,
 }
 
-fn is_transient_lock_error(err: &sync_client::SyncClientError) -> bool {
+pub(super) fn is_transient_lock_error(err: &sync_client::SyncClientError) -> bool {
     matches!(
         err,
         sync_client::SyncClientError::Transport(_)
@@ -215,8 +215,8 @@ pub(super) fn collect_ordered_candidates_from_cache(
                 if !is_usable || probe.max_retention_quarter < req_quarter {
                     continue;
                 }
-                if lock_admin_trust_override(&policy, &probe.admin_pub)
-                    == LockAdminTrustOverride::ExplicitlyDistrusted
+                let trust_override = lock_admin_trust_override(&policy, &probe.admin_pub);
+                if trust_override == LockAdminTrustOverride::ExplicitlyDistrusted
                     || crate::l2_lifecycle::is_server_key_revoked(
                         &offenders,
                         &srv.lock_pub,
@@ -229,15 +229,14 @@ pub(super) fn collect_ordered_candidates_from_cache(
                 else {
                     continue;
                 };
-                let prio = best_prio_by_url
-                    .get(&crate::services::common::normalize_sync_url(&srv.write_url))
-                    .copied()
-                    .or_else(|| {
-                        best_prio_by_admin
-                            .get(&probe.admin_pub.trim().to_ascii_lowercase())
-                            .copied()
-                    })
-                    .unwrap_or(1);
+                let Some(prio) = resolve_probe_priority(
+                    &best_prio_by_url,
+                    &best_prio_by_admin,
+                    probe,
+                    trust_override,
+                ) else {
+                    continue;
+                };
                 ordered.push((
                     u8::from(!is_live),
                     prio,
@@ -347,6 +346,7 @@ async fn mint_and_register_single_anchor(
     )?;
 
     let mut saw_permanent_rejection = false;
+    let mut saw_transient_failure = false;
     for cand in candidates {
         let manifest = AnchorManifest {
             server: cand.server.clone(),
@@ -392,7 +392,9 @@ async fn mint_and_register_single_anchor(
                 ));
             }
             Err(err) => {
-                if !is_transient_lock_error(&err) {
+                if is_transient_lock_error(&err) {
+                    saw_transient_failure = true;
+                } else {
                     saw_permanent_rejection = true;
                 }
                 log::debug!(
@@ -403,7 +405,7 @@ async fn mint_and_register_single_anchor(
             }
         }
     }
-    Ok((None, saw_permanent_rejection))
+    Ok((None, saw_permanent_rejection && !saw_transient_failure))
 }
 
 fn assemble_deferred_offline_single_anchor(

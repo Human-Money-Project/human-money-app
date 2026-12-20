@@ -29,16 +29,16 @@ import { stringifyError, translateError, translateErrorList } from '../../utils/
 import { canNativeShareFile, openFileAsBytes, shareOrSaveBytes } from '../../utils/fileIo';
 import {
     buildContactSyncDescriptors,
-    normalizeSyncUrlInput,
+    mergeContactSyncDescriptors,
     parseContactCard,
 } from '../../utils/humocoUri';
 import { logger } from '../../utils/log';
 import {
     notifySyncStatusUpdated,
     showTransientSyncToast,
+    summarizeSyncResults,
     SYNC_STATUS_UPDATED_EVENT,
 } from '../../utils/syncEvents';
-import { isValidSlotHex64 } from '../../utils/syncCapability';
 import { isExactSameUserId } from '../../utils/userIdHelper';
 
 export interface AddressBookFeedback {
@@ -239,61 +239,12 @@ export function useAddressBook({
         ) => {
             const existing = did ? contacts.find((c) => isExactSameUserId(c.did, did)) : undefined;
             if (existing) {
-                const mergedSyncs = [...(existing.syncs || [])].slice(0, 3);
-                let addedSyncCount = 0;
-                const pushUniqueSync = (candidate: FrontendSyncDescriptor) => {
-                    const normWrite = (
-                        normalizeSyncUrlInput(candidate.writeUrl) || candidate.writeUrl
-                    ).trim();
-                    const normRead = (
-                        normalizeSyncUrlInput(candidate.readUrl) || candidate.readUrl
-                    ).trim();
-                    const candidateKey = (normWrite || normRead).toLowerCase();
-                    if (!candidateKey) return;
-                    const duplicateIndex = mergedSyncs.findIndex((d) => {
-                        const existingWrite = (
-                            normalizeSyncUrlInput(d.writeUrl) || d.writeUrl
-                        ).toLowerCase();
-                        const existingRead = (
-                            normalizeSyncUrlInput(d.readUrl) || d.readUrl
-                        ).toLowerCase();
-                        return existingWrite === candidateKey || existingRead === candidateKey;
-                    });
-                    if (duplicateIndex >= 0) {
-                        const existingEntry = mergedSyncs[duplicateIndex];
-                        if (
-                            !isValidSlotHex64(existingEntry.slotId) &&
-                            isValidSlotHex64(candidate.slotId)
-                        ) {
-                            mergedSyncs[duplicateIndex] = {
-                                ...existingEntry,
-                                slotId: candidate.slotId,
-                            };
-                            addedSyncCount += 1;
-                        }
-                    } else if (mergedSyncs.length < 3) {
-                        mergedSyncs.push({
-                            ...candidate,
-                            writeUrl: normWrite || candidate.writeUrl,
-                            readUrl: normRead || candidate.readUrl,
-                        });
-                        addedSyncCount += 1;
-                    }
-                };
-                for (const d of syncs || []) {
-                    pushUniqueSync(d);
-                }
-                for (const rawUrl of syncUrls || []) {
-                    const normalized = normalizeSyncUrlInput(rawUrl);
-                    if (!normalized) continue;
-                    pushUniqueSync({
-                        writeUrl: normalized,
-                        readUrl: '',
-                        dropPub: '',
-                        failCount: 0,
-                        status: 'unverified',
-                    });
-                }
+                const incoming: FrontendSyncDescriptor[] = [
+                    ...(syncs || []),
+                    ...buildContactSyncDescriptors(syncUrls),
+                ];
+                const { merged: mergedSyncs, addedCount: addedSyncCount } =
+                    mergeContactSyncDescriptors(existing.syncs || [], incoming);
                 setEditingContact({ ...existing, syncs: mergedSyncs });
                 setMergedSyncCountFromScan(addedSyncCount);
                 setInitialAddDid(undefined);
@@ -591,6 +542,7 @@ export function useAddressBook({
             return;
         }
 
+        const summary = summarizeSyncResults(res, postRes);
         const totalConnected = updatedOverview?.connectedCount ?? syncOverview?.connectedCount ?? 0;
         const totalPolled = (res?.polledSyncs ?? 0) + (postRes?.polledSyncs ?? 0);
         const totalUploaded = (res?.uploadedTo ?? 0) + (postRes?.uploadedTo ?? 0);
@@ -598,16 +550,13 @@ export function useAddressBook({
             totalConnected > 0 ||
             totalPolled > 0 ||
             totalUploaded > 0 ||
-            (res?.importedWotLists ?? 0) > 0 ||
-            (postRes?.importedWotLists ?? 0) > 0 ||
-            (res?.importedCards ?? 0) > 0;
+            summary.hasUpdates;
 
         if (!hasActivity) {
             if (
-                res?.status === 'skippedWifiOnly' ||
+                summary.skippedWifiOnly ||
                 res?.status === 'skippedCooldown' ||
-                res?.status === 'sessionSuperseded' ||
-                postRes?.skippedWifiOnly
+                res?.status === 'sessionSuperseded'
             ) {
                 return;
             }
@@ -625,21 +574,16 @@ export function useAddressBook({
             return;
         }
 
-        const totalImportedWotLists = (res?.importedWotLists ?? 0) + (postRes?.importedWotLists ?? 0);
+        const totalImportedWotLists = summary.totalImportedWotLists;
         setFeedbackMsg({
             type: 'success',
             message: t(
                 'contacts.syncServicesSuccess',
                 'Online-Postfächer synchronisiert: {{wot}} Vertrauensliste(n), {{cards}} Angebot(e).',
-                { wot: totalImportedWotLists, cards: res?.importedCards ?? 0 },
+                { wot: totalImportedWotLists, cards: summary.importedCards },
             ),
         });
-        const hasAnyNew =
-            totalImportedWotLists > 0 ||
-            (res?.importedCards ?? 0) > 0 ||
-            (postRes?.importedPayments ?? 0) > 0 ||
-            (postRes?.newWotHandshakes ?? 0) > 0;
-        if (!hasAnyNew) {
+        if (!summary.hasUpdates) {
             showTransientSyncToast({
                 message: t('common.syncUpToDateToast', 'Alles aktuell – keine neuen Einträge.'),
                 variant: 'info',

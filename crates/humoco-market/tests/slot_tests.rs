@@ -6,8 +6,8 @@ use humoco_market::{
     seal_multi_class_slot_blob, seal_slot_blob, seal_slot_payload, sign_card_bundle, sign_sd_card,
     AcceptOutcome, CardEnvelope, CardItem, CardPayload, CardPayloadInput, CardStore, MarketError,
     SdCard, Skill, StoredCard, BACKUP_PAD_BLOCK_BYTES, BACKUP_SLOT_MAGIC, CARD_SD_PADDED_LEN,
-    DROP_BACKUP_DELTA_MAX_BYTES, DROP_BACKUP_MAX_BYTES, MAX_DECOMPRESSED_SLOT_BYTES, SLOT_MAGIC,
-    SLOT_MULTI_MAGIC,
+    DROP_BACKUP_DELTA_MAX_BYTES, DROP_BACKUP_MAX_BYTES, MAX_DECOMPRESSED_BACKUP_BYTES,
+    MAX_DECOMPRESSED_SLOT_BYTES, SLOT_MAGIC, SLOT_MULTI_MAGIC,
 };
 use proptest::prelude::*;
 
@@ -1248,4 +1248,71 @@ fn s02_x1_forwarded_card_claiming_hops_1_clamped_by_writer_did() {
     );
     assert_eq!(res_dave, AcceptOutcome::RejectedHops);
     assert!(!store.cards.contains_key(&dave_did));
+}
+
+#[test]
+fn test_backup_slot_enforces_max_decompressed_backup_bytes_zip_bomb_cap() {
+    let seed = [0x5Au8; 32];
+    // Positive baseline: 2 MiB of zeros compresses tiny and stays well under 32 MiB cap.
+    let valid_payload = vec![0u8; 2 * 1024 * 1024];
+    let sealed_valid =
+        seal_backup_slot_bytes(&valid_payload, DROP_BACKUP_MAX_BYTES, &seed, "backup")
+            .expect("2 MiB compressible backup must seal");
+    let opened_valid = open_backup_slot_bytes(&sealed_valid, &seed, "backup")
+        .expect("2 MiB compressible backup must open");
+    assert_eq!(opened_valid.len(), valid_payload.len());
+
+    // Negative boundary 1: sealing rejects payloads > MAX_DECOMPRESSED_BACKUP_BYTES upfront.
+    let bomb_payload = vec![0u8; MAX_DECOMPRESSED_BACKUP_BYTES + 1024];
+    assert_payload_too_large_err(
+        seal_backup_slot_bytes(&bomb_payload, DROP_BACKUP_MAX_BYTES, &seed, "backup"),
+        "Backup payload length",
+    );
+
+    // Negative boundary 2: manually deflated+encrypted zip-bomb frame fitting inside 64 KiB
+    // on the wire must be rejected by open_backup_slot_bytes (> MAX_DECOMPRESSED_BACKUP_BYTES).
+    use chacha20poly1305::aead::{Aead, KeyInit};
+    use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+    use flate2::write::DeflateEncoder;
+    use flate2::Compression;
+    use hkdf::Hkdf;
+    use sha2::Sha256;
+    use std::io::Write;
+
+    let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&bomb_payload).unwrap();
+    let compressed = enc.finish().unwrap();
+    let ct_len = (compressed.len() + 16) as u32;
+    let padded_len =
+        ((8 + 4 + 24 + ct_len as usize).div_ceil(BACKUP_PAD_BLOCK_BYTES)) * BACKUP_PAD_BLOCK_BYTES;
+    assert!(padded_len <= DROP_BACKUP_MAX_BYTES);
+    let hk = Hkdf::<Sha256>::new(None, &seed);
+    let mut key = [0u8; 32];
+    hk.expand(b"HUMOCO-BACKUP-SLOT-AEAD-V1", &mut key).unwrap();
+    let mut aad = Vec::new();
+    aad.extend_from_slice(BACKUP_SLOT_MAGIC);
+    aad.extend_from_slice(b"backup");
+    aad.push(0x00);
+    aad.extend_from_slice(&ct_len.to_be_bytes());
+    aad.extend_from_slice(&(padded_len as u32).to_be_bytes());
+    let nonce = [0x11u8; 24];
+    let ct = XChaCha20Poly1305::new((&key).into())
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            chacha20poly1305::aead::Payload {
+                msg: &compressed,
+                aad: &aad,
+            },
+        )
+        .unwrap();
+    let mut frame = Vec::with_capacity(padded_len);
+    frame.extend_from_slice(BACKUP_SLOT_MAGIC);
+    frame.extend_from_slice(&ct_len.to_be_bytes());
+    frame.extend_from_slice(&nonce);
+    frame.extend_from_slice(&ct);
+    frame.resize(padded_len, 0u8);
+    assert_payload_too_large_err(
+        open_backup_slot_bytes(&frame, &seed, "backup"),
+        "Decompressed slot payload exceeds",
+    );
 }

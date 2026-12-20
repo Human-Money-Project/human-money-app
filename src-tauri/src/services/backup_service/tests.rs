@@ -487,7 +487,8 @@ async fn test_restore_anchored_voucher_offline_sets_pending_l2_reconciliation_an
     let (clean_outcome, clean_state) =
         export_and_finalize_restore_for_test(&base_dir, "clean", &mut svc_clean, password).await;
     assert_eq!(clean_outcome.active_voucher_queries_count, 0);
-    assert_eq!(clean_outcome.restored_active_vouchers_count, 1);
+    assert_eq!(clean_outcome.restored_active_vouchers_count, 0);
+    assert_eq!(clean_outcome.restored_pending_confirmation_count, 1);
     assert_eq!(
         clean_outcome.l2_reconciliation_status,
         "no_anchored_vouchers"
@@ -725,15 +726,15 @@ fn test_s07_2_compute_backup_status_dto_excludes_revoked_sync_targets() {
         market_selected_syncs: vec![crate::models::FrontendSyncDescriptor {
             write_url: "https://revoked-friend.example.org/sync.php".to_string(),
             read_url: "https://revoked-friend.example.org/d".to_string(),
-            drop_pub: "11".repeat(32),
+            drop_pub: crate::test_support::test_ed25519_pub_hex(0x11),
             status: "revoked".to_string(),
             ..Default::default()
         }],
         public_syncs: vec![crate::settings::StoredPublicSync {
             write_url: "https://revoked-pub.example.org/sync.php".to_string(),
             read_url: "https://revoked-pub.example.org/d".to_string(),
-            drop_pub: "22".repeat(32),
-            access_pubkey: "33".repeat(32),
+            drop_pub: crate::test_support::test_ed25519_pub_hex(0x22),
+            access_pubkey: crate::test_support::test_ed25519_pub_hex(0x33),
             enabled: true,
             status: "revoked".to_string(),
             ..Default::default()
@@ -757,8 +758,8 @@ fn test_s07_2_compute_backup_status_dto_excludes_revoked_sync_targets() {
     policy.public_syncs.push(crate::settings::StoredPublicSync {
         write_url: "https://active-pub.example.org/sync.php".to_string(),
         read_url: "https://active-pub.example.org/d".to_string(),
-        drop_pub: "44".repeat(32),
-        access_pubkey: "55".repeat(32),
+        drop_pub: crate::test_support::test_ed25519_pub_hex(0x44),
+        access_pubkey: crate::test_support::test_ed25519_pub_hex(0x55),
         enabled: true,
         status: "active".to_string(),
         ..Default::default()
@@ -780,7 +781,7 @@ fn test_s07_2_compute_backup_status_dto_excludes_revoked_sync_targets() {
         .push(crate::models::FrontendSyncDescriptor {
             write_url: "https://pending-friend.example.org/sync.php".to_string(),
             read_url: "https://pending-friend.example.org/d".to_string(),
-            drop_pub: "66".repeat(32),
+            drop_pub: crate::test_support::test_ed25519_pub_hex(0x66),
             status: "pending_auth".to_string(),
             ..Default::default()
         });
@@ -1661,7 +1662,6 @@ async fn test_sync_backup_stale_clone_aborts_upload_and_blocks_spend() {
 #[tokio::test]
 async fn test_sync_backup_divergent_fork_aborts_upload_and_locks_seal() {
     use crate::test_support::create_test_state;
-    use human_money_core::models::seal::SealLockReason;
 
     // Invariant: A diverged clone (local offline write after v1) attempting sync against newer
     // remote state MUST abort upload, record fork_detected, and persist SealLockReason::ForkDetected.
@@ -1697,23 +1697,40 @@ async fn test_sync_backup_divergent_fork_aborts_upload_and_locks_seal() {
     .await
     .unwrap();
     assert_eq!(res_b_fork.uploaded_to, 0);
+    assert!(
+        res_b_fork
+            .errors
+            .iter()
+            .any(|e| e.contains("FORK_DETECTED")),
+        "expected FORK_DETECTED error, got {:?}",
+        res_b_fork.errors
+    );
     assert_eq!(
         *setup.server.slots.lock().unwrap(),
         setup.server_slots_after_a
     );
 
-    let lc_fork = state_b_fork
+    // Atomic fork lockdown immediately logs out the active session and clears caches.
+    let locked_err = state_b_fork
         .get_or_load_internal_lifecycle_locked(Some(password))
-        .unwrap();
-    assert!(lc_fork.pending_restore_l2_reconciliation);
-    assert_eq!(
-        lc_fork.wallet_sync_alert.as_ref().map(|a| a.kind.as_str()),
-        Some("fork_detected")
-    );
-    let s = state_b_fork.service.lock().unwrap();
-    assert_eq!(
-        s.get_seal_lock_reason(Some(password)).unwrap(),
-        Some(SealLockReason::ForkDetected)
+        .expect_err("atomic fork lockdown must immediately log out active session");
+    assert_eq!(locked_err.code, "error.wallet.locked");
+
+    let mut check_svc = AppService::new(&setup.wallet_b_dir).unwrap();
+    let relogin_err = check_svc
+        .login(
+            &profiles_fork[0].folder_name,
+            password,
+            false,
+            "device-drops-test".to_string(),
+        )
+        .expect_err("persisted ForkDetected seal lock must block subsequent login");
+    assert!(
+        matches!(
+            relogin_err,
+            human_money_core::app_service::AppFacadeError::WalletLockedDueToFork
+        ),
+        "expected WalletLockedDueToFork, got {relogin_err:?}"
     );
 }
 
@@ -7199,4 +7216,243 @@ async fn plan08_legacy_backup_state_without_base_seal_coords_self_heals_with_fre
         repaired_state.base_seal_tx_nonce,
         Some(cur_seal.payload.tx_nonce)
     );
+}
+
+async fn spawn_mock_info_server(
+    drop_pub: String,
+    delegation: Option<crate::sync_client::SyncLockDelegationDto>,
+) -> (String, String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let write_url = format!("http://127.0.0.1:{port}/sync.php");
+    let read_url = format!("http://127.0.0.1:{port}/d");
+    let lock_json = delegation.map(|del| {
+        serde_json::json!({
+            "lock_pub": del.lock_pub,
+            "delegation": del,
+            "max_retention_quarter": 8200,
+            "max_inodes": 50000,
+            "used_inodes": 0,
+            "inode_warning": false,
+            "pow_base_bits": 0,
+            "allow_pow_tickets": false,
+            "ticket_pow_bits": 0,
+        })
+    });
+    let body = serde_json::json!({
+        "drop_pub": drop_pub,
+        "read_url": read_url,
+        "channels": ["card", "wot", "backup", "post"],
+        "lock": lock_json,
+    })
+    .to_string();
+    let srv = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            if n == 0 {
+                continue;
+            }
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream
+                .write_all(resp.as_bytes())
+                .await
+                .expect("write mock info response");
+        }
+    });
+    (write_url, read_url, srv)
+}
+
+#[tokio::test]
+async fn restore_resolved_sync_targets_rejects_unauthenticated_info_only_target() {
+    let dir = temp_test_dir("restore_unauth_target");
+    let pw = "TestPassword123!";
+    let svc = setup_test_app(&dir, "Alice", pw);
+    let state = crate::test_support::create_test_state(svc);
+    let admin_sk = ed25519_dalek::SigningKey::from_bytes(&[0x61; 32]);
+    let dp = hex::encode(admin_sk.verifying_key().as_bytes());
+    let (new_w, new_r, srv) = spawn_mock_info_server(dp.clone(), None).await;
+    let old_w = "http://127.0.0.1:1/old/sync.php".to_string();
+    let old_r = "http://127.0.0.1:1/old/d".to_string();
+    let session = {
+        let mut s = state.lock_service().unwrap();
+        let pol = crate::settings::SecurityPolicy {
+            market_selected_syncs: vec![crate::models::FrontendSyncDescriptor {
+                write_url: old_w.clone(),
+                read_url: old_r,
+                drop_pub: dp.clone(),
+                status: "active".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        state.save_security_policy(&mut s, pol, Some(pw)).unwrap();
+        state.session_token_for_service(&s).unwrap()
+    };
+    super::restore::apply_verified_resolved_sync_targets_before_reconcile(
+        &state,
+        &session,
+        pw,
+        &[crate::models::ResolvedSyncTargetDto {
+            drop_pub: dp,
+            write_url: new_w,
+            read_url: new_r,
+            register_url: None,
+        }],
+    )
+    .await;
+    let mut s = state.lock_service().unwrap();
+    let after = state.get_or_load_security_policy(&mut s, Some(pw)).unwrap();
+    assert_eq!(after.market_selected_syncs[0].write_url, old_w);
+    srv.abort();
+}
+
+#[tokio::test]
+async fn restore_resolved_sync_targets_applies_batch_with_signed_lock_delegation() {
+    let dir = temp_test_dir("restore_signed_batch");
+    let pw = "TestPassword123!";
+    let svc = setup_test_app(&dir, "Alice", pw);
+    let state = crate::test_support::create_test_state(svc);
+    let admin1 = ed25519_dalek::SigningKey::from_bytes(&[0x62; 32]);
+    let admin2 = ed25519_dalek::SigningKey::from_bytes(&[0x63; 32]);
+    let lock1 = ed25519_dalek::SigningKey::from_bytes(&[0x64; 32])
+        .verifying_key()
+        .to_bytes();
+    let lock2 = ed25519_dalek::SigningKey::from_bytes(&[0x65; 32])
+        .verifying_key()
+        .to_bytes();
+    let dp1 = hex::encode(admin1.verifying_key().as_bytes());
+    let dp2 = hex::encode(admin2.verifying_key().as_bytes());
+    let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p1 = l1.local_addr().unwrap().port();
+    let p2 = l2.local_addr().unwrap().port();
+    drop((l1, l2));
+    let w1 = format!("http://127.0.0.1:{p1}/sync.php");
+    let r1 = format!("http://127.0.0.1:{p1}/d");
+    let w2 = format!("http://127.0.0.1:{p2}/sync.php");
+    let r2 = format!("http://127.0.0.1:{p2}/d");
+    let del1 = crate::sync_client::signed_lock_delegation_dto_for_test(
+        &admin1,
+        lock1,
+        &w1,
+        &r1,
+        1_760_000_000,
+    );
+    let del2 = crate::sync_client::signed_lock_delegation_dto_for_test(
+        &admin2,
+        lock2,
+        &w2,
+        &r2,
+        1_760_000_000,
+    );
+    let (new_w1, new_r1, srv1) = spawn_mock_info_server_bound(p1, dp1.clone(), Some(del1)).await;
+    let (new_w2, new_r2, srv2) = spawn_mock_info_server_bound(p2, dp2.clone(), Some(del2)).await;
+    let session = {
+        let mut s = state.lock_service().unwrap();
+        let pol = crate::settings::SecurityPolicy {
+            market_selected_syncs: vec![
+                crate::models::FrontendSyncDescriptor {
+                    write_url: "https://old1.example/sync.php".to_string(),
+                    read_url: "https://old1.example/d".to_string(),
+                    drop_pub: dp1.clone(),
+                    status: "active".to_string(),
+                    ..Default::default()
+                },
+                crate::models::FrontendSyncDescriptor {
+                    write_url: "https://old2.example/sync.php".to_string(),
+                    read_url: "https://old2.example/d".to_string(),
+                    drop_pub: dp2.clone(),
+                    status: "active".to_string(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        state.save_security_policy(&mut s, pol, Some(pw)).unwrap();
+        state.session_token_for_service(&s).unwrap()
+    };
+    super::restore::apply_verified_resolved_sync_targets_before_reconcile(
+        &state,
+        &session,
+        pw,
+        &[
+            crate::models::ResolvedSyncTargetDto {
+                drop_pub: dp1,
+                write_url: new_w1.clone(),
+                read_url: new_r1,
+                register_url: None,
+            },
+            crate::models::ResolvedSyncTargetDto {
+                drop_pub: dp2,
+                write_url: new_w2.clone(),
+                read_url: new_r2,
+                register_url: None,
+            },
+        ],
+    )
+    .await;
+    let mut s = state.lock_service().unwrap();
+    let after = state.get_or_load_security_policy(&mut s, Some(pw)).unwrap();
+    assert_eq!(after.market_selected_syncs[0].write_url, new_w1);
+    assert_eq!(after.market_selected_syncs[1].write_url, new_w2);
+    srv1.abort();
+    srv2.abort();
+}
+
+async fn spawn_mock_info_server_bound(
+    port: u16,
+    drop_pub: String,
+    delegation: Option<crate::sync_client::SyncLockDelegationDto>,
+) -> (String, String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let write_url = format!("http://127.0.0.1:{port}/sync.php");
+    let read_url = format!("http://127.0.0.1:{port}/d");
+    let lock_json = delegation.map(|del| {
+        serde_json::json!({
+            "lock_pub": del.lock_pub,
+            "delegation": del,
+            "max_retention_quarter": 8200,
+            "max_inodes": 50000,
+            "used_inodes": 0,
+            "inode_warning": false,
+            "pow_base_bits": 0,
+            "allow_pow_tickets": false,
+            "ticket_pow_bits": 0,
+        })
+    });
+    let body = serde_json::json!({
+        "drop_pub": drop_pub,
+        "read_url": read_url,
+        "channels": ["card", "wot", "backup", "post"],
+        "lock": lock_json,
+    })
+    .to_string();
+    let srv = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            if n == 0 {
+                continue;
+            }
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream
+                .write_all(resp.as_bytes())
+                .await
+                .expect("write mock info response");
+        }
+    });
+    (write_url, read_url, srv)
 }

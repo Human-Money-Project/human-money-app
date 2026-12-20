@@ -145,5 +145,33 @@ describe('validityDuration helpers', () => {
             value: 6,
             unit: 'M',
         });
+
+        // Day-unit fallback and invalid default string stay inside strict bounds
+        const dayBoundsStd = makeStandard({ range: ['P10D', 'P30D'], defaultDuration: 'invalid' });
+        expect(resolveDefaultValidityForStandard(dayBoundsStd, 5, 'D', fixedNow)).toEqual({
+            value: 10,
+            unit: 'D',
+        });
+        expect(resolveDefaultValidityForStandard(dayBoundsStd, 45, 'D', fixedNow)).toEqual({
+            value: 30,
+            unit: 'D',
+        });
+    });
+
+    it('rejects malformed or out-of-range ISO duration strings and zero/negative values', () => {
+        expect(parseIsoDuration('')).toBeNull();
+        expect(parseIsoDuration('P0Y')).toBeNull();
+        expect(parseIsoDuration('P-1M')).toBeNull();
+        expect(parseIsoDuration('P1Y2M')).toBeNull();
+        expect(parseIsoDuration('P10001D')).toBeNull();
+        const bounds = getValidityDurationBounds(makeStandard({ range: ['P1M', 'P1Y'] }), fixedNow);
+        expect(validateValidityDuration(0, 'M', bounds, fixedNow)).toEqual({
+            valid: false,
+            reason: 'too_short',
+        });
+        expect(validateValidityDuration(10001, 'D', bounds, fixedNow)).toEqual({
+            valid: false,
+            reason: 'too_long',
+        });
     });
 });

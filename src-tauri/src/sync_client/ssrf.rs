@@ -220,17 +220,21 @@ pub(crate) fn apply_platform_tls(builder: reqwest::ClientBuilder) -> reqwest::Cl
     builder
 }
 
-pub fn create_sync_http_client() -> reqwest::Client {
+pub fn create_hardened_http_client(timeout: std::time::Duration) -> reqwest::Client {
     apply_platform_tls(reqwest::Client::builder())
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(std::sync::Arc::new(SsrfSafeDnsResolver::new(
             loopback_sync_allowed(),
         )))
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(15))
+        .connect_timeout(std::time::Duration::from_secs(5).min(timeout))
+        .timeout(timeout)
         .build()
-        .expect("failed to build SSRF-safe sync HTTP client")
+        .expect("failed to build SSRF-safe HTTP client")
+}
+
+pub fn create_sync_http_client() -> reqwest::Client {
+    create_hardened_http_client(std::time::Duration::from_secs(15))
 }
 
 pub fn create_sync_probe_client() -> reqwest::Client {

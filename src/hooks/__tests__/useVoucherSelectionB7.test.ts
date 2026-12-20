@@ -1,10 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { hasMixedOnlineBackends } from '../useVoucherSelection';
+import { renderHook, act } from '@testing-library/react';
+import { hasMixedOnlineBackends, useVoucherSelection } from '../useVoucherSelection';
 import type { VoucherSummary } from '../../types';
 
 function makeSummary(
   id: string,
   l2BackendKind?: 'none' | 'sync_lock' | 'hmnn',
+  currentAmount = '10',
 ): VoucherSummary {
   return {
     localInstanceId: id,
@@ -12,7 +14,7 @@ function makeSummary(
     validUntil: '2028-01-01',
     creatorId: 'did:key:zAlice',
     description: '',
-    currentAmount: '10',
+    currentAmount,
     unit: 'Taler',
     rawStandardName: 'FreeTaler',
     voucherStandardUuid: 'std-1',
@@ -49,5 +51,52 @@ describe('hasMixedOnlineBackends (B7 Tier-1..3 rules)', () => {
         makeSummary('c', 'hmnn'),
       ]),
     ).toBe(true);
+  });
+});
+
+describe('useVoucherSelection.selectAmount (B7 automatic pool rules)', () => {
+  it('prefers a single homogeneous pool over mixing online and offline', () => {
+    const vouchers = [
+      makeSummary('sl-1', 'sync_lock', '10'),
+      makeSummary('hm-1', 'hmnn', '15'),
+      makeSummary('off-1', 'none', '10'),
+    ];
+    const { result } = renderHook(() => useVoucherSelection(vouchers));
+    act(() => {
+      result.current.selectAmount(12, 'Taler', 2, false, 'std-1');
+    });
+    expect([...result.current.selectedMap.keys()]).toEqual(['hm-1']);
+    expect(result.current.selectedMap.get('hm-1')).toBe('12.00');
+  });
+
+  it('never auto-mixes sync_lock and hmnn vouchers even when combined they cover the amount', () => {
+    const vouchers = [
+      makeSummary('sl-1', 'sync_lock', '10'),
+      makeSummary('hm-1', 'hmnn', '10'),
+    ];
+    const { result } = renderHook(() => useVoucherSelection(vouchers));
+    act(() => {
+      result.current.selectAmount(15, 'Taler', 2, false, 'std-1');
+    });
+    const picked = vouchers.filter((v) => result.current.selectedMap.has(v.localInstanceId));
+    expect(hasMixedOnlineBackends(picked)).toBe(false);
+    expect(picked).toHaveLength(1);
+    expect(picked[0].localInstanceId).toBe('sl-1');
+  });
+
+  it('combines at most one online backend with offline vouchers (Tier 2)', () => {
+    const vouchers = [
+      makeSummary('sl-1', 'sync_lock', '10'),
+      makeSummary('hm-1', 'hmnn', '8'),
+      makeSummary('off-1', 'none', '5'),
+    ];
+    const { result } = renderHook(() => useVoucherSelection(vouchers));
+    act(() => {
+      result.current.selectAmount(14, 'Taler', 2, false, 'std-1');
+    });
+    const picked = vouchers.filter((v) => result.current.selectedMap.has(v.localInstanceId));
+    expect(hasMixedOnlineBackends(picked)).toBe(false);
+    expect([...result.current.selectedMap.keys()]).toEqual(['sl-1', 'off-1']);
+    expect(result.current.selectedMap.get('off-1')).toBe('4.00');
   });
 });

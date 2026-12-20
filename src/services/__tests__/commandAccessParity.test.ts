@@ -211,7 +211,7 @@ function extractRustCommandTierMap(): Map<string, CommandAccessTier> {
         const queue: string[] = [];
         if (!isBootstrap) {
             queue.push(`${cmdName}_impl`);
-            for (const m of cmdBody.matchAll(/\b([a-z0-9_]+_(?:impl|with_options|with_params)|replace_local_profile_with_restored)\s*\(/g)) {
+            for (const m of cmdBody.matchAll(/\b([a-z0-9_]+_(?:impl|with_options|with_params|at)|replace_local_profile_with_restored)\s*\(/g)) {
                 queue.push(m[1]);
             }
         }
@@ -228,7 +228,7 @@ function extractRustCommandTierMap(): Map<string, CommandAccessTier> {
                 if (subTier && (!tier || TIER_RANK[subTier] > TIER_RANK[tier])) {
                     tier = subTier;
                 }
-                for (const m2 of b.matchAll(/\b([a-z0-9_]+_(?:impl|with_options|with_params)|load_admin_with_signing_key)\s*\(/g)) {
+                for (const m2 of b.matchAll(/\b([a-z0-9_]+_(?:impl|with_options|with_params|at)|load_admin_with_signing_key)\s*\(/g)) {
                     if (!visited.has(m2[1])) queue.push(m2[1]);
                 }
             }

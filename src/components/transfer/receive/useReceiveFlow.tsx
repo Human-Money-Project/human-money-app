@@ -18,6 +18,7 @@ import {
     ReceiveImportKind,
 } from '../../../utils/humocoFileClassifier';
 import { parseContactCard } from '../../../utils/humocoUri';
+import { summarizeSyncResults } from '../../../utils/syncEvents';
 import { logger } from '../../../utils/log';
 import { translateError, stringifyError } from '../../../utils/errorHelper';
 import {
@@ -507,20 +508,8 @@ export function useReceiveFlow({ onBack, onReceiveSuccess, droppedFile, onFinish
         setFeedbackMsg('');
         try {
             const res = await postService.syncPostChannels();
-            const messageOrRequestCount =
-                (res.newPaymentRequests ?? 0) +
-                (res.newMessageThreads ?? 0) +
-                (res.newThreadMessages ?? 0);
-            const dashboardCount =
-                (res.newSignRequests ?? 0) +
-                (res.newTolerancePayments ?? 0) +
-                (res.newNonContactPayments ?? 0) +
-                (res.newWotHandshakes ?? 0);
-            const incomingCount =
-                (res.importedPayments ?? 0) +
-                (res.importedSignatures ?? 0) +
-                messageOrRequestCount +
-                dashboardCount;
+            const { messageOrRequestCount, incomingPostCount: incomingCount } =
+                summarizeSyncResults(null, res);
             if (incomingCount > 0) {
                 const action =
                     messageOrRequestCount > 0 && navigate

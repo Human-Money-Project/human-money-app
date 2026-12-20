@@ -7,7 +7,7 @@ import { AlertBanner } from './components/ui/AlertBanner';
 import { ConfirmationModal } from './components/ui/ConfirmationModal';
 import { UpdateBanner } from './components/ui/UpdateBanner';
 import { StarterSyncConfirmModal, type SyncListConnectTarget } from './components/settings/sync/StarterSyncConfirmModal';
-import { CONSUMER_SYNC_DRAFT_KEY, setSessionDraft } from './components/settings/sync/syncHelpers';
+import { CONSUMER_SYNC_DRAFT_KEY, HMNN_CELL_DRAFT_KEY, setSessionDraft } from './components/settings/sync/syncHelpers';
 import { logger } from "./utils/log";
 
 // Contexts
@@ -27,7 +27,7 @@ import { LocalPeerSyncModal } from "./components/transfer/LocalPeerSyncModal";
 import { GlobalProfileEditorModal } from "./components/profile/GlobalProfileEditorModal";
 import { SetupChecklistModal } from "./components/wallet/SetupChecklistModal";
 import { EventToastStack } from "./components/shell/EventToastStack";
-import { parseCardUri, parseSyncUri } from "./utils/humocoUri";
+import { buildCellUri, parseCardUri, parseCellUri, parseSyncUri } from "./utils/humocoUri";
 import { formatShortSyncUrl } from "./utils/syncUrl";
 import { notifySyncStatusUpdated } from "./utils/syncEvents";
 import { classifyExtension, classifyHumocoFile, extractHumocoDeepLink, formatCardImportStatusFeedback } from "./utils/humocoFileClassifier";
@@ -301,6 +301,12 @@ function AppContent() {
             const parsedSync = parseSyncUri(normalizedUri);
             if (parsedSync) {
                 setPendingDeepLinkSync(parsedSync);
+            }
+        } else if (lowerUri.startsWith('humoco://cell?')) {
+            const parsedCell = parseCellUri(normalizedUri);
+            if (parsedCell) {
+                setSessionDraft(HMNN_CELL_DRAFT_KEY, buildCellUri(parsedCell));
+                navigate({ view: 'settings', initialSection: 'network' });
             }
         } else if (lowerUri.startsWith('humoco://peer?')) {
             setLocalPeerModal({

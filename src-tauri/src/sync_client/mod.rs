@@ -23,9 +23,11 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use http::normalize_etag_token;
 pub use http::{
     current_unix_timestamp, extract_etag, generate_sync_nonce, parse_retry_after, slot_content_etag,
+};
+pub(crate) use http::{
+    normalize_etag_token, read_response_bytes_bounded, read_response_json_bounded,
 };
 pub use lock_api::{
     fetch_static_lock_entry, generate_lock_probe_nonce, normalize_lock_read_base, post_lock_batch,
@@ -49,8 +51,8 @@ pub use slots::{
     submit_pow_registration,
 };
 pub use ssrf::{
-    create_sync_http_client, create_sync_probe_client, sync_origin_key, validate_sync_read_url,
-    validate_sync_url, validate_sync_url_strict,
+    create_hardened_http_client, create_sync_http_client, create_sync_probe_client,
+    sync_origin_key, validate_sync_read_url, validate_sync_url, validate_sync_url_strict,
 };
 #[cfg(test)]
 pub use types::{signed_lock_delegation_dto_for_test, signed_server_entry_for_test};

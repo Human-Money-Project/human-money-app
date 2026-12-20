@@ -655,4 +655,51 @@ mod tests {
         assert_eq!(ps_with_pt, ps_no_pt);
         assert_eq!(pt_with_pt.len(), 22);
     }
+
+    #[test]
+    fn test_get_my_quick_contact_skips_empty_drop_pub_entry_for_ps() {
+        let dir = TempDirGuard(crate::test_support::temp_test_dir(
+            "quick_contact_skip_empty_dp",
+        ));
+        let pw = "pw-ps-skip";
+        let mut svc = crate::test_support::setup_test_app(
+            &dir.0,
+            "Alice Skip",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        svc.unlock_session(pw, 3600).unwrap();
+        let state = crate::test_support::create_test_state(svc);
+        {
+            let mut s = state.lock_service().unwrap();
+            let pol = crate::settings::SecurityPolicy {
+                market_selected_syncs: vec![
+                    crate::models::FrontendSyncDescriptor {
+                        write_url: "https://empty-dp.example/sync.php".to_string(),
+                        read_url: "https://empty-dp.example/d".to_string(),
+                        drop_pub: String::new(),
+                        status: "active".to_string(),
+                        ..Default::default()
+                    },
+                    crate::models::FrontendSyncDescriptor {
+                        write_url: "https://valid.example/sync.php".to_string(),
+                        read_url: "https://valid.example/d".to_string(),
+                        drop_pub: crate::test_support::test_ed25519_pub_hex(0x42),
+                        status: "active".to_string(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            };
+            state.save_security_policy(&mut s, pol, Some(pw)).unwrap();
+        }
+        let qc = get_my_quick_contact_impl(&state, None, false).unwrap();
+        let parsed = url::Url::parse(&qc.uri).unwrap();
+        let ps = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "ps")
+            .map(|(_, v)| v.into_owned())
+            .expect("second valid entry must still yield ps");
+        assert_eq!(ps.len(), 43);
+    }
 }

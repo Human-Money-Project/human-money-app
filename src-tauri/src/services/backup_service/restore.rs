@@ -411,15 +411,14 @@ pub(crate) async fn restore_wallet_backup_impl(
     Ok(outcome)
 }
 
-async fn apply_verified_resolved_sync_targets_before_reconcile(
+pub(super) async fn apply_verified_resolved_sync_targets_before_reconcile(
     state: &AppState,
     session: &crate::session::SessionToken,
     password: &str,
     resolved_targets: &[crate::models::ResolvedSyncTargetDto],
 ) {
-    let candidates: Vec<(String, String, String, String, String)> = match state.with_session(
-        session,
-        |service| {
+    let candidates: Vec<(String, String, String, String, String)> =
+        match state.with_session(session, |service| {
             let Ok(policy) = state.get_or_load_security_policy(service, Some(password)) else {
                 return Ok(Vec::new());
             };
@@ -464,11 +463,10 @@ async fn apply_verified_resolved_sync_targets_before_reconcile(
                 }
             }
             Ok(out)
-        },
-    ) {
-        Ok(Some(list)) => list,
-        _ => return,
-    };
+        }) {
+            Ok(Some(list)) => list,
+            _ => return,
+        };
 
     if candidates.is_empty() {
         return;
@@ -476,46 +474,112 @@ async fn apply_verified_resolved_sync_targets_before_reconcile(
 
     let client = crate::sync_client::create_sync_probe_client();
     let now_secs = crate::sync_client::current_unix_timestamp();
+    let mut seen_candidates = std::collections::HashSet::new();
     let mut verified_updates = Vec::new();
     for (old_w, old_r, new_w, new_r, dp) in candidates {
-        if crate::sync_client::validate_sync_url(&new_w).is_err()
+        let dedup_key = (
+            crate::services::common::normalize_sync_url(&old_w),
+            crate::services::common::normalize_sync_url(&old_r),
+            dp.clone(),
+        );
+        if !seen_candidates.insert(dedup_key) {
+            continue;
+        }
+        let Ok(canon_new_w) = humoco_market::canonicalize_write_url(&new_w) else {
+            continue;
+        };
+        if crate::sync_client::validate_sync_url(&canon_new_w).is_err()
             || crate::sync_client::validate_sync_read_url(&new_r).is_err()
         {
             continue;
         }
+        let norm_new_w = crate::services::common::normalize_sync_url(&canon_new_w);
+        let norm_new_r = crate::services::common::normalize_sync_url(&new_r);
         let Ok(Ok(info)) = tokio::time::timeout(
             std::time::Duration::from_secs(3),
-            crate::sync_client::fetch_sync_info(&client, &new_w),
+            crate::sync_client::fetch_sync_info(&client, &canon_new_w),
         )
         .await
         else {
             continue;
         };
+        let info_read_norm = crate::services::common::normalize_sync_url(&info.read_url);
         if info.revocation.is_some()
             || !crate::services::sync_endpoints::drop_pub_matches(&dp, &info.drop_pub)
+            || info_read_norm.is_empty()
+            || info_read_norm != norm_new_r
+            || crate::sync_client::validate_sync_read_url(&info_read_norm).is_err()
         {
             continue;
         }
-        verified_updates.push((old_w, old_r, new_w, new_r, dp));
+
+        // Require cryptographic ownership proof binding `dp` to `(canon_new_w, info_read_norm)`:
+        // either a signed lock delegation on the replacement server or a signed revocation notice
+        // from the old server referencing this exact replacement.
+        let delegation_ok = info
+            .lock
+            .as_ref()
+            .and_then(|l| l.delegation.as_ref().map(|d| (l, d)))
+            .is_some_and(|(lock_info, del)| {
+                crate::sync_client::verify_lock_delegation(&lock_info.lock_pub, del, Some(&dp))
+                    && crate::services::common::normalize_sync_url(&del.write_url) == norm_new_w
+                    && crate::services::common::normalize_sync_url(&del.read_url) == info_read_norm
+            });
+        let notice_ok = if !delegation_ok {
+            let old_r_norm = crate::services::common::normalize_sync_url(&old_r);
+            let old_w_norm = crate::services::common::normalize_sync_url(&old_w);
+            if !old_r_norm.is_empty() && !old_w_norm.is_empty() {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    crate::sync_client::fetch_revocation_notice(
+                        &client,
+                        &old_r_norm,
+                        &dp,
+                        &old_w_norm,
+                    ),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .and_then(|notice| notice.replacement)
+                .is_some_and(|rep| {
+                    crate::services::sync_endpoints::drop_pub_matches(&rep.drop_pub, &dp)
+                        && humoco_market::canonicalize_write_url(&rep.write_url).is_ok_and(|w| {
+                            crate::services::common::normalize_sync_url(&w) == norm_new_w
+                        })
+                        && crate::services::common::normalize_sync_url(&rep.read_url)
+                            == info_read_norm
+                })
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !delegation_ok && !notice_ok {
+            continue;
+        }
+        verified_updates.push(crate::services::sync_engine::VerifiedRelocation {
+            old_write_url: old_w,
+            old_read_url: old_r,
+            new_write_url: canon_new_w,
+            new_read_url: info_read_norm,
+            drop_pub: dp,
+        });
     }
 
     if !verified_updates.is_empty() {
         let _ = state.with_session(session, |service| {
             let mut batch = crate::state::ProfileBatchCommit::new();
-            for (old_w, old_r, new_w, new_r, dp) in &verified_updates {
-                let _ = crate::services::sync_engine::apply_verified_relocation_to_local_stores(
-                    state,
-                    service,
-                    Some(password),
-                    old_w,
-                    old_r,
-                    new_w,
-                    new_r,
-                    dp,
-                    now_secs,
-                    &mut batch,
-                );
-            }
+            let _ = crate::services::sync_engine::apply_verified_relocations_to_local_stores(
+                state,
+                service,
+                Some(password),
+                &verified_updates,
+                now_secs,
+                &mut batch,
+            );
             let _ = batch.commit(state, service, Some(password));
             Ok(())
         });

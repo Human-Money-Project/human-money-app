@@ -223,7 +223,7 @@ describe('RenewAdModal Component', () => {
     expect(screen.getByTestId('renew-duration-30')).toBeDisabled();
     expect(screen.getByTestId('renew-duration-90')).toBeDisabled();
     expect(screen.getByTestId('renew-duration-180')).toBeDisabled();
-    const confirmBtn = screen.getByRole('button', { name: /Jetzt verlängern|Extend now/i });
+    const confirmBtn = screen.getByRole('button', { name: /Jetzt verlängern|Renew now/i });
     expect(confirmBtn).toBeDisabled();
     fireEvent.click(confirmBtn);
     expect(onRenew).not.toHaveBeenCalled();

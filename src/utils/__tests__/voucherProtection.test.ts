@@ -247,4 +247,25 @@ describe('voucherProtection helpers', () => {
             ),
         ).toBe('mixed_with_offline');
     });
+
+    it('isSelectableLockServer rejects untrusted, failing, or missing-lockPub servers', async () => {
+        const { isSelectableLockServer } = await import('../voucherProtection');
+        const base = {
+            writeUrl: 'https://lock.example/sync.php',
+            readUrl: 'https://lock.example/d',
+            adminPub: 'aa'.repeat(32),
+            lockPub: 'bb'.repeat(32),
+            source: 'public' as const,
+            status: 'ok' as const,
+            trusted: true,
+            allowPowTickets: false,
+            maxRetentionQuarter: 8250,
+            probedAtSecs: 1_760_000_000,
+        };
+        expect(isSelectableLockServer(base)).toBe(true);
+        expect(isSelectableLockServer({ ...base, status: 'cached_offline' })).toBe(true);
+        expect(isSelectableLockServer({ ...base, trusted: false })).toBe(false);
+        expect(isSelectableLockServer({ ...base, status: 'unreachable' })).toBe(false);
+        expect(isSelectableLockServer({ ...base, lockPub: '   ' })).toBe(false);
+    });
 });

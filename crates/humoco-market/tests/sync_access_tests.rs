@@ -454,7 +454,10 @@ proptest! {
         let (_r2, _r2_pk, r2_hex) = derive_public_drop_keypair(&master_seed, &dp_2).unwrap();
 
         prop_assert_ne!(r1_hex, r2_hex);
-        prop_assert!(derive_public_drop_keypair(&master_seed, "not-valid-hex").is_err());
+        prop_assert!(matches!(
+            derive_public_drop_keypair(&master_seed, "not-valid-hex"),
+            Err(humoco_market::MarketError::Validation(_))
+        ));
     }
 }
 

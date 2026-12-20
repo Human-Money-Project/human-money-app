@@ -269,11 +269,12 @@ amount_decimal_places = 4`,
       </UiModeProvider>
     );
 
-    // Initial preselected standard updates validity to 1 year (replacing default 3 years)
+    // Initial preselected standard has strict exclusive min > P1Y (without roundUpValidityTo),
+    // so default P1Y clamps up to 2 years (replacing default 3 years).
     await userEvent.click(await screen.findByTestId('voucher-validity-toggle'));
 
     await waitFor(() => {
-      expect(screen.getByDisplayValue('1')).toBeInTheDocument();
+      expect(screen.getByDisplayValue('2')).toBeInTheDocument();
     });
     expect(screen.queryByDisplayValue('3')).not.toBeInTheDocument();
     expect(screen.getByLabelText(/Voucher Type/i)).toHaveValue('freetaler_v1');

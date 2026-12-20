@@ -293,4 +293,72 @@ function makeSamplePayload(filename = 'Human-Money-App_1.0.0_amd64.AppImage') {
     );
 }
 
+// 8. Reject zero php_zip_sha256, non-HTTPS sync URLs, bad schema_version/manifest_seq/sha256/bytes, and unknown key_id
+{
+    const { encryptedKey, publicKeyHex } = generateEncryptedKeypair({
+        keyId: 'release-v1',
+        passphrase: 'strong-passphrase-2',
+    });
+    const privateKey = decryptPrivateKey(encryptedKey, 'strong-passphrase-2');
+
+    const badZeroSyncSha = makeSamplePayload();
+    badZeroSyncSha.sync.php_zip_sha256 = '00'.repeat(32);
+    assert.throws(
+        () => signReleaseManifest({ payload: badZeroSyncSha, keyData: encryptedKey, privateKey }),
+        /php_zip_sha256 must be 64 non-zero lowercase hex/,
+    );
+
+    const badHttpZip = makeSamplePayload();
+    badHttpZip.sync.php_zip_url = 'http://insecure.example/postbox.zip';
+    assert.throws(
+        () => signReleaseManifest({ payload: badHttpZip, keyData: encryptedKey, privateKey }),
+        /sync\.php_zip_url must start with https:\/\//,
+    );
+
+    const badHttpRelease = makeSamplePayload();
+    badHttpRelease.sync.release_url = 'http://insecure.example/release';
+    assert.throws(
+        () => signReleaseManifest({ payload: badHttpRelease, keyData: encryptedKey, privateKey }),
+        /sync\.release_url must start with https:\/\//,
+    );
+
+    const badSchema = makeSamplePayload();
+    badSchema.schema_version = 2;
+    assert.throws(
+        () => signReleaseManifest({ payload: badSchema, keyData: encryptedKey, privateKey }),
+        /schema_version must equal 1/,
+    );
+
+    const badSeq = makeSamplePayload();
+    badSeq.manifest_seq = 0;
+    assert.throws(
+        () => signReleaseManifest({ payload: badSeq, keyData: encryptedKey, privateKey }),
+        /manifest_seq must be a positive integer/,
+    );
+
+    const badArtSha = makeSamplePayload();
+    badArtSha.app.artifacts['linux-x86_64-appimage'].sha256 = 'not-hex';
+    assert.throws(
+        () => signReleaseManifest({ payload: badArtSha, keyData: encryptedKey, privateKey }),
+        /sha256 must be 64 lowercase hex/,
+    );
+
+    const badBytes = makeSamplePayload();
+    badBytes.app.artifacts['linux-x86_64-appimage'].bytes = 0;
+    assert.throws(
+        () => signReleaseManifest({ payload: badBytes, keyData: encryptedKey, privateKey }),
+        /bytes must be a positive integer/,
+    );
+
+    const env = signReleaseManifest({
+        payload: makeSamplePayload(),
+        keyData: encryptedKey,
+        privateKey,
+    });
+    assert.throws(
+        () => verifyReleaseManifest({ envelope: { ...env, key_id: 'unknown-v9' }, activePubkeyHex: publicKeyHex }),
+        /No trusted verifying key configured for key_id 'unknown-v9'/,
+    );
+}
+
 console.log('All release-manifest CLI tests passed.');

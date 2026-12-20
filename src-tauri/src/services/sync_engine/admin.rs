@@ -1310,6 +1310,82 @@ pub async fn delete_sync_admin_impl(
             batch
                 .commit(state, service, pw)
                 .map_err(FrontendError::from)?;
+            if let Some(ref admin) = admin_opt {
+                let removed_norms: std::collections::HashSet<String> = [
+                    normalize_sync_url(&admin.descriptor.write_url),
+                    normalize_sync_url(&admin.descriptor.read_url),
+                ]
+                .into_iter()
+                .filter(|u| !u.is_empty())
+                .collect();
+                if let Ok(Some(mut backup_state)) =
+                    load_store_opt(service, crate::state::STORE_BACKUP_SYNC_STATE, pw)
+                {
+                    let prev_len = backup_state.mirrors_by_write_url.len();
+                    backup_state
+                        .mirrors_by_write_url
+                        .retain(|k, _| !removed_norms.contains(&normalize_sync_url(k)));
+                    if backup_state.mirrors_by_write_url.len() != prev_len {
+                        let _ = save_store(
+                            service,
+                            crate::state::STORE_BACKUP_SYNC_STATE,
+                            &backup_state,
+                            pw,
+                        );
+                    }
+                }
+                if let Ok(Some(mut seal_state)) =
+                    load_store_opt(service, crate::state::STORE_SEAL_SYNC_STATE, pw)
+                {
+                    let prev_len = seal_state.mirrors_by_write_url.len();
+                    seal_state
+                        .mirrors_by_write_url
+                        .retain(|k, _| !removed_norms.contains(&normalize_sync_url(k)));
+                    if seal_state.mirrors_by_write_url.len() != prev_len {
+                        let _ = save_store(
+                            service,
+                            crate::state::STORE_SEAL_SYNC_STATE,
+                            &seal_state,
+                            pw,
+                        );
+                    }
+                }
+                let pinned_lock_pubs: std::collections::HashSet<String> = service
+                    .with_wallet(|w| {
+                        w.profile
+                            .l2_anchor_manifests
+                            .values()
+                            .map(|m| hex::encode(m.server.lock_pub))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let current_pol = state
+                    .get_or_load_security_policy(service, pw)
+                    .unwrap_or_default();
+                let _ = state.mutate_internal_lifecycle(service, pw, |lc| {
+                    lc.l2_probe_cache.retain(|lp_key, probe| {
+                        let matches_removed = removed_norms
+                            .contains(&normalize_sync_url(&probe.write_url))
+                            || removed_norms.contains(&normalize_sync_url(&probe.read_url));
+                        if !matches_removed {
+                            return true;
+                        }
+                        let is_pinned = pinned_lock_pubs.contains(&lp_key.to_ascii_lowercase())
+                            || pinned_lock_pubs.contains(&probe.lock_pub.to_ascii_lowercase());
+                        let is_explicit = crate::settings::lock_admin_trust_override(
+                            &current_pol,
+                            &probe.admin_pub,
+                        )
+                            == crate::settings::LockAdminTrustOverride::ExplicitlyTrusted;
+                        is_pinned || is_explicit
+                    });
+                });
+                state.write_cache_slot_for_service(
+                    service,
+                    |c| &mut c.own_sync_unreachable_url,
+                    None,
+                );
+            }
             Ok(admin_opt.is_some())
         },
     )?;

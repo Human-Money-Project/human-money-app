@@ -23,7 +23,11 @@ vi.mock('react-i18next', () => ({
         t: (key: string, opts?: string | { defaultValue?: string; count?: number; host?: string }) => {
             let txt = typeof opts === 'string' ? opts : opts?.defaultValue ?? key;
             if (typeof opts === 'object' && opts !== null) {
-                if (opts.count !== undefined) txt = txt.replace('{{count}}', String(opts.count));
+                if (opts.count !== undefined) {
+                    txt = txt.includes('{{count}}')
+                        ? txt.replace('{{count}}', String(opts.count))
+                        : `${txt}:${opts.count}`;
+                }
                 if (opts.host !== undefined) txt = txt.replace('{{host}}', opts.host);
             }
             return txt;
@@ -203,6 +207,8 @@ describe('StarterSyncConfirmModal', () => {
         );
 
         expect(screen.getByTestId('sync-list-confirm-content')).toHaveTextContent('Vereins-Liste');
+        expect(screen.getByTestId('sync-list-confirm-content')).toHaveTextContent('serverCount:3');
+        expect(screen.getByTestId('sync-list-confirm-content')).toHaveTextContent(/communityBadge|Gemeinschaft/i);
         fireEvent.click(screen.getByTestId('starter-sync-confirm-btn'));
 
         await waitFor(() => {

@@ -267,14 +267,14 @@ uuid = "minuto-uuid-123"`,
 
     render(<SignRequestView voucherData={mockVoucherDetails} onBack={mockOnBack} />);
 
-    const saveBtn = await screen.findByRole('button', { name: /Save to profile too/i });
-    expect(screen.getByText(/Gender required for this standard/i)).toBeInTheDocument();
-    expect(saveBtn).toBeDisabled();
+    expect(await screen.findByText(/Gender required for this standard/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Save to profile too/i })).not.toBeInTheDocument();
 
-    // Selecting '1' keeps the card mounted, enables Save, and still allows switching to '2'
+    // Selecting '1' keeps the card mounted, reveals and enables Save, and still allows switching to '2'
     const select = screen.getByTestId('signer-gender-select') as HTMLSelectElement;
     fireEvent.change(select, { target: { value: '1' } });
     expect(select.value).toBe('1');
+    const saveBtn = screen.getByRole('button', { name: /Save to profile too/i });
     expect(saveBtn).toBeEnabled();
 
     fireEvent.change(select, { target: { value: '2' } });

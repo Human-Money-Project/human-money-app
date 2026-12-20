@@ -49,9 +49,34 @@ function getSyncEndpointBadgeMeta(syncEp: FrontendSyncDescriptor, t: TFunction) 
     const rawUrl = syncEp.writeUrl || syncEp.readUrl;
     const host = formatSyncHostLabel(rawUrl);
 
-    const isPendingAuth = syncEp.status === 'pending_auth';
+    const normalizedStatus = syncEp.status?.trim().toLowerCase();
+    if (normalizedStatus === 'revoked') {
+        const statusLabel = t('contacts.syncRevoked', 'Abgeschaltet');
+        return {
+            host,
+            badgeColor: 'bg-rose-50 text-rose-800 border-rose-200 line-through',
+            dotColor: 'bg-rose-600',
+            statusLabel,
+            tooltip: syncEp.revocationReason
+                ? `${host} - ${statusLabel}: ${syncEp.revocationReason}`
+                : `${host} - ${statusLabel}`,
+        };
+    }
+
+    if (normalizedStatus === 'deprecating') {
+        const statusLabel = t('contacts.syncDeprecating', 'Wird bald abgeschaltet');
+        return {
+            host,
+            badgeColor: 'bg-amber-50 text-amber-800 border-amber-200',
+            dotColor: 'bg-amber-500',
+            statusLabel,
+            tooltip: `${host} - ${statusLabel}`,
+        };
+    }
+
+    const isPendingAuth = normalizedStatus === 'pending_auth';
     const isFailing =
-        syncEp.status === 'unreachable' || (!isPendingAuth && (syncEp.failCount ?? 0) > 0);
+        normalizedStatus === 'unreachable' || (!isPendingAuth && (syncEp.failCount ?? 0) > 0);
 
     if (isFailing) {
         const isHardUnreachable =

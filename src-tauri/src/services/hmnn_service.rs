@@ -16,7 +16,7 @@ use human_money_core::services::hmnn_client::{
     build_stamp_challenge_request, finalize_blind_stamp_response, parse_cell_join_uri,
     prepare_blind_stamp_issue_request, verify_and_extract_roaming_passes,
     verify_onboarding_response, HmnnCellAccount, HmnnDeviceState, HmnnIssuerEndpoint,
-    OrderedIssuerCandidate, PendingStampRetry, StoredRoamingPass,
+    OrderedIssuerCandidate, StoredRoamingPass,
 };
 use human_money_core::services::wallet_state_anchor::{
     build_genesis_state_anchor_entry, build_next_epoch_probe_params, build_next_state_anchor_entry,
@@ -41,6 +41,8 @@ const ROUND2_ISSUE_TIMEOUT_MS: u64 = 4_500;
 const LOCK_HEDGE_DELAY_MS: u64 = 400;
 const LOCK_REQUEST_TIMEOUT_MS: u64 = 4_500;
 const ONBOARDING_HTTP_TIMEOUT_MS: u64 = 4_500;
+const MAX_HMNN_RESPONSE_BYTES: usize = 1024 * 1024;
+const MAX_HMNN_ERROR_BODY_BYTES: usize = 4 * 1024;
 
 /// Frontend DTO summarizing one authorized Stamp Issuer inside an HMNN cell (`WP-4.2`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,7 +211,7 @@ fn utc_renew_month(now_utc_secs: u64) -> Result<u16, FrontendError> {
 
 fn random_holder_key() -> ([u8; 32], [u8; 32]) {
     let mut seed = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut seed);
+    rand::rngs::OsRng.fill_bytes(&mut seed);
     let sk = SigningKey::from_bytes(&seed);
     let pk = sk.verifying_key().to_bytes();
     (seed, pk)
@@ -232,17 +234,17 @@ pub(crate) async fn join_hmnn_cell_impl(
     password: Option<String>,
     state: &AppState,
 ) -> Result<FrontendHmnnCellSummary, FrontendError> {
-    // Enforce Full session before running onboarding mutations.
-    {
-        let _guard = state.authorize_and_lock(RequiredAccess::Full, password.as_deref())?;
-    }
+    // Enforce Full session and pin its generation before running onboarding I/O.
+    let auth = state.authorize_session(RequiredAccess::Full, password.as_deref())?;
+    let session = auth.token.clone();
 
     let parsed = parse_cell_join_uri(&uri).map_err(FrontendError::from)?;
+    crate::sync_client::validate_sync_url(&parsed.bootstrap_url)
+        .map_err(|e| FrontendError::from(e.to_string()))?;
     let now_utc_secs = Utc::now().timestamp().max(0) as u64;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(ONBOARDING_HTTP_TIMEOUT_MS))
-        .build()
-        .map_err(|e| FrontendError::from(format!("HTTP client build failed: {e}")))?;
+    let client = crate::sync_client::create_hardened_http_client(Duration::from_millis(
+        ONBOARDING_HTTP_TIMEOUT_MS,
+    ));
 
     let onboarding_url = format!("{}/v1/onboarding", parsed.bootstrap_url);
     let resp = client
@@ -256,10 +258,14 @@ pub(crate) async fn join_hmnn_cell_impl(
             resp.status()
         )));
     }
-    let onboarding: OnboardingResponse = resp
-        .json()
-        .await
-        .map_err(|e| FrontendError::from(format!("Invalid OnboardingResponse JSON: {e}")))?;
+    let onboarding: OnboardingResponse = crate::sync_client::read_response_json_bounded(
+        resp,
+        MAX_HMNN_RESPONSE_BYTES,
+        "GET /v1/onboarding",
+        "Invalid OnboardingResponse JSON",
+    )
+    .await
+    .map_err(|e| FrontendError::from(e.to_string()))?;
     let verified = verify_onboarding_response(&parsed.network_id, &onboarding, now_utc_secs)
         .map_err(FrontendError::from)?;
 
@@ -269,6 +275,14 @@ pub(crate) async fn join_hmnn_cell_impl(
         .iter()
         .map(HmnnIssuerEndpoint::from)
         .collect();
+    for ep in &issuers {
+        crate::sync_client::validate_sync_url(&ep.issuer_url)
+            .map_err(|e| FrontendError::from(format!("Invalid issuer URL: {e}")))?;
+    }
+    for op in &verified.active_roster.operators {
+        crate::sync_client::validate_sync_url(&op.base_url)
+            .map_err(|e| FrontendError::from(format!("Invalid notary URL: {e}")))?;
+    }
     let primary_server_id = parsed
         .preferred_server_id
         .filter(|sid| issuers.iter().any(|ep| ep.server_id == *sid))
@@ -285,6 +299,10 @@ pub(crate) async fn join_hmnn_cell_impl(
     let mut escrowed_units = 0u64;
     let mut roaming_passes: Vec<StoredRoamingPass> = Vec::new();
     let mut cert_valid_until_month = epoch_month_of_utc_secs(now_utc_secs).unwrap_or(0);
+    let has_claim_code = parsed
+        .claim_code
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
 
     if let Some(claim_code) = parsed
         .claim_code
@@ -315,15 +333,26 @@ pub(crate) async fn join_hmnn_cell_impl(
             .map_err(|e| FrontendError::from(format!("Invite claim failed: {e}")))?;
         if !claim_resp.status().is_success() {
             let status = claim_resp.status();
-            let err_txt = claim_resp.text().await.unwrap_or_default();
+            let err_bytes = crate::sync_client::read_response_bytes_bounded(
+                claim_resp,
+                MAX_HMNN_ERROR_BODY_BYTES,
+                "POST /v1/stamp/claim error",
+            )
+            .await
+            .unwrap_or_default();
+            let err_txt = String::from_utf8_lossy(&err_bytes);
             return Err(FrontendError::from(format!(
                 "Invite claim rejected (HTTP {status}): {err_txt}"
             )));
         }
-        let claimed: StampClaimResponse = claim_resp
-            .json()
-            .await
-            .map_err(|e| FrontendError::from(format!("Invalid StampClaimResponse JSON: {e}")))?;
+        let claimed: StampClaimResponse = crate::sync_client::read_response_json_bounded(
+            claim_resp,
+            MAX_HMNN_RESPONSE_BYTES,
+            "POST /v1/stamp/claim",
+            "Invalid StampClaimResponse JSON",
+        )
+        .await
+        .map_err(|e| FrontendError::from(e.to_string()))?;
         auth_token = claimed.auth_token;
         initial_units = claimed.initial_units;
         total_available = claimed.initial_units;
@@ -364,7 +393,7 @@ pub(crate) async fn join_hmnn_cell_impl(
         })
         .unwrap_or_else(|| hex::encode(&verified.network_id[..4]));
 
-    let account = HmnnCellAccount {
+    let mut account = HmnnCellAccount {
         network_id: verified.network_id,
         cell_name,
         cell_tier: verified.manifest.cell_tier,
@@ -385,16 +414,40 @@ pub(crate) async fn join_hmnn_cell_impl(
         joined_at_utc: now_utc_secs,
         last_quota_refresh_utc: now_utc_secs,
     };
-    let summary = summarize_cell(&account);
 
-    let mut service = state.authorize_and_lock(RequiredAccess::Full, password.as_deref())?;
-    let mut device_state = load_hmnn_state_with_service(&mut service, password.as_deref())?;
-    device_state
-        .cells
-        .retain(|c| c.network_id != account.network_id);
-    device_state.cells.push(account);
-    save_hmnn_state_with_service(&mut service, &device_state, password.as_deref())?;
-    Ok(summary)
+    state.with_session_required(
+        &session,
+        "Wallet session changed while joining HMNN cell",
+        |service| {
+            let mut device_state = load_hmnn_state_with_service(service, auth.pw())?;
+            if !has_claim_code {
+                if let Some(existing) = device_state
+                    .cells
+                    .iter()
+                    .find(|c| c.network_id == account.network_id)
+                {
+                    if !existing.auth_token.trim().is_empty() {
+                        account.auth_token = existing.auth_token.clone();
+                        account.initial_granted_units = existing.initial_granted_units;
+                        account.total_available_units = existing.total_available_units;
+                        account.escrowed_units = existing.escrowed_units;
+                        account.overdraft_debt_units = existing.overdraft_debt_units;
+                        account.cert_valid_until_month = existing.cert_valid_until_month;
+                        account.roaming_passes = existing.roaming_passes.clone();
+                        account.joined_at_utc = existing.joined_at_utc;
+                        account.last_quota_refresh_utc = existing.last_quota_refresh_utc;
+                    }
+                }
+            }
+            let summary = summarize_cell(&account);
+            device_state
+                .cells
+                .retain(|c| c.network_id != account.network_id);
+            device_state.cells.push(account);
+            save_hmnn_state_with_service(service, &device_state, auth.pw())?;
+            Ok(summary)
+        },
+    )
 }
 
 /// Refreshes quota & silently renews server-pinned failover `RoamingPass`es from `POST /v1/stamp/quota`.
@@ -417,56 +470,67 @@ async fn refresh_hmnn_cell_at(
     let cur_month = epoch_month_of_utc_secs(now_utc_secs)
         .map_err(|e| FrontendError::from(format!("Invalid UTC epoch month: {e}")))?;
     let renew_month = utc_renew_month(now_utc_secs)?;
-    let (primary_url, auth_token, secondary_targets) = {
-        let mut service =
-            state.authorize_and_lock(RequiredAccess::Unlocked, password.as_deref())?;
-        let device_state = load_hmnn_state_with_service(&mut service, password.as_deref())?;
-        let cell = device_state
-            .cells
-            .iter()
-            .find(|c| c.network_id == target_net)
-            .ok_or_else(|| FrontendError::from("HMNN cell not found in wallet".to_string()))?;
-        let primary_url = cell
-            .primary_issuer()
-            .map(|e| e.issuer_url.clone())
-            .ok_or_else(|| FrontendError::from("HMNN cell has no stamp issuer".to_string()))?;
-        let targets: Vec<u16> = cell
-            .issuers
-            .iter()
-            .filter(|e| e.server_id != cell.primary_server_id)
-            .filter(|e| {
-                !cell.roaming_passes.iter().any(|rp| {
-                    !rp.voided
-                        && rp.pass.target_server_id == e.server_id
-                        && rp.pass.valid_from_month <= renew_month
-                        && renew_month <= rp.pass.valid_until_month
-                        && rp.remaining_units() > 0
+    let auth = state.authorize_session(RequiredAccess::Unlocked, password.as_deref())?;
+    let session = auth.token.clone();
+    let (primary_url, auth_token, secondary_targets) = state.with_session_required(
+        &session,
+        "Wallet session changed while reading HMNN cell",
+        |service| {
+            let device_state = load_hmnn_state_with_service(service, auth.pw())?;
+            let cell = device_state
+                .cells
+                .iter()
+                .find(|c| c.network_id == target_net)
+                .ok_or_else(|| FrontendError::from("HMNN cell not found in wallet".to_string()))?;
+            let primary_url = cell
+                .primary_issuer()
+                .map(|e| e.issuer_url.clone())
+                .ok_or_else(|| FrontendError::from("HMNN cell has no stamp issuer".to_string()))?;
+            let targets: Vec<u16> = cell
+                .issuers
+                .iter()
+                .filter(|e| e.server_id != cell.primary_server_id)
+                .filter(|e| {
+                    !cell.roaming_passes.iter().any(|rp| {
+                        !rp.voided
+                            && rp.pass.target_server_id == e.server_id
+                            && rp.pass.valid_from_month <= renew_month
+                            && renew_month <= rp.pass.valid_until_month
+                            && rp.remaining_units() > 0
+                    })
                 })
-            })
-            .take(2)
-            .map(|e| e.server_id)
-            .collect();
-        (primary_url, cell.auth_token.clone(), targets)
-    };
+                .take(2)
+                .map(|e| e.server_id)
+                .collect();
+            Ok((primary_url, cell.auth_token.clone(), targets))
+        },
+    )?;
 
     if auth_token.trim().is_empty() {
-        let mut service =
-            state.authorize_and_lock(RequiredAccess::Unlocked, password.as_deref())?;
-        let device_state = load_hmnn_state_with_service(&mut service, password.as_deref())?;
-        let cell = device_state
-            .cells
-            .iter()
-            .find(|c| c.network_id == target_net)
-            .ok_or_else(|| FrontendError::from("HMNN cell not found in wallet".to_string()))?;
-        return Ok(summarize_cell(cell));
+        return state.with_session_required(
+            &session,
+            "Wallet session changed while reading HMNN cell",
+            |service| {
+                let device_state = load_hmnn_state_with_service(service, auth.pw())?;
+                let cell = device_state
+                    .cells
+                    .iter()
+                    .find(|c| c.network_id == target_net)
+                    .ok_or_else(|| {
+                        FrontendError::from("HMNN cell not found in wallet".to_string())
+                    })?;
+                Ok(summarize_cell(cell))
+            },
+        );
     }
 
+    crate::sync_client::validate_sync_url(&primary_url)
+        .map_err(|e| FrontendError::from(format!("Invalid issuer URL: {e}")))?;
     let (holder_pairs, holder_pubs) = generate_holder_pairs(secondary_targets.len());
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(ONBOARDING_HTTP_TIMEOUT_MS))
-        .build()
-        .map_err(|e| FrontendError::from(format!("HTTP client build failed: {e}")))?;
+    let client = crate::sync_client::create_hardened_http_client(Duration::from_millis(
+        ONBOARDING_HTTP_TIMEOUT_MS,
+    ));
     let url = format!("{}/v1/stamp/quota", primary_url.trim_end_matches('/'));
     let resp = client
         .post(&url)
@@ -484,50 +548,59 @@ async fn refresh_hmnn_cell_at(
             resp.status()
         )));
     }
-    let quota: StampQuotaResponse = resp
-        .json()
-        .await
-        .map_err(|e| FrontendError::from(format!("Invalid StampQuotaResponse JSON: {e}")))?;
-
-    let mut service = state.authorize_and_lock(RequiredAccess::Unlocked, password.as_deref())?;
-    let mut device_state = load_hmnn_state_with_service(&mut service, password.as_deref())?;
-    let cell = device_state
-        .cells
-        .iter_mut()
-        .find(|c| c.network_id == target_net)
-        .ok_or_else(|| FrontendError::from("HMNN cell not found in wallet".to_string()))?;
-
-    let extracted = verify_and_extract_roaming_passes(
-        quota.origin_roam_cert_hex.as_deref(),
-        &quota.roaming_passes,
-        &holder_pairs.0,
-        &cell.root_stamp_pub,
-        cell.prev_root_stamp_pub,
-        &cell.network_id,
-        cell.primary_server_id,
+    let quota: StampQuotaResponse = crate::sync_client::read_response_json_bounded(
+        resp,
+        MAX_HMNN_RESPONSE_BYTES,
+        "POST /v1/stamp/quota",
+        "Invalid StampQuotaResponse JSON",
     )
-    .map_err(FrontendError::from)?;
-    drop(holder_pairs);
+    .await
+    .map_err(|e| FrontendError::from(e.to_string()))?;
 
-    cell.total_available_units = quota.total_available_units.max(0) as u64;
-    cell.escrowed_units = quota.escrowed_units;
-    cell.overdraft_debt_units = quota.overdraft_debt_units;
-    cell.cert_valid_until_month = quota.cert_valid_until_month;
-    cell.last_quota_refresh_utc = now_utc_secs;
-    cell.roaming_passes
-        .retain(|p| !p.voided && p.pass.valid_until_month >= cur_month);
-    for rp in extracted {
-        if !cell
-            .roaming_passes
-            .iter()
-            .any(|p| p.pass.pass_id == rp.pass.pass_id)
-        {
-            cell.roaming_passes.push(rp);
-        }
-    }
-    let summary = summarize_cell(cell);
-    save_hmnn_state_with_service(&mut service, &device_state, password.as_deref())?;
-    Ok(summary)
+    state.with_session_required(
+        &session,
+        "Wallet session changed while refreshing HMNN cell quota",
+        |service| {
+            let mut device_state = load_hmnn_state_with_service(service, auth.pw())?;
+            let cell = device_state
+                .cells
+                .iter_mut()
+                .find(|c| c.network_id == target_net)
+                .ok_or_else(|| FrontendError::from("HMNN cell not found in wallet".to_string()))?;
+
+            let extracted = verify_and_extract_roaming_passes(
+                quota.origin_roam_cert_hex.as_deref(),
+                &quota.roaming_passes,
+                &holder_pairs.0,
+                &cell.root_stamp_pub,
+                cell.prev_root_stamp_pub,
+                &cell.network_id,
+                cell.primary_server_id,
+            )
+            .map_err(FrontendError::from)?;
+            drop(holder_pairs);
+
+            cell.total_available_units = quota.total_available_units.max(0) as u64;
+            cell.escrowed_units = quota.escrowed_units;
+            cell.overdraft_debt_units = quota.overdraft_debt_units;
+            cell.cert_valid_until_month = quota.cert_valid_until_month;
+            cell.last_quota_refresh_utc = now_utc_secs;
+            cell.roaming_passes
+                .retain(|p| !p.voided && p.pass.valid_until_month >= cur_month);
+            for rp in extracted {
+                if !cell
+                    .roaming_passes
+                    .iter()
+                    .any(|p| p.pass.pass_id == rp.pass.pass_id)
+                {
+                    cell.roaming_passes.push(rp);
+                }
+            }
+            let summary = summarize_cell(cell);
+            save_hmnn_state_with_service(service, &device_state, auth.pw())?;
+            Ok(summary)
+        },
+    )
 }
 
 /// Switches primary issuer server cleanly when provider `#1` exits permanently (`WP-4.2`).
@@ -600,22 +673,8 @@ pub(crate) async fn acquire_hmnn_stamp_with_failover_http(
         };
     }
 
-    let r1_client = match reqwest::Client::builder().timeout(r1_timeout).build() {
-        Ok(c) => c,
-        Err(e) => {
-            return HmnnStampFailoverOutcome::OfflineYellow {
-                reason: format!("HTTP client error: {e}"),
-            };
-        }
-    };
-    let r2_client = match reqwest::Client::builder().timeout(r2_timeout).build() {
-        Ok(c) => c,
-        Err(e) => {
-            return HmnnStampFailoverOutcome::OfflineYellow {
-                reason: format!("HTTP client error: {e}"),
-            };
-        }
-    };
+    let r1_client = crate::sync_client::create_hardened_http_client(r1_timeout);
+    let r2_client = crate::sync_client::create_hardened_http_client(r2_timeout);
 
     let mut last_reason = String::from("all issuer candidates failed");
     for cand in candidates {
@@ -651,6 +710,10 @@ pub(crate) async fn acquire_hmnn_stamp_with_failover_http(
             }
         };
 
+        if crate::sync_client::validate_sync_url(&base_url).is_err() {
+            last_reason = format!("issuer #{server_id} rejected by URL policy");
+            continue;
+        }
         let chal_req = build_stamp_challenge_request(auth, purpose, epoch_month, weight_class);
         let chal_url = format!("{}/v1/stamp/challenge", base_url.trim_end_matches('/'));
         let chal_res = match r1_client.post(&chal_url).json(&chal_req).send().await {
@@ -664,7 +727,14 @@ pub(crate) async fn acquire_hmnn_stamp_with_failover_http(
             last_reason = format!("issuer #{server_id} challenge HTTP {}", chal_res.status());
             continue;
         }
-        let chal: StampChallengeResponse = match chal_res.json().await {
+        let chal: StampChallengeResponse = match crate::sync_client::read_response_json_bounded(
+            chal_res,
+            MAX_HMNN_RESPONSE_BYTES,
+            "POST /v1/stamp/challenge",
+            "malformed challenge JSON",
+        )
+        .await
+        {
             Ok(c) => c,
             Err(e) => {
                 last_reason = format!("issuer #{server_id} malformed challenge JSON: {e}");
@@ -711,16 +781,6 @@ pub(crate) async fn acquire_hmnn_stamp_with_failover_http(
             }
         };
 
-        cell.pending_retry = Some(PendingStampRetry {
-            issuer_url: base_url.clone(),
-            session_id_hex: hex::encode(unblind.session_id),
-            pass_id_hex: pass_idx_opt.map(|idx| hex::encode(cell.roaming_passes[idx].pass.pass_id)),
-            debit_seq: pass_idx_opt.map(|_| roam_next_seq),
-            cumulative_spent: pass_idx_opt.map(|_| roam_next_cum),
-            weight_class,
-            created_at_utc: now_utc_secs,
-        });
-
         let issue_url = format!("{}/v1/stamp/issue", base_url.trim_end_matches('/'));
         // Execute Round 2 + at most 1 verified 409 resync reusing the active Round-1 session_id.
         let mut resynced = false;
@@ -741,9 +801,14 @@ pub(crate) async fn acquire_hmnn_stamp_with_failover_http(
                 break None;
             };
             if resp.status() == reqwest::StatusCode::CONFLICT && !resynced {
-                if let (Some(idx), Ok(err_body)) =
-                    (pass_idx_opt, resp.json::<HmnnErrorBody>().await)
-                {
+                let err_parsed = crate::sync_client::read_response_json_bounded::<HmnnErrorBody>(
+                    resp,
+                    MAX_HMNN_ERROR_BODY_BYTES,
+                    "POST /v1/stamp/issue 409",
+                    "invalid error body",
+                )
+                .await;
+                if let (Some(idx), Ok(err_body)) = (pass_idx_opt, err_parsed) {
                     if err_body.error == "roaming_seq_mismatch" {
                         let pass_id = cell.roaming_passes[idx].pass.pass_id;
                         match cell.apply_roaming_seq_resync(&pass_id, &err_body, weight_class) {
@@ -768,15 +833,6 @@ pub(crate) async fn acquire_hmnn_stamp_with_failover_http(
                                     pass: Box::new(sp.pass.clone()),
                                     debit: Some(Box::new(new_debit)),
                                 };
-                                cell.pending_retry = Some(PendingStampRetry {
-                                    issuer_url: base_url.clone(),
-                                    session_id_hex: hex::encode(unblind.session_id),
-                                    pass_id_hex: Some(hex::encode(pass_id)),
-                                    debit_seq: Some(roam_next_seq),
-                                    cumulative_spent: Some(roam_next_cum),
-                                    weight_class,
-                                    created_at_utc: now_utc_secs,
-                                });
                                 last_reason = format!(
                                     "roaming pass resynced to seq={}, cumulative={}",
                                     sp.last_debit_seq, sp.last_cumulative_spent
@@ -784,7 +840,6 @@ pub(crate) async fn acquire_hmnn_stamp_with_failover_http(
                                 continue;
                             }
                             Err(e) => {
-                                cell.pending_retry = None;
                                 last_reason =
                                     format!("issuer #{server_id} rejected 409 resync: {e}");
                                 break None;
@@ -806,7 +861,14 @@ pub(crate) async fn acquire_hmnn_stamp_with_failover_http(
             last_reason = format!("issuer #{server_id} issue HTTP {}", issue_res.status());
             continue;
         }
-        let issue_parsed: StampIssueResponse = match issue_res.json().await {
+        let issue_parsed: StampIssueResponse = match crate::sync_client::read_response_json_bounded(
+            issue_res,
+            MAX_HMNN_RESPONSE_BYTES,
+            "POST /v1/stamp/issue",
+            "malformed issue JSON",
+        )
+        .await
+        {
             Ok(ok) => ok,
             Err(e) => {
                 last_reason = format!("issuer #{server_id} malformed issue JSON: {e}");
@@ -866,14 +928,7 @@ pub(crate) async fn submit_hmnn_lock_with_hedging_http(
             };
         }
     };
-    let client = match reqwest::Client::builder().timeout(request_timeout).build() {
-        Ok(c) => c,
-        Err(e) => {
-            return HmnnLockHedgeOutcome::OfflineYellow {
-                reason: format!("HTTP client error: {e}"),
-            };
-        }
-    };
+    let client = crate::sync_client::create_hardened_http_client(request_timeout);
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, Result<LockBatchResponse, String>)>(
         notary_urls.len(),
@@ -887,20 +942,32 @@ pub(crate) async fn submit_hmnn_lock_with_hedging_http(
             let body = payload_ref.to_vec();
             tokio::spawn(async move {
                 let post_url = format!("{}{ROUTE_LOCK_QUORUM}", url.trim_end_matches('/'));
-                let outcome = match c
-                    .post(&post_url)
-                    .header("content-type", "application/octet-stream")
-                    .body(body)
-                    .send()
-                    .await
-                {
-                    Ok(r) if r.status().is_success() => match r.bytes().await {
-                        Ok(bytes) => LockBatchResponse::from_bytes(&bytes)
-                            .map_err(|e| format!("invalid LockBatchResponse: {e}")),
-                        Err(e) => Err(format!("response read error: {e}")),
-                    },
-                    Ok(r) => Err(format!("HTTP {}", r.status())),
-                    Err(e) => Err(format!("network error: {e}")),
+                let outcome = if crate::sync_client::validate_sync_url(&url).is_err() {
+                    Err("notary URL rejected by policy".to_string())
+                } else {
+                    match c
+                        .post(&post_url)
+                        .header("content-type", "application/octet-stream")
+                        .body(body)
+                        .send()
+                        .await
+                    {
+                        Ok(r) if r.status().is_success() => {
+                            match crate::sync_client::read_response_bytes_bounded(
+                                r,
+                                MAX_HMNN_RESPONSE_BYTES,
+                                "POST /v1/lock/quorum",
+                            )
+                            .await
+                            {
+                                Ok(bytes) => LockBatchResponse::from_bytes(&bytes)
+                                    .map_err(|e| format!("invalid LockBatchResponse: {e}")),
+                                Err(e) => Err(format!("response read error: {e}")),
+                            }
+                        }
+                        Ok(r) => Err(format!("HTTP {}", r.status())),
+                        Err(e) => Err(format!("network error: {e}")),
+                    }
                 };
                 let _ = sender.send((url, outcome)).await;
             });
@@ -1052,6 +1119,7 @@ pub struct HmnnStateAnchorSyncResult {
     pub errors: Vec<String>,
 }
 
+#[derive(Debug)]
 enum StateAnchorSubmitOutcome {
     Committed(CommitQc),
     Conflict409,
@@ -1070,10 +1138,7 @@ pub(crate) async fn fetch_hmnn_anchor_locks(
     if notary_urls.is_empty() {
         return Err("no notary URLs configured".to_string());
     }
-    let client = reqwest::Client::builder()
-        .timeout(request_timeout)
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let client = crate::sync_client::create_hardened_http_client(request_timeout);
     let anchor_hex = hex::encode(anchor_id);
     let query = min_depth
         .map(|d| format!("?min_depth={d}"))
@@ -1084,17 +1149,28 @@ pub(crate) async fn fetch_hmnn_anchor_locks(
         tokio::sync::mpsc::channel::<Result<AnchorLocksResponse, String>>(targets.len());
     let mut spawned = 0usize;
     for url in targets {
+        if crate::sync_client::validate_sync_url(url).is_err() {
+            continue;
+        }
         let c = client.clone();
         let req_url = format!("{}/v1/lock/{anchor_hex}{query}", url.trim_end_matches('/'));
         let sender = tx.clone();
         spawned += 1;
         tokio::spawn(async move {
             let res = match c.get(&req_url).send().await {
-                Ok(r) if r.status().is_success() => match r.bytes().await {
-                    Ok(bytes) => AnchorLocksResponse::from_bytes(&bytes)
-                        .map_err(|e| format!("invalid AnchorLocksResponse: {e}")),
-                    Err(e) => Err(format!("response read error: {e}")),
-                },
+                Ok(r) if r.status().is_success() => {
+                    match crate::sync_client::read_response_bytes_bounded(
+                        r,
+                        MAX_HMNN_RESPONSE_BYTES,
+                        "GET /v1/lock",
+                    )
+                    .await
+                    {
+                        Ok(bytes) => AnchorLocksResponse::from_bytes(&bytes)
+                            .map_err(|e| format!("invalid AnchorLocksResponse: {e}")),
+                        Err(e) => Err(format!("response read error: {e}")),
+                    }
+                }
                 Ok(r) => Err(format!("HTTP {}", r.status())),
                 Err(e) => Err(format!("network error: {e}")),
             };
@@ -1131,10 +1207,7 @@ async fn submit_hmnn_state_lock(
             ));
         }
     };
-    let client = match reqwest::Client::builder().timeout(request_timeout).build() {
-        Ok(c) => c,
-        Err(e) => return StateAnchorSubmitOutcome::Unavailable(format!("HTTP client error: {e}")),
-    };
+    let client = crate::sync_client::create_hardened_http_client(request_timeout);
     let expected_slot = req.items[0].lock_entry.slot;
     let expected_entry_hash = match req.items[0].lock_entry.entry_hash() {
         Ok(h) => h,
@@ -1142,10 +1215,13 @@ async fn submit_hmnn_state_lock(
             return StateAnchorSubmitOutcome::Unavailable(format!("entry_hash error: {e}"));
         }
     };
-    let lock_pubkeys: Vec<[u8; 32]> = roster.operators.iter().map(|op| op.lock_pub).collect();
 
     let mut last_err = String::from("all notaries unavailable");
     for url in notary_urls {
+        if crate::sync_client::validate_sync_url(url).is_err() {
+            last_err = "notary URL rejected by policy".to_string();
+            continue;
+        }
         let post_url = format!("{}{ROUTE_LOCK_QUORUM}", url.trim_end_matches('/'));
         match client
             .post(&post_url)
@@ -1160,29 +1236,37 @@ async fn submit_hmnn_state_lock(
             Ok(r) if r.status().as_u16() == 410 => {
                 return StateAnchorSubmitOutcome::CellDraining410;
             }
-            Ok(r) if r.status().is_success() => match r.bytes().await {
-                Ok(bytes) => match LockBatchResponse::from_bytes(&bytes) {
-                    Ok(parsed) => match parsed.results.into_iter().next() {
-                        Some(BatchLockOutcome::CommitQc(qc)) => {
-                            if qc.network_id != roster.network_id
-                                || qc.slot != expected_slot
-                                || qc.entry_hash != expected_entry_hash
-                            {
-                                last_err = "CommitQc binding mismatch".to_string();
-                                continue;
+            Ok(r) if r.status().is_success() => {
+                match crate::sync_client::read_response_bytes_bounded(
+                    r,
+                    MAX_HMNN_RESPONSE_BYTES,
+                    "POST /v1/lock/quorum",
+                )
+                .await
+                {
+                    Ok(bytes) => match LockBatchResponse::from_bytes(&bytes) {
+                        Ok(parsed) => match parsed.results.into_iter().next() {
+                            Some(BatchLockOutcome::CommitQc(qc)) => {
+                                if qc.network_id != roster.network_id
+                                    || qc.slot != expected_slot
+                                    || qc.entry_hash != expected_entry_hash
+                                {
+                                    last_err = "CommitQc binding mismatch".to_string();
+                                    continue;
+                                }
+                                if let Err(e) = qc.verify_against_roster(roster, &[]) {
+                                    last_err = format!("invalid CommitQc signature: {e}");
+                                    continue;
+                                }
+                                return StateAnchorSubmitOutcome::Committed(qc);
                             }
-                            if let Err(e) = qc.verify_with_lock_pubkeys(&lock_pubkeys) {
-                                last_err = format!("invalid CommitQc signature: {e}");
-                                continue;
-                            }
-                            return StateAnchorSubmitOutcome::Committed(qc);
-                        }
-                        _ => last_err = "expected CommitQc in quorum response".to_string(),
+                            _ => last_err = "expected CommitQc in quorum response".to_string(),
+                        },
+                        Err(e) => last_err = format!("invalid LockBatchResponse: {e}"),
                     },
-                    Err(e) => last_err = format!("invalid LockBatchResponse: {e}"),
-                },
-                Err(e) => last_err = format!("response read error: {e}"),
-            },
+                    Err(e) => last_err = format!("response read error: {e}"),
+                }
+            }
             Ok(r) => last_err = format!("HTTP {}", r.status()),
             Err(e) => last_err = format!("network error: {e}"),
         }
@@ -1236,8 +1320,7 @@ fn record_anchor_expired_alert(
     };
     state.mutate_internal_lifecycle_for_session(session, pw, |lc| {
         lc.pending_restore_l2_reconciliation = true;
-        lc.wallet_sync_alert = Some(alert);
-        true
+        crate::services::seal_sync::record_wallet_sync_alert_preserving_higher(lc, alert)
     })?;
     if let Some(app_handle) = app {
         let _ = app_handle.emit("humoco://backup-updated", serde_json::Value::Null);
@@ -1384,6 +1467,12 @@ async fn handle_anchor_conflict_409(
                     HmnnStateAnchorOutcome::ForkDetected => {
                         cls_opt = Some(RemoteSealClassification::ForkDetected);
                     }
+                    HmnnStateAnchorOutcome::Synchronized {
+                        highest_depth: Some(_),
+                    }
+                    | HmnnStateAnchorOutcome::FollowRotation(_) => {
+                        return Ok(());
+                    }
                     _ => {}
                 }
             }
@@ -1443,6 +1532,7 @@ async fn submit_genesis_state_anchor(
     lock_timeout: Duration,
     stamp_r1_timeout: Duration,
     stamp_r2_timeout: Duration,
+    stamp_acquired: &mut bool,
 ) -> Result<GenesisSubmitOutcome, String> {
     let roster = cell
         .active_roster
@@ -1489,7 +1579,10 @@ async fn submit_genesis_state_anchor(
     )
     .await
     {
-        HmnnStampFailoverOutcome::Acquired { attachment, .. } => attachment,
+        HmnnStampFailoverOutcome::Acquired { attachment, .. } => {
+            *stamp_acquired = true;
+            attachment
+        }
         HmnnStampFailoverOutcome::OfflineYellow { reason } => {
             return Ok(GenesisSubmitOutcome::Unavailable(reason));
         }
@@ -1720,6 +1813,7 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
     }
 
     // Read-first verification and baton-pointer following (capped at MAX_STATE_ANCHOR_FOLLOW_HOPS).
+    let mut hit_hop_cap = true;
     for _hop in 0..MAX_STATE_ANCHOR_FOLLOW_HOPS {
         let active = anchor_state.active.clone().expect("active initialized");
         let Some(cell_idx) = find_cell_index(&device_state.cells, &active.params.network_id) else {
@@ -1934,6 +2028,7 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                     result.locked_down = locked;
                     return Ok(result);
                 }
+                hit_hop_cap = false;
                 break;
             }
             HmnnStateAnchorOutcome::LocalIsNewer { highest_depth } => {
@@ -1971,9 +2066,23 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                     result.locked_down = locked;
                     return Ok(result);
                 }
+                hit_hop_cap = false;
                 break;
             }
         }
+    }
+
+    if hit_hop_cap {
+        if anchor_dirty {
+            let _ = state.with_session(&session, |service| {
+                save_store(service, STORE_HMNN_STATE_ANCHOR, &anchor_state, pw)
+                    .map_err(FrontendError::from)
+            })?;
+        }
+        result
+            .errors
+            .push("HMNN state anchor rotation exceeded max follow hops".to_string());
+        return Ok(result);
     }
 
     // Write phase & crash-/privacy-safe 2-step rotation
@@ -2000,6 +2109,7 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
             lock_timeout,
             stamp_r1_timeout,
             stamp_r2_timeout,
+            &mut cell_state_dirty,
         )
         .await
         {
@@ -2027,6 +2137,17 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                     &mut result,
                 )
                 .await?;
+                if !result.locked_down && (anchor_dirty || cell_state_dirty) {
+                    let _ = state.with_session(&session, |service| {
+                        if anchor_dirty {
+                            save_store(service, STORE_HMNN_STATE_ANCHOR, &anchor_state, pw)?;
+                        }
+                        if cell_state_dirty {
+                            save_hmnn_state_with_service(service, &device_state, pw)?;
+                        }
+                        Ok(())
+                    });
+                }
                 return Ok(result);
             }
             Ok(GenesisSubmitOutcome::CellDraining410) => {
@@ -2051,6 +2172,7 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                         lock_timeout,
                         stamp_r1_timeout,
                         stamp_r2_timeout,
+                        &mut cell_state_dirty,
                     )
                     .await
                     {
@@ -2083,7 +2205,7 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
             let next_gen = active.chain_gen.saturating_add(1);
             let next_q = select_grid_retain_until_quarter(now_utc_secs)
                 .map_err(|e| FrontendError::from(e.to_string()))?;
-            let relay_a = device_state.cells[cell_idx].notary_urls[..1].to_vec();
+            let relay_a = device_state.cells[cell_idx].notary_urls.clone();
             match submit_genesis_state_anchor(
                 &mut device_state.cells[cell_idx],
                 &relay_a,
@@ -2099,6 +2221,7 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                 lock_timeout,
                 stamp_r1_timeout,
                 stamp_r2_timeout,
+                &mut cell_state_dirty,
             )
             .await
             {
@@ -2112,7 +2235,7 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                     if let Some(repl_idx) =
                         find_replacement_cell_index(&device_state.cells, &active.params.network_id)
                     {
-                        let relay_a_repl = device_state.cells[repl_idx].notary_urls[..1].to_vec();
+                        let relay_a_repl = device_state.cells[repl_idx].notary_urls.clone();
                         if let Ok(GenesisSubmitOutcome::Minted(next_anchor)) =
                             submit_genesis_state_anchor(
                                 &mut device_state.cells[repl_idx],
@@ -2129,6 +2252,7 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                                 lock_timeout,
                                 stamp_r1_timeout,
                                 stamp_r2_timeout,
+                                &mut cell_state_dirty,
                             )
                             .await
                         {
@@ -2181,11 +2305,10 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
             .map_err(|e| FrontendError::from(e.to_string()))?;
             let cell = &device_state.cells[cell_idx];
             let roster = cell.active_roster.as_ref().expect("checked");
-            let relay_b = vec![cell
-                .notary_urls
-                .get(1)
-                .unwrap_or(&cell.notary_urls[0])
-                .clone()];
+            let mut relay_b = cell.notary_urls.clone();
+            if relay_b.len() > 1 {
+                relay_b.rotate_left(1);
+            }
             let req = LockBatchRequest {
                 version: 1,
                 items: vec![LockBatchItem {
@@ -2317,6 +2440,7 @@ pub(crate) async fn sync_hmnn_wallet_state_anchor_with_options(
                                 lock_timeout,
                                 stamp_r1_timeout,
                                 stamp_r2_timeout,
+                                &mut cell_state_dirty,
                             )
                             .await
                         {
@@ -2838,10 +2962,15 @@ mod tests {
             Duration::from_millis(2_000),
         )
         .await;
-        assert!(matches!(
-            out,
-            HmnnStampFailoverOutcome::OfflineYellow { .. }
-        ));
+        match out {
+            HmnnStampFailoverOutcome::OfflineYellow { reason } => {
+                assert!(
+                    reason.contains("rejected 409 resync"),
+                    "unexpected unsigned 409 reason: {reason}"
+                );
+            }
+            other => panic!("expected OfflineYellow on unsigned 409, got {other:?}"),
+        }
         assert_eq!(challenge_calls.load(Ordering::SeqCst), 1);
         assert_eq!(cell.roaming_passes[0].last_debit_seq, 0);
         assert_eq!(cell.roaming_passes[0].last_cumulative_spent, 0);
@@ -2933,7 +3062,7 @@ mod tests {
         .await;
 
         let out = submit_hmnn_lock_with_hedging_http(
-            &[url.clone()],
+            std::slice::from_ref(&url),
             &req,
             Duration::from_millis(50),
             Duration::from_millis(1_000),
@@ -3134,6 +3263,7 @@ mod tests {
         good_claim_srv.abort();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn seed_cell_with_roaming_passes(
         state: &AppState,
         pw: &str,
@@ -3459,6 +3589,11 @@ mod tests {
         >,
         posted_items: Vec<(String, LockEntry, String)>,
         force_lock_http_status: Option<u16>,
+        on_lock_409_insert: Option<(
+            String,
+            Vec<human_money_core::humoco_proto::hmnn::http_wire::AnchorLockSlotView>,
+        )>,
+        post_409_hits: usize,
     }
 
     async fn read_full_http_req(
@@ -3600,7 +3735,17 @@ mod tests {
                             (200, "application/json", serde_json::to_vec(&resp).unwrap())
                         }
                         ("POST", p) if p == ROUTE_LOCK_QUORUM => {
-                            let forced = st.lock().unwrap().force_lock_http_status;
+                            let forced = {
+                                let mut g = st.lock().unwrap();
+                                let code = g.force_lock_http_status;
+                                if code == Some(409) {
+                                    g.post_409_hits += 1;
+                                    if let Some((k, v)) = g.on_lock_409_insert.take() {
+                                        g.slots_by_anchor_hex.insert(k, v);
+                                    }
+                                }
+                                code
+                            };
                             if let Some(code) = forced {
                                 (code, "application/json", b"{\"error\":\"forced\"}".to_vec())
                             } else {
@@ -4255,8 +4400,8 @@ mod tests {
         {
             let mut g = shared.lock().unwrap();
             g.force_lock_http_status = Some(409);
-            g.slots_by_anchor_hex
-                .insert(hex::encode(params_next.anchor_id()), vec![remote_view]);
+            g.post_409_hits = 0;
+            g.on_lock_409_insert = Some((hex::encode(params_next.anchor_id()), vec![remote_view]));
         }
         {
             let mut s = state_exp.lock_service().unwrap();
@@ -4289,6 +4434,11 @@ mod tests {
         )
         .await
         .unwrap();
+        assert_eq!(
+            shared.lock().unwrap().post_409_hits,
+            1,
+            "POST /v1/lock/quorum 409 path must actually execute handle_anchor_conflict_409"
+        );
         assert!(res_409.locked_down);
         assert!(!state_exp.lock_service().unwrap().is_wallet_unlocked());
         let fs_exp = human_money_core::storage::FileStorage::new(
@@ -4315,5 +4465,435 @@ mod tests {
             )
         ));
         n1_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn hmnn_409_conflict_synchronized_refetch_does_not_lock_down() {
+        let dir = TempDirGuard(crate::test_support::temp_test_dir("hmnn_409_sync_ok"));
+        let pw = "pw-n7-409-sync";
+        let now = now_oct_2026();
+        let net_id = [0xA6u8; 32];
+        let root_sk = SigningKey::from_bytes(&[0xB6u8; 32]);
+        let (lock_sks, roster) =
+            make_n7_roster_and_keys(net_id, root_sk.verifying_key().to_bytes(), now);
+        let shared = Arc::new(StdMutex::new(MockN7QuorumState::default()));
+        let (n1_url, n1_srv) = spawn_mock_n7_node(
+            "n1",
+            Arc::clone(&shared),
+            lock_sks.clone(),
+            roster.clone(),
+            root_sk.clone(),
+            now,
+        )
+        .await;
+        let mut svc = crate::test_support::setup_test_app(
+            &dir.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        svc.unlock_session(pw, 600).unwrap();
+        let state = crate::test_support::create_test_state(svc);
+        let q = select_grid_retain_until_quarter(now).unwrap();
+        let (identity, local_record, local_instance_id, session, cell, active) = {
+            let s = state.lock_service().unwrap();
+            let cell = make_n7_cell_account(
+                roster.clone(),
+                root_sk.verifying_key().to_bytes(),
+                vec![n1_url.clone()],
+                n1_url,
+                now,
+            );
+            let (id, inst) = s
+                .with_wallet_and_identity(|w, id| (id.clone(), w.local_instance_id.clone()))
+                .unwrap();
+            let seal = s.get_current_seal().unwrap().unwrap();
+            let rec = LocalSealRecord {
+                seal,
+                sync_status: SyncStatus::Synced,
+                lock_reason: None,
+                recent_seals: Vec::new(),
+                pinned_backup_hashes: Vec::new(),
+                pending_clock_advance: None,
+            };
+            let params = build_state_anchor_params(&id.signing_key, net_id, 0, 0, q).unwrap();
+            let payload = payload_from_seal(&rec.seal, &inst, false, None);
+            let genesis = build_genesis_state_anchor_entry(&id, &params, 0, 0, &payload).unwrap();
+            let view = make_n7_finalized_slot_view(&lock_sks, &roster, genesis, now);
+            shared
+                .lock()
+                .unwrap()
+                .slots_by_anchor_hex
+                .insert(hex::encode(params.anchor_id()), vec![view]);
+            let active = ActiveHmnnStateAnchor {
+                params,
+                seal_epoch: 0,
+                chain_gen: 0,
+                last_confirmed_depth: Some(0),
+                last_confirmed_seal_hash: None,
+                last_commit_qc: None,
+            };
+            let sess = state.session_token_for_service(&s).unwrap();
+            (id, rec, inst, sess, cell, active)
+        };
+        let mut res = HmnnStateAnchorSyncResult::default();
+        handle_anchor_conflict_409(
+            &state,
+            None,
+            &session,
+            Some(pw),
+            &cell,
+            &active,
+            &identity,
+            &local_record,
+            &local_instance_id,
+            local_record.seal.payload.epoch,
+            local_record.seal.payload.tx_nonce,
+            now,
+            Duration::from_millis(1_000),
+            &mut res,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !res.locked_down,
+            "Synchronized 409 refetch must not lock down"
+        );
+        assert!(state.lock_service().unwrap().is_wallet_unlocked());
+        n1_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn hmnn_follow_rotation_hop_cap_persists_dirty_anchor_without_genesis_or_lockdown() {
+        let dir = TempDirGuard(crate::test_support::temp_test_dir("hmnn_hop_cap"));
+        let pw = "pw-hop-cap";
+        let now = now_oct_2026();
+        let net_id = [0xA7u8; 32];
+        let root_sk = SigningKey::from_bytes(&[0xB7u8; 32]);
+        let (lock_sks, roster) =
+            make_n7_roster_and_keys(net_id, root_sk.verifying_key().to_bytes(), now);
+        let shared = Arc::new(StdMutex::new(MockN7QuorumState::default()));
+        let (n1_url, n1_srv) = spawn_mock_n7_node(
+            "n1",
+            Arc::clone(&shared),
+            lock_sks.clone(),
+            roster.clone(),
+            root_sk.clone(),
+            now,
+        )
+        .await;
+        let mut svc = crate::test_support::setup_test_app(
+            &dir.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        svc.unlock_session(pw, 600).unwrap();
+        let state = crate::test_support::create_test_state(svc);
+        let q = select_grid_retain_until_quarter(now).unwrap();
+        {
+            let mut s = state.lock_service().unwrap();
+            let dev = HmnnDeviceState {
+                cells: vec![make_n7_cell_account(
+                    roster.clone(),
+                    root_sk.verifying_key().to_bytes(),
+                    vec![n1_url.clone()],
+                    n1_url,
+                    now,
+                )],
+            };
+            save_hmnn_state_with_service(&mut s, &dev, Some(pw)).unwrap();
+            let (id, local_inst) = s
+                .with_wallet_and_identity(|w, id| (id.clone(), w.local_instance_id.clone()))
+                .unwrap();
+            let seal = s.get_current_seal().unwrap().unwrap();
+            let mut g = shared.lock().unwrap();
+            for gen in 0..MAX_STATE_ANCHOR_FOLLOW_HOPS as u32 {
+                let p = build_state_anchor_params(&id.signing_key, net_id, 0, gen, q).unwrap();
+                let next_ptr = NextAnchorPointer {
+                    next_network_id: net_id,
+                    next_epoch: 0,
+                    next_gen: gen + 1,
+                    next_retain_until_quarter: q,
+                };
+                let payload = payload_from_seal(&seal, &local_inst, false, Some(next_ptr));
+                let entry = build_genesis_state_anchor_entry(&id, &p, 0, gen, &payload).unwrap();
+                let view = make_n7_finalized_slot_view(&lock_sks, &roster, entry, now);
+                g.slots_by_anchor_hex
+                    .insert(hex::encode(p.anchor_id()), vec![view]);
+            }
+            drop(g);
+            let p0 = build_state_anchor_params(&id.signing_key, net_id, 0, 0, q).unwrap();
+            save_store(
+                &mut s,
+                STORE_HMNN_STATE_ANCHOR,
+                &WalletStateAnchorState {
+                    active: Some(ActiveHmnnStateAnchor {
+                        params: p0,
+                        seal_epoch: 0,
+                        chain_gen: 0,
+                        last_confirmed_depth: None,
+                        last_confirmed_seal_hash: None,
+                        last_commit_qc: None,
+                    }),
+                    pending_next: None,
+                },
+                Some(pw),
+            )
+            .unwrap();
+        }
+        let res = sync_hmnn_wallet_state_anchor_with_options(
+            &state,
+            None,
+            Some(pw.to_string()),
+            now,
+            Duration::from_millis(1_000),
+            Duration::from_millis(500),
+            Duration::from_millis(1_000),
+        )
+        .await
+        .unwrap();
+        assert!(!res.locked_down);
+        assert!(!res.submitted_hop);
+        assert!(
+            res.errors
+                .iter()
+                .any(|e| e.contains("exceeded max follow hops")),
+            "expected hop-cap error, got: {:?}",
+            res.errors
+        );
+        assert!(
+            shared.lock().unwrap().posted_items.is_empty(),
+            "hop-cap exhaustion must never fall through to genesis submit"
+        );
+        let mut s = state.lock_service().unwrap();
+        let stored: WalletStateAnchorState =
+            load_store_or_default(&mut s, STORE_HMNN_STATE_ANCHOR, Some(pw)).unwrap();
+        assert_eq!(
+            stored.active.as_ref().unwrap().chain_gen,
+            MAX_STATE_ANCHOR_FOLLOW_HOPS as u32
+        );
+        n1_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn hmnn_submit_state_lock_rejects_commit_qc_with_mismatched_epoch_id() {
+        let now = now_oct_2026();
+        let net_id = [0xA8u8; 32];
+        let root_sk = SigningKey::from_bytes(&[0xB8u8; 32]);
+        let (lock_sks, roster) =
+            make_n7_roster_and_keys(net_id, root_sk.verifying_key().to_bytes(), now);
+        let id_sk = SigningKey::from_bytes(&[0xC8u8; 32]);
+        let q = select_grid_retain_until_quarter(now).unwrap();
+        let params = build_state_anchor_params(&id_sk, net_id, 0, 0, q).unwrap();
+        let entry = LockEntry {
+            slot: [0x11; 32],
+            parent_slot: [0u8; 32],
+            output_branch: 0,
+            depth: 0,
+            child_lock: [0x33; 32],
+            sender_pubkey: [0x44; 32],
+            receiver_pubkey_hash: [0x55; 32],
+            change_pubkey_hash: None,
+            causal_sig: [0x66; 64],
+            root_mig_sig: Some([0x77; 64]),
+            encrypted_payload: [0x88; HOP_ENCRYPTED_PAYLOAD_LEN],
+            pow_nonce: 0,
+        };
+        let mut wrong_epoch_roster = roster.clone();
+        wrong_epoch_roster.epoch_id = roster.epoch_id + 1;
+        let bad_qc = sign_n7_commit_qc(&lock_sks, &wrong_epoch_roster, &entry, now);
+        let resp_bytes = LockBatchResponse {
+            version: 1,
+            epoch_id: roster.epoch_id,
+            results: vec![BatchLockOutcome::CommitQc(bad_qc)],
+        }
+        .to_bytes()
+        .unwrap();
+        let (url, srv) = spawn_one_shot_http_server(move |path, _| {
+            assert_eq!(path, ROUTE_LOCK_QUORUM);
+            (200, "application/octet-stream", resp_bytes.clone())
+        })
+        .await;
+        let req = LockBatchRequest {
+            version: 1,
+            items: vec![LockBatchItem {
+                anchor_params: params,
+                lock_entry: entry,
+                initial_allowance: WALLET_STATE_INITIAL_ALLOWANCE,
+                qc_hint: None,
+            }],
+            stamp_attachment: None,
+        };
+        let out = submit_hmnn_state_lock(&[url], &req, &roster, Duration::from_millis(1_000)).await;
+        match out {
+            StateAnchorSubmitOutcome::Unavailable(msg) => {
+                assert!(
+                    msg.contains("invalid CommitQc signature"),
+                    "expected CommitQc epoch mismatch rejection, got: {msg}"
+                );
+            }
+            other => panic!("expected Unavailable on mismatched epoch_id CommitQc, got {other:?}"),
+        }
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn hmnn_refresh_cell_rejects_cross_profile_session_switch() {
+        let dir_a = TempDirGuard(crate::test_support::temp_test_dir("hmnn_sess_a"));
+        let dir_b = TempDirGuard(crate::test_support::temp_test_dir("hmnn_sess_b"));
+        let pw = "pw-sess-switch";
+        let now = now_oct_2026();
+        let net_id = [0xA9u8; 32];
+        let root_sk = SigningKey::from_bytes(&[0xB9u8; 32]);
+        let (_lsks, roster) =
+            make_n7_roster_and_keys(net_id, root_sk.verifying_key().to_bytes(), now);
+        let mut svc_a = crate::test_support::setup_test_app(
+            &dir_a.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        svc_a.unlock_session(pw, 600).unwrap();
+        let state = Arc::new(crate::test_support::create_test_state(svc_a));
+        let state_srv = Arc::clone(&state);
+        let mut svc_b = crate::test_support::setup_test_app(
+            &dir_b.0,
+            "Bob",
+            crate::test_support::BOB_PHRASE,
+            pw,
+        );
+        svc_b.unlock_session(pw, 600).unwrap();
+        let switched_svc = Arc::new(StdMutex::new(Some(svc_b)));
+        let switched_srv = Arc::clone(&switched_svc);
+        let (q_url, q_srv) = spawn_one_shot_http_server(move |path, _| {
+            assert_eq!(path, "/v1/stamp/quota");
+            let new_svc = switched_srv
+                .lock()
+                .unwrap()
+                .take()
+                .expect("profile switch mock must execute once");
+            let mut guard = state_srv.lock_service().unwrap();
+            *guard = new_svc;
+            state_srv.session_generation.fetch_add(1, Ordering::SeqCst);
+            let resp = StampQuotaResponse {
+                total_available_units: 999,
+                escrowed_units: 0,
+                overdraft_debt_units: 0,
+                cert_valid_until_month: epoch_month_of_utc_secs(now).unwrap() + 2,
+                next_cert_valid_until_month: None,
+                topup_url: None,
+                origin_roam_cert_hex: None,
+                roaming_passes: vec![],
+            };
+            (200, "application/json", serde_json::to_vec(&resp).unwrap())
+        })
+        .await;
+        {
+            let mut s = state.lock_service().unwrap();
+            let mut cell = make_n7_cell_account(
+                roster,
+                root_sk.verifying_key().to_bytes(),
+                vec![q_url.clone()],
+                q_url,
+                now,
+            );
+            cell.auth_token = "tok-a".to_string();
+            save_hmnn_state_with_service(&mut s, &HmnnDeviceState { cells: vec![cell] }, Some(pw))
+                .unwrap();
+        }
+        let err = refresh_hmnn_cell_at(hex::encode(net_id), Some(pw.to_string()), &state, now)
+            .await
+            .expect_err("cross-profile session switch must fail");
+        assert!(
+            err.message.contains("session changed"),
+            "unexpected session mismatch error: {}",
+            err.message
+        );
+        let mut s = state.lock_service().unwrap();
+        let bob_state = load_hmnn_state_with_service(&mut s, Some(pw)).unwrap();
+        assert!(
+            bob_state.cells.is_empty(),
+            "Profile A quota refresh must never write into Profile B"
+        );
+        q_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn hmnn_genesis_conflict_409_persists_roaming_debit_when_not_locked_down() {
+        let dir = TempDirGuard(crate::test_support::temp_test_dir("hmnn_409_debit_save"));
+        let pw = "pw-409-debit";
+        let now = now_oct_2026();
+        let (net_id, _month, _base_pub, mut cell, _calls, srv2) =
+            build_roaming_failover_fixture(now, true).await;
+        let root_sk = SigningKey::from_bytes(&[20; 32]);
+        let (lock_sks, roster) =
+            make_n7_roster_and_keys(net_id, root_sk.verifying_key().to_bytes(), now);
+        let shared = Arc::new(StdMutex::new(MockN7QuorumState::default()));
+        let (n1_url, n1_srv) = spawn_mock_n7_node(
+            "n1",
+            Arc::clone(&shared),
+            lock_sks.clone(),
+            roster.clone(),
+            root_sk,
+            now,
+        )
+        .await;
+        cell.notary_urls = vec![n1_url];
+        cell.active_roster = Some(roster.clone());
+        let mut svc = crate::test_support::setup_test_app(
+            &dir.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        svc.unlock_session(pw, 600).unwrap();
+        let state = crate::test_support::create_test_state(svc);
+        let q = select_grid_retain_until_quarter(now).unwrap();
+        {
+            let mut s = state.lock_service().unwrap();
+            save_hmnn_state_with_service(&mut s, &HmnnDeviceState { cells: vec![cell] }, Some(pw))
+                .unwrap();
+            let (id, inst) = s
+                .with_wallet_and_identity(|w, id| (id.clone(), w.local_instance_id.clone()))
+                .unwrap();
+            let seal = s.get_current_seal().unwrap().unwrap();
+            let rec = LocalSealRecord {
+                seal,
+                sync_status: SyncStatus::Synced,
+                lock_reason: None,
+                recent_seals: Vec::new(),
+                pinned_backup_hashes: Vec::new(),
+                pending_clock_advance: None,
+            };
+            let params = build_state_anchor_params(&id.signing_key, net_id, 0, 0, q).unwrap();
+            let payload = payload_from_seal(&rec.seal, &inst, false, None);
+            let genesis = build_genesis_state_anchor_entry(&id, &params, 0, 0, &payload).unwrap();
+            let view = make_n7_finalized_slot_view(&lock_sks, &roster, genesis, now);
+            let mut g = shared.lock().unwrap();
+            g.force_lock_http_status = Some(409);
+            g.on_lock_409_insert = Some((hex::encode(params.anchor_id()), vec![view]));
+        }
+        let res = sync_hmnn_wallet_state_anchor_with_options(
+            &state,
+            None,
+            Some(pw.to_string()),
+            now,
+            Duration::from_millis(1_000),
+            Duration::from_millis(500),
+            Duration::from_millis(2_000),
+        )
+        .await
+        .unwrap();
+        assert_eq!(shared.lock().unwrap().post_409_hits, 1);
+        assert!(!res.locked_down);
+        let mut s = state.lock_service().unwrap();
+        let after = load_hmnn_state_with_service(&mut s, Some(pw)).unwrap();
+        assert_eq!(
+            after.cells[0].roaming_passes[0].last_debit_seq, 2,
+            "roaming debit seq must persist even when genesis POST returns 409 Synchronized"
+        );
+        n1_srv.abort();
+        srv2.abort();
     }
 }

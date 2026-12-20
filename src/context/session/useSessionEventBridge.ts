@@ -77,10 +77,14 @@ export function useSessionEventBridge({
         if (pendingRecheckInFlightRef.current || now - lastPendingRecheckAtRef.current < 10_000) {
             return;
         }
+        const gen = sessionGenRef.current;
         pendingRecheckInFlightRef.current = true;
         lastPendingRecheckAtRef.current = now;
         Promise.resolve(marketService.recheckPendingPublicSyncs())
             .then((activated) => {
+                if (!isAuthenticatedRef.current || sessionGenRef.current !== gen) {
+                    return;
+                }
                 if (Array.isArray(activated) && activated.length > 0) {
                     notifySyncStatusUpdated();
                     for (const item of activated) {
@@ -98,7 +102,7 @@ export function useSessionEventBridge({
             .finally(() => {
                 pendingRecheckInFlightRef.current = false;
             });
-    }, [isAuthenticatedRef, t]);
+    }, [isAuthenticatedRef, sessionGenRef, t]);
 
     const syncNetworkStatusNow = useCallback(() => {
         if (typeof navigator === 'undefined') return;
@@ -153,14 +157,17 @@ export function useSessionEventBridge({
             lastPendingRecheckAtRef.current = 0;
             return;
         }
+        const gen = sessionGenRef.current;
         if (typeof marketService?.getSyncConnectStatus === 'function') {
             Promise.resolve(marketService.getSyncConnectStatus())
                 .then((st) => {
-                    if (st) notifySyncConnectStatus(st);
+                    if (st && isAuthenticatedRef.current && sessionGenRef.current === gen) {
+                        notifySyncConnectStatus(st);
+                    }
                 })
                 .catch(() => {});
         }
-    }, [isAuthenticated]);
+    }, [isAuthenticated, isAuthenticatedRef, sessionGenRef]);
 
     // Subscribe to backend coordinator events so UI components refresh immediately.
     useEffect(() => {

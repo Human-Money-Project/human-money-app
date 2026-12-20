@@ -50,7 +50,8 @@ class MainActivity : TauriActivity() {
       "hmcproof",
       "hmcard",
       "humoco",
-      "hmcbackup"
+      "hmcbackup",
+      "hmcrec"
     )
     private val HUMOCO_URI_REGEX = Regex("""humoco://[^\s<>"']+""", RegexOption.IGNORE_CASE)
   }

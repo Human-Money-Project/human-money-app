@@ -626,7 +626,7 @@ describe('humocoUri Utilities', () => {
     it('decodes 43-char base64url slot hints into 64 lowercase hex and rejects invalid inputs', async () => {
       const { base64UrlToHex64 } = await import('../humocoUri');
       const allZeroSlot = 'A'.repeat(43);
-      expect(base64UrlToHex64(allZeroSlot)).toBe('0'.repeat(64));
+      expect(base64UrlToHex64(allZeroSlot)).toBeUndefined();
 
       // Non-zero 32-byte vector using both URL-safe '-' and '_' plus bytes < 0x10 and >= 0xa0
       expect(base64UrlToHex64('-AX7_wQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8')).toBe(
@@ -708,6 +708,54 @@ describe('humocoUri Utilities', () => {
       expect(descriptors[1].slotId).toBeUndefined();
       expect(descriptors[2].writeUrl).toBe('https://three.example/sync.php');
       expect(descriptors[2].slotId).toBeUndefined();
+    });
+
+    it('rejects all-zero 64-hex slotId, merges descriptors safely, and unwraps multiline humoco://cell URIs', async () => {
+      const { base64UrlToHex64, mergeContactSyncDescriptors, extractHumocoDeepLink } = await import('../humocoUri');
+      const zeroB64 = Buffer.alloc(32, 0)
+        .toString('base64')
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
+      expect(base64UrlToHex64(zeroB64)).toBeUndefined();
+      expect(buildContactSyncDescriptors(['https://one.example'], zeroB64)[0].slotId).toBeUndefined();
+
+      const validSlot = 'aa'.repeat(32);
+      const existing = [
+        {
+          writeUrl: 'https://one.example/sync.php',
+          readUrl: '',
+          dropPub: '',
+          failCount: 0,
+          status: 'unverified',
+        },
+      ];
+      const incoming = [
+        {
+          writeUrl: 'https://one.example/sync.php/',
+          readUrl: '',
+          dropPub: '',
+          failCount: 0,
+          status: 'unverified',
+          slotId: validSlot,
+        },
+        {
+          writeUrl: 'https://two.example/sync.php',
+          readUrl: '',
+          dropPub: '',
+          failCount: 0,
+          status: 'unverified',
+        },
+      ];
+      const { merged, addedCount } = mergeContactSyncDescriptors(existing, incoming);
+      expect(addedCount).toBe(2);
+      expect(merged).toHaveLength(2);
+      expect(merged[0].slotId).toBe(validSlot);
+
+      const wrappedCell = `humoco://cell?net=${'ab'.repeat(32)}&\nurl=https://cell.example/v1/onboarding`;
+      expect(extractHumocoDeepLink(wrappedCell)).toBe(
+        `humoco://cell?net=${'ab'.repeat(32)}&url=https://cell.example/v1/onboarding`,
+      );
     });
   });
 });

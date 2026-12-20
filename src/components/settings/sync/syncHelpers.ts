@@ -13,6 +13,7 @@ import { formatSyncHostLabel } from '../../../utils/syncUrl';
 
 export const HOST_SYNC_DRAFT_KEY = 'humoco_draft_host_webspace_url';
 export const CONSUMER_SYNC_DRAFT_KEY = 'humoco_draft_consumer_sync_url';
+export const HMNN_CELL_DRAFT_KEY = 'humoco_draft_hmnn_cell_uri';
 export const HUMOCO_SYNC_DRAFT_UPDATED_EVENT = 'humoco:sync-draft-updated';
 
 export interface SyncFeedback {

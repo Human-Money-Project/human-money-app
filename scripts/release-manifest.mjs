@@ -149,6 +149,16 @@ function validateManifestPayload(payload) {
     if (!payload.sync || !String(payload.sync.latest_version || '').trim()) {
         throw new Error('Manifest payload sync.latest_version is required.');
     }
+    if (!String(payload.sync.php_zip_url || '').startsWith('https://')) {
+        throw new Error('Manifest payload sync.php_zip_url must start with https://.');
+    }
+    if (!String(payload.sync.release_url || '').startsWith('https://')) {
+        throw new Error('Manifest payload sync.release_url must start with https://.');
+    }
+    const syncSha = String(payload.sync.php_zip_sha256 || '');
+    if (!/^[0-9a-f]{64}$/.test(syncSha) || /^0+$/.test(syncSha)) {
+        throw new Error('Manifest payload sync.php_zip_sha256 must be 64 non-zero lowercase hex characters.');
+    }
     if (payload.starter_sync_urls !== undefined) {
         if (!Array.isArray(payload.starter_sync_urls)) {
             throw new Error('Manifest payload starter_sync_urls must be an array.');

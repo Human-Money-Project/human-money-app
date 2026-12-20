@@ -140,7 +140,6 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
     setSelectedMap(prev => {
       const targetStr = targetAmount.toFixed(precision);
       const targetScaled = parseDecimalToScaledBigInt(targetStr, precision);
-      let accumulatedScaled = 0n;
       const newSelection = new Map(prev);
 
       // Clear opposite test/real realm entries and existing entries for this currency/standard
@@ -158,20 +157,53 @@ export function useVoucherSelection(vouchers: VoucherSummary[]) {
         return newSelection;
       }
 
-      for (const v of relevantVouchers) {
-        if (accumulatedScaled >= targetScaled) break;
-
-        const remainingScaled = targetScaled - accumulatedScaled;
-        const voucherScaled = parseDecimalToScaledBigInt(v.currentAmount, precision);
-        if (voucherScaled === null || voucherScaled <= 0n) continue;
-
-        if (v.allowPartialTransfers && voucherScaled > remainingScaled) {
-          newSelection.set(v.localInstanceId, formatScaledBigInt(remainingScaled, precision));
-          accumulatedScaled += remainingScaled;
-        } else {
-          newSelection.set(v.localInstanceId, v.currentAmount);
-          accumulatedScaled += voucherScaled;
+      const pickFromPool = (pool: VoucherSummary[]) => {
+        const picked = new Map<string, string>();
+        let acc = 0n;
+        for (const v of pool) {
+          if (acc >= targetScaled) break;
+          const remainingScaled = targetScaled - acc;
+          const voucherScaled = parseDecimalToScaledBigInt(v.currentAmount, precision);
+          if (voucherScaled === null || voucherScaled <= 0n) continue;
+          if (v.allowPartialTransfers && voucherScaled > remainingScaled) {
+            picked.set(v.localInstanceId, formatScaledBigInt(remainingScaled, precision));
+            acc += remainingScaled;
+          } else {
+            picked.set(v.localInstanceId, v.currentAmount);
+            acc += voucherScaled;
+          }
         }
+        return { picked, acc };
+      };
+
+      const syncLockPool = relevantVouchers.filter(v => v.l2BackendKind === 'sync_lock');
+      const hmnnPool = relevantVouchers.filter(v => v.l2BackendKind === 'hmnn');
+      const offlinePool = relevantVouchers.filter(
+        v => v.l2BackendKind !== 'sync_lock' && v.l2BackendKind !== 'hmnn',
+      );
+      // B7 Tier 1: prefer a single homogeneous pool (sync_lock, hmnn, or offline).
+      // B7 Tier 2: allow at most ONE online backend paired with offline.
+      // B7 Tier 3: never auto-mix sync_lock and hmnn in one TransactionBundle.
+      const candidatePools = [
+        syncLockPool,
+        hmnnPool,
+        offlinePool,
+        [...syncLockPool, ...offlinePool],
+        [...hmnnPool, ...offlinePool],
+      ].filter(p => p.length > 0);
+      let best = { picked: new Map<string, string>(), acc: -1n };
+      for (const pool of candidatePools) {
+        const res = pickFromPool(pool);
+        if (res.acc >= targetScaled) {
+          best = res;
+          break;
+        }
+        if (res.acc > best.acc) {
+          best = res;
+        }
+      }
+      for (const [id, amt] of best.picked.entries()) {
+        newSelection.set(id, amt);
       }
 
       return newSelection;

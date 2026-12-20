@@ -780,11 +780,21 @@ pub(crate) fn resolve_all_sync_candidates(
                     existing.kind = SyncEndpointKind::Public;
                     existing.source_label = host_label;
                     existing.descriptor.slot_id = desc.slot_id.clone();
-                    if existing.descriptor.status.eq_ignore_ascii_case("pending_auth") {
+                    if existing
+                        .descriptor
+                        .status
+                        .eq_ignore_ascii_case("pending_auth")
+                        || existing
+                            .descriptor
+                            .status
+                            .eq_ignore_ascii_case("unreachable")
+                    {
                         existing.descriptor.status = desc.status.clone();
+                        existing.status = desc.status.clone();
                     }
                 }
                 merge_descriptor_status(existing, &desc);
+                existing.status = existing.descriptor.status.clone();
                 existing.register_url = pd.register_url.clone();
                 existing.access_pubkey = Some(pd.access_pubkey.clone());
                 existing.authorized_channels = pd.authorized_channels.clone();
@@ -794,6 +804,10 @@ pub(crate) fn resolve_all_sync_candidates(
                 existing.backup_ttl_days = pd.backup_ttl_days;
                 existing.is_paused = existing.is_paused || is_paused;
                 existing.is_authorized = !is_endpoint_revoked(&existing.descriptor.status)
+                    && !existing
+                        .descriptor
+                        .status
+                        .eq_ignore_ascii_case("unreachable")
                     && !is_pending
                     && (existing.descriptor.slot_id.is_some()
                         || existing.kind != SyncEndpointKind::Public)
@@ -2082,5 +2096,48 @@ mod tests {
         assert_eq!(unreachable_all[0].kind, SyncEndpointKind::Public);
         assert_eq!(unreachable_all[0].status, "unreachable");
         assert!(!unreachable_all[0].is_authorized);
+    }
+
+    #[test]
+    fn test_contact_unreachable_does_not_downgrade_own_active_public_sync() {
+        let shared_url = "https://shared.example/sync.php".to_string();
+        let shared_read = "https://shared.example/d".to_string();
+        let drop_pub = "aa".repeat(32);
+        let slot_id = "bb".repeat(32);
+        let contact_unreachable = FrontendSyncDescriptor {
+            write_url: shared_url.clone(),
+            read_url: shared_read.clone(),
+            drop_pub: drop_pub.clone(),
+            slot_id: None,
+            status: "unreachable".to_string(),
+            fail_count: 3,
+            ..Default::default()
+        };
+        let active_policy = crate::settings::SecurityPolicy {
+            public_syncs: vec![crate::settings::StoredPublicSync {
+                write_url: shared_url,
+                read_url: shared_read,
+                drop_pub,
+                access_pubkey: slot_id.clone(),
+                enabled: true,
+                authorized_channels: vec!["post".to_string(), "card".to_string()],
+                status: "active".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let resolved = resolve_all_sync_candidates(
+            &active_policy,
+            None,
+            &[(contact_unreachable, Some(2), "Bob".to_string())],
+        );
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].kind, SyncEndpointKind::Public);
+        assert_eq!(resolved[0].status, "active");
+        assert!(resolved[0].is_authorized);
+        assert_eq!(
+            resolved[0].descriptor.slot_id.as_deref(),
+            Some(slot_id.as_str())
+        );
     }
 }

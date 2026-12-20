@@ -19,9 +19,13 @@ vi.mock('../../../services/postService', () => ({
     },
 }));
 
-vi.mock('../../../utils/syncEvents', () => ({
-    showTransientSyncToast: (payload: unknown) => mockShowTransientSyncToast(payload),
-}));
+vi.mock('../../../utils/syncEvents', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../../../utils/syncEvents')>();
+    return {
+        ...actual,
+        showTransientSyncToast: (payload: unknown) => mockShowTransientSyncToast(payload),
+    };
+});
 
 const t = ((key: string, fallback?: string) => fallback ?? key) as unknown as TFunction;
 
@@ -83,6 +87,12 @@ describe('runManualSyncChannelsWithFeedback', () => {
         ['newUnsupportedMessages', { newUnsupportedMessages: 1 }],
     ])('does not show up-to-date toast when %s > 0', async (_label, overrides) => {
         mockSyncPostChannels.mockResolvedValue(makePostResult(overrides));
+        await runManualSyncChannelsWithFeedback(t);
+        expect(mockShowTransientSyncToast).not.toHaveBeenCalled();
+    });
+
+    it('does not show up-to-date toast when market importedWotLists > 0', async () => {
+        mockSyncMarketChannels.mockResolvedValue(makeMarketResult({ importedWotLists: 1 }));
         await runManualSyncChannelsWithFeedback(t);
         expect(mockShowTransientSyncToast).not.toHaveBeenCalled();
     });

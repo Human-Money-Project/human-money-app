@@ -671,7 +671,14 @@ impl AppState {
             }
         }
         let public_health_changed = if !public_updates.is_empty() {
-            self.update_public_sync_reachability(service, &public_updates, policy_opt.as_ref())
+            crate::services::sync_engine::record_public_sync_reachability_in_service(
+                self,
+                service,
+                &public_updates,
+                policy_opt.as_ref(),
+                password,
+                now_secs,
+            )
         } else {
             false
         };

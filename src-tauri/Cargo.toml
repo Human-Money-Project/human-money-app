@@ -79,6 +79,14 @@ opt-level = 3
 [profile.test]
 debug = 1
 
+[profile.mutants]
+inherits = "test"
+debug = 0
+opt-level = 0
+
+[profile.mutants.package."*"]
+opt-level = 2
+
 
 
 

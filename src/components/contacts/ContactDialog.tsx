@@ -19,7 +19,8 @@ import { TrustLevelRadioCards } from './TrustLevelRadioCards';
 import { localizeContactTag } from './contactTagUtils';
 import { readFromClipboard } from '../../utils/clipboard';
 import {
-    base64UrlToHex64,
+    buildContactSyncDescriptors,
+    mergeContactSyncDescriptors,
     parseContactCard,
     parseHumocoInput,
     normalizeSyncUrlInput,
@@ -285,38 +286,8 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                 }
             }
             if (parsed.syncUrls && parsed.syncUrls.length > 0) {
-                const primarySlotId = base64UrlToHex64(parsed.postSlotIdB64);
-                setSyncs(prev => {
-                    const newSyncs = [...prev];
-                    parsed.syncUrls!.slice(0, 3).forEach((rawUrl, idx) => {
-                        const url = normalizeSyncUrlInput(rawUrl) || rawUrl;
-                        const candidateKey = url.toLowerCase();
-                        const candidateSlotId = idx === 0 ? primarySlotId : undefined;
-                        const existingIdx = newSyncs.findIndex(d => {
-                            const existingWrite = (normalizeSyncUrlInput(d.writeUrl) || d.writeUrl).toLowerCase();
-                            const existingRead = (normalizeSyncUrlInput(d.readUrl) || d.readUrl).toLowerCase();
-                            return existingWrite === candidateKey || existingRead === candidateKey;
-                        });
-                        if (existingIdx >= 0) {
-                            if (!isValidSlotHex64(newSyncs[existingIdx].slotId) && candidateSlotId) {
-                                newSyncs[existingIdx] = {
-                                    ...newSyncs[existingIdx],
-                                    slotId: candidateSlotId,
-                                };
-                            }
-                        } else if (newSyncs.length < 3) {
-                            newSyncs.push({
-                                writeUrl: url,
-                                readUrl: '',
-                                dropPub: '',
-                                failCount: 0,
-                                status: 'unverified',
-                                ...(candidateSlotId ? { slotId: candidateSlotId } : {}),
-                            });
-                        }
-                    });
-                    return newSyncs;
-                });
+                const incoming = buildContactSyncDescriptors(parsed.syncUrls, parsed.postSlotIdB64);
+                setSyncs((prev) => mergeContactSyncDescriptors(prev, incoming).merged);
             }
         }
     };

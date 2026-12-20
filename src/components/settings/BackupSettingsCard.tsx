@@ -286,6 +286,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                     type: 'error',
                     message: t('settings.noSyncAuthorizedBackup'),
                 });
+                await refreshAndDispatchBackupStatus();
             } else {
                 const hasFork = res.errors.some((e) => e.includes('FORK_DETECTED:'));
                 const hasStale = res.errors.some((e) => e.includes('STALE_LOCAL_BACKUP:'));
@@ -314,9 +315,11 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                                 error: translateErrorList(res.errors, t, ', '),
                             }),
                 });
+                await refreshAndDispatchBackupStatus();
             }
         } catch (err) {
             setFeedback({ type: 'error', message: translateError(err, t) });
+            await refreshAndDispatchBackupStatus();
         } finally {
             setIsSyncingBackup(false);
         }

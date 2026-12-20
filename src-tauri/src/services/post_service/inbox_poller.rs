@@ -2300,7 +2300,10 @@ pub async fn sync_post_channels_with_options_impl(
                         // Intentionally leave on server without post_ack until user decides.
                     }
                     PostDispatchOutcome::UnsupportedPayload { payload_type } => {
-                        if item.sender_class == SenderTrustClass::FullContact {
+                        if item.sender_class == SenderTrustClass::FullContact
+                            || (item.sender_class == SenderTrustClass::NetworkPeer
+                                && payload_type == "payment_standard_mismatch")
+                        {
                             let (sender_name, _, _) = resolve_counterparty_info_for_session(
                                 state,
                                 &session,

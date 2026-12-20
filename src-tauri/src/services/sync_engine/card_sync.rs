@@ -209,139 +209,127 @@ pub async fn discover_available_syncs_impl(
         security_policy,
         discovered_register_urls,
         unreachable_public_since,
-    ) = state
-        .with_session_required(
-            &auth.token,
-            "Wallet session changed during sync discovery",
-            |service| {
-                let mut own_sync_opt: Option<FrontendSyncDescriptor> = None;
-                let mut contact_entries: Vec<(FrontendSyncDescriptor, Option<u8>, String)> =
-                    Vec::new();
-                let now = sync_client::current_unix_timestamp();
+    ) = state.with_session_required(
+        &auth.token,
+        "Wallet session changed during sync discovery",
+        |service| {
+            let mut own_sync_opt: Option<FrontendSyncDescriptor> = None;
+            let mut contact_entries: Vec<(FrontendSyncDescriptor, Option<u8>, String)> = Vec::new();
+            let now = sync_client::current_unix_timestamp();
 
-                let own_unreachable =
-                    state.read_cache_slot_for_service(service, |c| &c.own_sync_unreachable_url);
-                let mark_if_own_unreachable = |desc: &mut FrontendSyncDescriptor| {
-                    if desc.status == "active"
-                        && own_unreachable.as_deref()
-                            == Some(canonical_own_sync_probe_key(&desc.write_url).as_str())
-                    {
-                        desc.status = "unreachable".to_string();
-                    }
-                };
-
-                if pw.is_some() || service.is_session_active() {
-                    // 1. Own drop admin
-                    if let Some(admin) = load_stored_sync_admin_opt(service, pw)? {
-                        if !admin.descriptor.read_url.is_empty()
-                            && !admin.descriptor.write_url.is_empty()
-                        {
-                            let mut desc: FrontendSyncDescriptor = admin.descriptor.into();
-                            desc.status = "active".to_string();
-                            if let Some(ref rev) = admin.revocation {
-                                apply_revocation_notice(&mut desc, rev, now);
-                            }
-                            mark_if_own_unreachable(&mut desc);
-                            own_sync_opt = Some(desc);
-                        }
-                    }
-
-                    // 2. Contacts + Card store
-                    contact_entries =
-                        collect_contact_sync_entries_from_service(state, service, pw)?;
-
-                    let mut policy = state
-                        .get_or_load_security_policy(service, pw)
-                        .map_err(FrontendError::from)?;
-                    let unreachable_public = state
-                        .read_caches_for_service(service, |c| {
-                            c.unreachable_public_sync_urls.clone()
-                        })
-                        .unwrap_or_default();
-                    let sync_state: StoredSyncState =
-                        load_store_or_default(service, STORE_MARKET_SYNC, pw).unwrap_or_default();
-                    let unreachable_public_since = sync_state.public_sync_unreachable_since;
-                    for ps in &mut policy.public_syncs {
-                        let pub_key = canonical_own_sync_probe_key(&ps.write_url);
-                        if ps.enabled
-                            && !is_endpoint_revoked(&ps.status)
-                            && !ps.status.trim().eq_ignore_ascii_case("pending_auth")
-                            && !ps.authorized_channels.is_empty()
-                            && (unreachable_public.contains(&pub_key)
-                                || unreachable_public_since.contains_key(&pub_key))
-                        {
-                            ps.status = "unreachable".to_string();
-                        }
-                    }
-                    Ok((
-                        own_sync_opt,
-                        contact_entries,
-                        policy,
-                        sync_state.discovered_register_urls,
-                        unreachable_public_since,
-                    ))
-                } else {
-                    // timeout == 0 graceful cache fallback (no master key in RAM)
-                    if let Some(Some(desc)) =
-                        state.read_cache_slot_for_service(service, |c| &c.own_sync_descriptor)
-                    {
-                        if !desc.read_url.is_empty() && !desc.write_url.is_empty() {
-                            let mut fe_desc: FrontendSyncDescriptor = desc.into();
-                            fe_desc.status = "active".to_string();
-                            mark_if_own_unreachable(&mut fe_desc);
-                            own_sync_opt = Some(fe_desc);
-                        }
-                    }
-                    if let Some(ab) = state.read_cache_slot_for_service(service, |c| &c.contacts) {
-                        for c in ab.contacts.values() {
-                            if is_known_offender(service, &c.did) {
-                                continue;
-                            }
-                            let name = contact_display_label(c);
-                            for d in &c.syncs {
-                                contact_entries.push((d.clone(), c.trust_level, name.clone()));
-                            }
-                        }
-                    }
-                    let mut policy = state
-                        .read_cache_slot_for_service(service, |c| &c.security_policy)
-                        .unwrap_or_default();
-                    let unreachable_public = state
-                        .read_caches_for_service(service, |c| {
-                            c.unreachable_public_sync_urls.clone()
-                        })
-                        .unwrap_or_default();
-                    let (disc_regs, unreachable_public_since) = state
-                        .read_cache_slot_for_service(service, |c| &c.sync_state)
-                        .map(|s| {
-                            (
-                                s.discovered_register_urls,
-                                s.public_sync_unreachable_since,
-                            )
-                        })
-                        .unwrap_or_default();
-                    for ps in &mut policy.public_syncs {
-                        let pub_key = canonical_own_sync_probe_key(&ps.write_url);
-                        if ps.enabled
-                            && !is_endpoint_revoked(&ps.status)
-                            && !ps.status.trim().eq_ignore_ascii_case("pending_auth")
-                            && !ps.authorized_channels.is_empty()
-                            && (unreachable_public.contains(&pub_key)
-                                || unreachable_public_since.contains_key(&pub_key))
-                        {
-                            ps.status = "unreachable".to_string();
-                        }
-                    }
-                    Ok((
-                        own_sync_opt,
-                        contact_entries,
-                        policy,
-                        disc_regs,
-                        unreachable_public_since,
-                    ))
+            let own_unreachable =
+                state.read_cache_slot_for_service(service, |c| &c.own_sync_unreachable_url);
+            let mark_if_own_unreachable = |desc: &mut FrontendSyncDescriptor| {
+                if desc.status == "active"
+                    && own_unreachable.as_deref()
+                        == Some(canonical_own_sync_probe_key(&desc.write_url).as_str())
+                {
+                    desc.status = "unreachable".to_string();
                 }
-            },
-        )?;
+            };
+
+            if pw.is_some() || service.is_session_active() {
+                // 1. Own drop admin
+                if let Some(admin) = load_stored_sync_admin_opt(service, pw)? {
+                    if !admin.descriptor.read_url.is_empty()
+                        && !admin.descriptor.write_url.is_empty()
+                    {
+                        let mut desc: FrontendSyncDescriptor = admin.descriptor.into();
+                        desc.status = "active".to_string();
+                        if let Some(ref rev) = admin.revocation {
+                            apply_revocation_notice(&mut desc, rev, now);
+                        }
+                        mark_if_own_unreachable(&mut desc);
+                        own_sync_opt = Some(desc);
+                    }
+                }
+
+                // 2. Contacts + Card store
+                contact_entries = collect_contact_sync_entries_from_service(state, service, pw)?;
+
+                let mut policy = state
+                    .get_or_load_security_policy(service, pw)
+                    .map_err(FrontendError::from)?;
+                let unreachable_public = state
+                    .read_caches_for_service(service, |c| c.unreachable_public_sync_urls.clone())
+                    .unwrap_or_default();
+                let sync_state: StoredSyncState =
+                    load_store_or_default(service, STORE_MARKET_SYNC, pw).unwrap_or_default();
+                let unreachable_public_since = sync_state.public_sync_unreachable_since;
+                for ps in &mut policy.public_syncs {
+                    let pub_key = canonical_own_sync_probe_key(&ps.write_url);
+                    if ps.enabled
+                        && !is_endpoint_revoked(&ps.status)
+                        && !ps.status.trim().eq_ignore_ascii_case("pending_auth")
+                        && !ps.authorized_channels.is_empty()
+                        && (unreachable_public.contains(&pub_key)
+                            || unreachable_public_since.contains_key(&pub_key))
+                    {
+                        ps.status = "unreachable".to_string();
+                    }
+                }
+                Ok((
+                    own_sync_opt,
+                    contact_entries,
+                    policy,
+                    sync_state.discovered_register_urls,
+                    unreachable_public_since,
+                ))
+            } else {
+                // timeout == 0 graceful cache fallback (no master key in RAM)
+                if let Some(Some(desc)) =
+                    state.read_cache_slot_for_service(service, |c| &c.own_sync_descriptor)
+                {
+                    if !desc.read_url.is_empty() && !desc.write_url.is_empty() {
+                        let mut fe_desc: FrontendSyncDescriptor = desc.into();
+                        fe_desc.status = "active".to_string();
+                        mark_if_own_unreachable(&mut fe_desc);
+                        own_sync_opt = Some(fe_desc);
+                    }
+                }
+                if let Some(ab) = state.read_cache_slot_for_service(service, |c| &c.contacts) {
+                    for c in ab.contacts.values() {
+                        if is_known_offender(service, &c.did) {
+                            continue;
+                        }
+                        let name = contact_display_label(c);
+                        for d in &c.syncs {
+                            contact_entries.push((d.clone(), c.trust_level, name.clone()));
+                        }
+                    }
+                }
+                let mut policy = state
+                    .read_cache_slot_for_service(service, |c| &c.security_policy)
+                    .unwrap_or_default();
+                let unreachable_public = state
+                    .read_caches_for_service(service, |c| c.unreachable_public_sync_urls.clone())
+                    .unwrap_or_default();
+                let (disc_regs, unreachable_public_since) = state
+                    .read_cache_slot_for_service(service, |c| &c.sync_state)
+                    .map(|s| (s.discovered_register_urls, s.public_sync_unreachable_since))
+                    .unwrap_or_default();
+                for ps in &mut policy.public_syncs {
+                    let pub_key = canonical_own_sync_probe_key(&ps.write_url);
+                    if ps.enabled
+                        && !is_endpoint_revoked(&ps.status)
+                        && !ps.status.trim().eq_ignore_ascii_case("pending_auth")
+                        && !ps.authorized_channels.is_empty()
+                        && (unreachable_public.contains(&pub_key)
+                            || unreachable_public_since.contains_key(&pub_key))
+                    {
+                        ps.status = "unreachable".to_string();
+                    }
+                }
+                Ok((
+                    own_sync_opt,
+                    contact_entries,
+                    policy,
+                    disc_regs,
+                    unreachable_public_since,
+                ))
+            }
+        },
+    )?;
 
     let quota_exceeded_urls = state.quota_exceeded_sync_urls();
     let has_custom_priority = !security_policy.sync_priority_urls.is_empty();
@@ -1020,9 +1008,20 @@ pub(crate) async fn probe_contact_syncs_with_session(
 
     let prev_unreachable_public: HashSet<String> = state
         .with_session(session, |service| {
-            Ok(state
+            let mut set = state
                 .read_caches_for_service(service, |c| c.unreachable_public_sync_urls.clone())
-                .unwrap_or_default())
+                .unwrap_or_default();
+            if let Ok(sync_state) =
+                load_store_or_default::<StoredSyncState>(service, STORE_MARKET_SYNC, password)
+            {
+                for k in sync_state.public_sync_unreachable_since.keys() {
+                    let norm_k = canonical_own_sync_probe_key(k);
+                    if !norm_k.is_empty() {
+                        set.insert(norm_k);
+                    }
+                }
+            }
+            Ok(set)
         })
         .ok()
         .flatten()
@@ -1859,10 +1858,13 @@ pub async fn set_selected_upload_syncs_with_options_impl(
                     .commit(state, service, auth.pw())
                     .map_err(FrontendError::from)?;
                 if disabled_urls.is_some() {
-                    state.update_public_sync_reachability(
+                    super::channel_reader::record_public_sync_reachability_in_service(
+                        state,
                         service,
                         &resumed_public_clears,
                         Some(&policy_for_reachability),
+                        auth.pw(),
+                        sync_client::current_unix_timestamp(),
                     );
                 }
                 Ok(result_syncs)
@@ -4221,6 +4223,109 @@ mod tests {
             .await
             .unwrap();
         assert!(hit_count.load(std::sync::atomic::Ordering::SeqCst) > hits_after_429);
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn test_restart_probes_persisted_unreachable_public_sync_and_clears_disk_timestamp() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dir_guard = TempDirGuard(temp_test_dir("card_sync_restart_unreachable"));
+        let password = "TestPassword123!";
+        let state = create_test_state(setup_test_app(
+            &dir_guard.0,
+            "Alice Restart",
+            ALICE_PHRASE,
+            password,
+        ));
+        let drop_pub = crate::test_support::test_ed25519_pub_hex(0x71);
+        let access_pub = crate::test_support::test_ed25519_pub_hex(0x72);
+        let hit_count = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hit_count);
+        let dp_srv = drop_pub.clone();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let write_url = format!("http://127.0.0.1:{port}/sync.php");
+        let read_url = format!("http://127.0.0.1:{port}/d");
+        let body = serde_json::json!({
+            "drop_pub": dp_srv,
+            "read_url": read_url,
+            "channels": ["card", "wot", "backup", "post"],
+        })
+        .to_string();
+        let server_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream
+                    .write_all(resp.as_bytes())
+                    .await
+                    .expect("write mock info response");
+            }
+        });
+
+        let norm_key = canonical_own_sync_probe_key(&write_url);
+        let auth = {
+            let mut s = state.service.lock().unwrap();
+            let policy = crate::settings::SecurityPolicy {
+                public_syncs: vec![crate::settings::StoredPublicSync {
+                    write_url: write_url.clone(),
+                    read_url: read_url.clone(),
+                    drop_pub,
+                    access_pubkey: access_pub,
+                    enabled: true,
+                    authorized_channels: vec!["post".to_string()],
+                    status: "active".to_string(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            state
+                .save_security_policy(&mut s, policy, Some(password))
+                .unwrap();
+            let mut sync_state = StoredSyncState::default();
+            sync_state
+                .public_sync_unreachable_since
+                .insert(norm_key.clone(), 1_750_000_000);
+            state
+                .save_sync_state(&mut s, &sync_state, Some(password))
+                .unwrap();
+            // Simulate cold app restart: RAM set starts empty.
+            state.update_public_sync_reachability(&s, &[], None);
+            drop(s);
+            state
+                .authorize_session(crate::state::RequiredAccess::Unlocked, Some(password))
+                .unwrap()
+        };
+
+        probe_contact_syncs_with_session(&auth.token, false, auth.pw(), &state)
+            .await
+            .unwrap();
+        assert_eq!(
+            hit_count.load(Ordering::SeqCst),
+            1,
+            "non-force probe after restart must probe persisted unreachable public sync"
+        );
+        let mut s = state.service.lock().unwrap();
+        let after: StoredSyncState =
+            load_store_or_default(&mut s, STORE_MARKET_SYNC, Some(password)).unwrap();
+        assert!(
+            !after.public_sync_unreachable_since.contains_key(&norm_key),
+            "200 OK recovery must clear persisted public_sync_unreachable_since timestamp"
+        );
         server_task.abort();
     }
 }

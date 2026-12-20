@@ -25,30 +25,42 @@ pub(crate) fn has_authorized_sync_backup_target(
     has_own_sync: bool,
     all_sync_targets_unauthorized: bool,
 ) -> bool {
-    let disabled_set: std::collections::HashSet<String> = security_policy
-        .disabled_sync_urls
-        .iter()
-        .map(|u| normalize_sync_url(u))
-        .filter(|u| !u.is_empty())
-        .collect();
+    if all_sync_targets_unauthorized {
+        return false;
+    }
+    if has_own_sync {
+        return true;
+    }
+    !crate::services::sync_endpoints::resolve_active_prioritized_sync_descriptors(
+        security_policy,
+        None,
+        &[],
+        Some("backup"),
+        None,
+    )
+    .is_empty()
+}
 
-    let has_friend_syncs = security_policy.market_selected_syncs.iter().any(|d| {
-        let norm_write = normalize_sync_url(&d.write_url);
-        !d.write_url.trim().is_empty()
-            && !crate::services::sync_endpoints::is_endpoint_revoked(&d.status)
-            && !d.status.trim().eq_ignore_ascii_case("pending_auth")
-            && !disabled_set.contains(&norm_write)
-    });
-    let has_public_syncs = security_policy.public_syncs.iter().any(|d| {
-        let norm_write = normalize_sync_url(&d.write_url);
-        d.enabled
-            && !d.write_url.trim().is_empty()
-            && !crate::services::sync_endpoints::is_endpoint_revoked(&d.status)
-            && !disabled_set.contains(&norm_write)
-            && (d.authorized_channels.is_empty()
-                || d.authorized_channels.iter().any(|c| c == "backup"))
-    });
-    !all_sync_targets_unauthorized && (has_friend_syncs || has_public_syncs || has_own_sync)
+pub(crate) fn map_backup_slot_pack_error(err: humoco_market::MarketError) -> FrontendError {
+    match err {
+        humoco_market::MarketError::PayloadTooLarge(msg) => {
+            FrontendError::with_code("error.backup.payloadTooLarge", msg)
+        }
+        other => FrontendError::from(other.to_string()),
+    }
+}
+
+fn normalize_sync_backup_error_code(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("error.") {
+        return trimmed.to_string();
+    }
+    let classified = crate::models::FrontendError::from(trimmed.to_string());
+    if classified.code.starts_with("error.") && classified.code != "error.internal.unknown" {
+        classified.code
+    } else {
+        "error.backup.syncFailed".to_string()
+    }
 }
 
 pub fn compute_backup_status_dto(
@@ -143,6 +155,8 @@ pub fn compute_backup_status_dto(
         "notConfigured"
     } else if local_current || sync_current || manual_current {
         "ok"
+    } else if sync_backup_enabled && last_sync_error_code.is_some() {
+        "error"
     } else if local_configured && !local_connected && !sync_current {
         "disconnected"
     } else if last_sync_error_code.is_some() {
@@ -1627,12 +1641,7 @@ fn prepare_backup_payloads(
                         master_seed,
                         "backup",
                     )
-                    .map_err(|e| match e {
-                        humoco_market::MarketError::PayloadTooLarge(msg) => {
-                            FrontendError::with_code("error.backup.payloadTooLarge", msg)
-                        }
-                        other => FrontendError::from(other.to_string()),
-                    })?;
+                    .map_err(map_backup_slot_pack_error)?;
                     let sha = sha256_hex(&diff.encrypted_manifest_bytes);
                     (Some(diff.encrypted_manifest_bytes), Some(sha), Some(padded))
                 } else {
@@ -1916,15 +1925,7 @@ fn commit_post_upload_backup_state(
 
     if let Some(alert) = inspection.pending_sync_alert.clone() {
         let _ = state.mutate_internal_lifecycle_for_session(session, pw, |lc| {
-            let keep_higher = lc
-                .wallet_sync_alert
-                .as_ref()
-                .is_some_and(|cur| cur.kind == "stale_local_backup" || cur.kind == "fork_detected");
-            if !keep_higher {
-                lc.wallet_sync_alert = Some(alert);
-                return true;
-            }
-            false
+            crate::services::seal_sync::record_wallet_sync_alert_preserving_higher(lc, alert)
         });
     }
 
@@ -2149,7 +2150,11 @@ pub(crate) async fn sync_backup_with_standards_and_app_impl(
         let authorized_count = authorized_targets.len();
         if authorized_targets.is_empty() {
             state.set_sync_backup_all_targets_unauthorized(probe_errors.is_empty());
-            state.set_last_sync_backup_error(probe_errors.first().cloned());
+            state.set_last_sync_backup_error(
+                probe_errors
+                    .first()
+                    .map(|e| normalize_sync_backup_error_code(e)),
+            );
             return Ok(FrontendBackupSyncResult {
                 uploaded_to: 0,
                 authorized_targets: 0,
@@ -2328,7 +2333,7 @@ pub(crate) async fn sync_backup_with_standards_and_app_impl(
     if result.errors.is_empty() {
         state.set_last_sync_backup_error(None);
     } else {
-        state.set_last_sync_backup_error(Some(result.errors[0].clone()));
+        state.set_last_sync_backup_error(Some(normalize_sync_backup_error_code(&result.errors[0])));
     }
 
     if let Some(starters) = starters_to_retire {
@@ -2764,7 +2769,9 @@ mod tests {
         let mut outgoing = crate::models::StoredOutgoingBundles::default();
         let mut control_entries = Vec::new();
         for i in 0..30u8 {
-            let bundle_bytes = (0..4096).map(|j| ((j + i as usize) % 251) as u8).collect::<Vec<_>>();
+            let bundle_bytes = (0..4096)
+                .map(|j| ((j + i as usize) % 251) as u8)
+                .collect::<Vec<_>>();
             outgoing.bundles.insert(
                 format!("bundle-{}", i),
                 crate::models::StoredOutgoingBundle {
@@ -2838,13 +2845,69 @@ mod tests {
         rand::rngs::OsRng.fill_bytes(&mut big_payload);
         let seed = [0x42u8; 32];
         let err = humoco_market::seal_backup_slot_bytes(&big_payload, 65_536, &seed, "backup")
-            .map_err(|e| match e {
-                humoco_market::MarketError::PayloadTooLarge(msg) => {
-                    FrontendError::with_code("error.backup.payloadTooLarge", msg)
-                }
-                other => FrontendError::from(other.to_string()),
-            })
+            .map_err(map_backup_slot_pack_error)
             .expect_err("incompressible 80 KiB backup must exceed 64 KiB cap");
         assert_eq!(err.code, "error.backup.payloadTooLarge");
+        let other = map_backup_slot_pack_error(humoco_market::MarketError::Validation(
+            "bad input".to_string(),
+        ));
+        assert_ne!(other.code, "error.backup.payloadTooLarge");
+    }
+
+    #[test]
+    fn sync_backup_error_precedes_disconnected_local_and_rejects_pending_public_target() {
+        let mut policy = crate::settings::SecurityPolicy {
+            sync_backup_enabled: true,
+            ..Default::default()
+        };
+        policy.public_syncs.push(crate::settings::StoredPublicSync {
+            write_url: "https://pending.example/sync.php".to_string(),
+            read_url: "https://pending.example/d".to_string(),
+            drop_pub: "aa".repeat(32),
+            access_pubkey: "bb".repeat(32),
+            register_url: None,
+            enabled: true,
+            status: "pending_auth".to_string(),
+            authorized_channels: vec![],
+            is_starter_sync: false,
+            registration_mode: None,
+            backup_ttl_days: None,
+            sunset_at: None,
+            revocation_reason: None,
+            replacement: None,
+        });
+        assert!(!has_authorized_sync_backup_target(&policy, false, false));
+
+        policy.public_syncs[0].status = "active".to_string();
+        policy.public_syncs[0].authorized_channels = vec!["backup".to_string()];
+        assert!(has_authorized_sync_backup_target(&policy, false, false));
+
+        policy.public_syncs[0].status = "unreachable".to_string();
+        assert!(!has_authorized_sync_backup_target(&policy, false, false));
+
+        policy.public_syncs[0].status = "active".to_string();
+        policy.backup_sync_folder = Some("/nonexistent/unplugged-usb-folder".to_string());
+        let lifecycle = crate::settings::InternalLifecycleState {
+            backup_dirty: true,
+            ..Default::default()
+        };
+        let dto = compute_backup_status_dto(
+            &policy,
+            &lifecycle,
+            false,
+            true,
+            false,
+            None,
+            Some("error.backup.payloadTooLarge"),
+        );
+        assert_eq!(dto.status, "error");
+        assert_eq!(
+            dto.last_sync_error_code.as_deref(),
+            Some("error.backup.payloadTooLarge")
+        );
+        assert_eq!(
+            normalize_sync_backup_error_code("some unexpected prose"),
+            "error.backup.syncFailed"
+        );
     }
 }
