@@ -8,6 +8,7 @@
  */
 
 import type { TFunction } from 'i18next';
+import type { FrontendSyncDescriptor } from '../types/market';
 import { NON_NEGATIVE_DECIMAL_RE } from './format';
 import { normalizeGeoList } from './geoUtils';
 import { formatShortSyncUrl, isSyncListJsonUrl } from './syncUrl';
@@ -598,6 +599,34 @@ export function base64UrlToHex64(rawBase64?: string | null): string | undefined 
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Builds up to 3 normalized contact sync descriptors from `humoco://contact` URI fields,
+ * attaching the decoded 64-hex `postSlotIdB64` exclusively to the primary endpoint (index 0).
+ */
+export function buildContactSyncDescriptors(
+  syncUrls?: string[],
+  postSlotIdB64?: string,
+): FrontendSyncDescriptor[] {
+  const slotId = base64UrlToHex64(postSlotIdB64);
+  const out: FrontendSyncDescriptor[] = [];
+  for (const rawUrl of syncUrls ?? []) {
+    if (out.length >= 3) break;
+    const normalized = normalizeSyncUrlInput(rawUrl);
+    if (!normalized) continue;
+    const key = normalized.toLowerCase();
+    if (out.some((d) => d.writeUrl.toLowerCase() === key)) continue;
+    out.push({
+      writeUrl: normalized,
+      readUrl: '',
+      dropPub: '',
+      failCount: 0,
+      status: 'unverified',
+      ...(out.length === 0 && slotId ? { slotId } : {}),
+    });
+  }
+  return out;
 }
 
 /**

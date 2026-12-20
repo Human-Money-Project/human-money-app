@@ -19,7 +19,7 @@ import { readFromClipboard } from '../../utils/clipboard';
 import { marketService } from '../../services/marketService';
 import { contactService } from '../../services/contactService';
 import { profileService } from '../../services/profileService';
-import { parseHumocoInput } from '../../utils/humocoUri';
+import { buildContactSyncDescriptors, parseHumocoInput } from '../../utils/humocoUri';
 import {
     findContactByDid,
     isExactSameUserId,
@@ -108,6 +108,11 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
                 parsedInput.kind === 'contact' ? parsedInput.contact.name : undefined;
             const parsedSyncUrls =
                 parsedInput.kind === 'contact' ? parsedInput.contact.syncUrls : undefined;
+            const parsedPostSlotIdB64 =
+                parsedInput.kind === 'contact' ? parsedInput.contact.postSlotIdB64 : undefined;
+            const parsedSyncs = parsedSyncUrls?.length
+                ? buildContactSyncDescriptors(parsedSyncUrls, parsedPostSlotIdB64)
+                : undefined;
 
             const ownUid = (await Promise.resolve(profileService.getUserId?.()).catch(() => '')) || '';
             if (!isStillCurrent()) return;
@@ -130,8 +135,8 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
                 }
             }
             onClose();
-            if (initialProfile || parsedSyncUrls) {
-                onOpenManualAdd(parsedDid, initialProfile, parsedSyncUrls);
+            if (initialProfile || parsedSyncUrls || parsedSyncs?.length) {
+                onOpenManualAdd(parsedDid, initialProfile, parsedSyncUrls, parsedSyncs);
             } else {
                 onOpenManualAdd(parsedDid);
             }

@@ -110,14 +110,18 @@ pub fn get_my_quick_contact_impl(
 
     let mut post_slot_b64: Option<String> = None;
     let mut post_token_b64: Option<String> = None;
-    if include_open_token {
+    if active_syncs
+        .iter()
+        .any(|d| !compact_sync_url_for_contact_uri(d.write_url.trim()).is_empty())
+    {
         if let Ok(sync_ctx) =
             crate::services::common::SyncIdentityContext::from_service(&service, None)
         {
             crate::services::post_service::attach_own_slot_ids_fe(&sync_ctx, &mut active_syncs);
         }
         if let Some(slot_hex64) = active_syncs
-            .first()
+            .iter()
+            .find(|d| !compact_sync_url_for_contact_uri(d.write_url.trim()).is_empty())
             .and_then(|d| d.slot_id.as_deref())
             .filter(|s| s.len() == 64)
         {
@@ -125,6 +129,8 @@ pub fn get_my_quick_contact_impl(
                 post_slot_b64 = Some(encoded);
             }
         }
+    }
+    if include_open_token {
         if let Ok(mut ps) =
             crate::services::post_service::load_post_state_with_service(&mut service, None)
         {
@@ -590,5 +596,63 @@ mod tests {
             "Expected fallback profile_name in URI, got {}",
             quick.uri
         );
+    }
+
+    #[test]
+    fn test_get_my_quick_contact_always_includes_ps_and_gates_pt_on_open_token() {
+        let dir = TempDirGuard(crate::test_support::temp_test_dir(
+            "quick_contact_ps_always_pt_gated",
+        ));
+        let pw = "pw-ps-pt";
+        let mut svc = crate::test_support::setup_test_app(
+            &dir.0,
+            "Alice Slot",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        svc.unlock_session(pw, 3600).unwrap();
+        let state = crate::test_support::create_test_state(svc);
+        {
+            let mut s = state.lock_service().unwrap();
+            let pol = crate::settings::SecurityPolicy {
+                market_selected_syncs: vec![crate::models::FrontendSyncDescriptor {
+                    write_url: "https://slot.example/sync.php".to_string(),
+                    read_url: "https://slot.example/d".to_string(),
+                    drop_pub: crate::test_support::test_ed25519_pub_hex(0x41),
+                    status: "active".to_string(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            state.save_security_policy(&mut s, pol, Some(pw)).unwrap();
+        }
+
+        let without_pt = get_my_quick_contact_impl(&state, None, false).unwrap();
+        let parsed_no_pt = url::Url::parse(&without_pt.uri).unwrap();
+        let ps_no_pt = parsed_no_pt
+            .query_pairs()
+            .find(|(k, _)| k == "ps")
+            .map(|(_, v)| v.into_owned())
+            .expect("ps must be present even when include_open_token=false");
+        assert_eq!(ps_no_pt.len(), 43);
+        assert!(
+            parsed_no_pt.query_pairs().all(|(k, _)| k != "pt"),
+            "pt must be omitted when include_open_token=false"
+        );
+
+        let with_pt = get_my_quick_contact_impl(&state, None, true).unwrap();
+        let parsed_with_pt = url::Url::parse(&with_pt.uri).unwrap();
+        let ps_with_pt = parsed_with_pt
+            .query_pairs()
+            .find(|(k, _)| k == "ps")
+            .map(|(_, v)| v.into_owned())
+            .expect("ps must be present when include_open_token=true");
+        let pt_with_pt = parsed_with_pt
+            .query_pairs()
+            .find(|(k, _)| k == "pt")
+            .map(|(_, v)| v.into_owned())
+            .expect("pt must be present when include_open_token=true");
+        assert_eq!(ps_with_pt, ps_no_pt);
+        assert_eq!(pt_with_pt.len(), 22);
     }
 }

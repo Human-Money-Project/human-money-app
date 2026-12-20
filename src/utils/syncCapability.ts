@@ -3,9 +3,15 @@ import type { AppConfigDto, Contact, FrontendSyncDescriptor } from '../types';
 interface SyncEndpointCandidate {
     writeUrl?: string | null;
     readUrl?: string | null;
+    slotId?: string | null;
     enabled?: boolean;
     status?: string | null;
     authorizedChannels?: string[] | null;
+}
+
+export function isValidSlotHex64(slotId?: string | null): boolean {
+    const clean = (slotId ?? '').trim();
+    return /^[0-9a-f]{64}$/i.test(clean) && !/^0+$/.test(clean);
 }
 
 function normalizeSyncUrl(url?: string | null): string {
@@ -32,7 +38,13 @@ function isEligiblePostEndpoint(
     }
 
     const status = endpoint.status?.trim().toLowerCase();
-    if (status === 'revoked' || status === 'pending_auth') {
+    if (status === 'revoked') {
+        return false;
+    }
+    if (
+        status === 'pending_auth' &&
+        (options.requireEnabled || !isValidSlotHex64(endpoint.slotId))
+    ) {
         return false;
     }
 

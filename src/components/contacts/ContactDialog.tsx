@@ -18,9 +18,14 @@ import { AlertBanner } from '../ui/AlertBanner';
 import { TrustLevelRadioCards } from './TrustLevelRadioCards';
 import { localizeContactTag } from './contactTagUtils';
 import { readFromClipboard } from '../../utils/clipboard';
-import { parseContactCard, parseHumocoInput, normalizeSyncUrlInput } from '../../utils/humocoUri';
+import {
+    base64UrlToHex64,
+    parseContactCard,
+    parseHumocoInput,
+    normalizeSyncUrlInput,
+} from '../../utils/humocoUri';
 import { formatSyncHostLabel } from '../../utils/syncUrl';
-import { getEligibleContactPostSyncs } from '../../utils/syncCapability';
+import { getEligibleContactPostSyncs, isValidSlotHex64 } from '../../utils/syncCapability';
 import { isExactSameUserId } from '../../utils/userIdHelper';
 import { notifySyncStatusUpdated } from '../../utils/syncEvents';
 import { Clipboard, CheckCircle2, AlertCircle, ChevronUp, Server, Trash2, MessageSquare } from 'lucide-react';
@@ -280,19 +285,36 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                 }
             }
             if (parsed.syncUrls && parsed.syncUrls.length > 0) {
+                const primarySlotId = base64UrlToHex64(parsed.postSlotIdB64);
                 setSyncs(prev => {
                     const newSyncs = [...prev];
-                    for (const url of parsed.syncUrls!.slice(0, 3)) {
-                        if (newSyncs.length < 3 && !newSyncs.some(d => d.writeUrl === url || d.readUrl === url)) {
+                    parsed.syncUrls!.slice(0, 3).forEach((rawUrl, idx) => {
+                        const url = normalizeSyncUrlInput(rawUrl) || rawUrl;
+                        const candidateKey = url.toLowerCase();
+                        const candidateSlotId = idx === 0 ? primarySlotId : undefined;
+                        const existingIdx = newSyncs.findIndex(d => {
+                            const existingWrite = (normalizeSyncUrlInput(d.writeUrl) || d.writeUrl).toLowerCase();
+                            const existingRead = (normalizeSyncUrlInput(d.readUrl) || d.readUrl).toLowerCase();
+                            return existingWrite === candidateKey || existingRead === candidateKey;
+                        });
+                        if (existingIdx >= 0) {
+                            if (!isValidSlotHex64(newSyncs[existingIdx].slotId) && candidateSlotId) {
+                                newSyncs[existingIdx] = {
+                                    ...newSyncs[existingIdx],
+                                    slotId: candidateSlotId,
+                                };
+                            }
+                        } else if (newSyncs.length < 3) {
                             newSyncs.push({
                                 writeUrl: url,
                                 readUrl: '',
                                 dropPub: '',
                                 failCount: 0,
                                 status: 'unverified',
+                                ...(candidateSlotId ? { slotId: candidateSlotId } : {}),
                             });
                         }
-                    }
+                    });
                     return newSyncs;
                 });
             }
@@ -722,6 +744,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                                     const isRevoked = d.status === 'revoked';
                                     const isDeprecating = d.status === 'deprecating';
                                     const isPendingAuth = d.status === 'pending_auth';
+                                    const hasDirectSlot = isValidSlotHex64(d.slotId);
                                     const isUnreachable = d.status === 'unreachable' || (!isPendingAuth && (d.failCount ?? 0) > 0);
                                     const isHardUnreachable = d.status === 'unreachable' || ((d.failCount ?? 0) >= 3);
                                     const isActive = d.status === 'active';
@@ -732,7 +755,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                                         ? 'bg-amber-500'
                                         : isUnreachable
                                         ? (isHardUnreachable ? 'bg-rose-500' : 'bg-amber-500')
-                                        : isActive
+                                        : isActive || (isPendingAuth && hasDirectSlot)
                                         ? 'bg-emerald-500'
                                         : isPendingAuth
                                         ? 'bg-amber-500'
@@ -748,7 +771,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                                             : t('settings.syncStatusDeprecating', 'Wird bald geschlossen'))
                                         : isUnreachable
                                         ? (isHardUnreachable ? t('contacts.syncUnreachable') : t('contacts.syncWarning'))
-                                        : isActive
+                                        : isActive || (isPendingAuth && hasDirectSlot)
                                         ? t('contacts.syncReachable')
                                         : isPendingAuth
                                         ? t('contacts.syncPendingAuth')

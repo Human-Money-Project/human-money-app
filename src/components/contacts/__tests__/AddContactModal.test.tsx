@@ -409,6 +409,15 @@ describe('AddContactModal Component', () => {
         'did:key:z6MkAnna111111111111111111111111111111111111',
         { firstName: 'Anna Maria', lastName: 'Schmidt' },
         ['https://sync.example.org/sync.php'],
+        [
+          {
+            writeUrl: 'https://sync.example.org/sync.php',
+            readUrl: '',
+            dropPub: '',
+            failCount: 0,
+            status: 'unverified',
+          },
+        ],
       );
     });
   });

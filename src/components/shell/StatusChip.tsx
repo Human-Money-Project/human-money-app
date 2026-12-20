@@ -493,6 +493,8 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                 await refreshSync();
             }
             await runManualSyncChannelsWithFeedback(t);
+            await Promise.resolve(settingsService.refreshLockServers?.()).catch(() => null);
+            await refreshConflicts();
             await refreshSync();
         } finally {
             setIsManualSyncing(false);

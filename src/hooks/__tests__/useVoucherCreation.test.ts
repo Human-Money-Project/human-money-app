@@ -503,4 +503,46 @@ describe('useVoucherCreation', () => {
         expect(settingsService.refreshLockServers).toHaveBeenCalledTimes(1);
     });
 
+    it('auto-refreshes unverified and no_lock trusted servers once per mount and allows manual recheck', async () => {
+        const unverifiedOverview = {
+            status: 'unverified' as const,
+            readyTrustedCount: 0,
+            expectedSource: 'public' as const,
+            servers: [
+                {
+                    writeUrl: 'https://postbox.example/sync.php',
+                    readUrl: 'https://postbox.example/d',
+                    lockPub: '',
+                    adminPub: 'aa'.repeat(32),
+                    source: 'public' as const,
+                    trusted: true,
+                    passed: false,
+                    delegationValid: false,
+                    isStarterSync: false,
+                    status: 'unverified' as const,
+                    probedAtSecs: 1_760_000_000,
+                    maxRetentionQuarter: 8250,
+                    hasEnoughRetention: false,
+                    allowPowTickets: false,
+                },
+            ],
+            hasOfflineCachedAnchor: false,
+            unresolvedIntentsCount: 0,
+            pendingRestoreReconciliation: false,
+        };
+        vi.mocked(settingsService.getLockProtectionOverview).mockResolvedValue(unverifiedOverview);
+        vi.mocked(settingsService.refreshLockServers).mockResolvedValue(unverifiedOverview);
+
+        const { result } = renderHook(() => useVoucherCreation());
+        await waitFor(() => {
+            expect(settingsService.refreshLockServers).toHaveBeenCalledTimes(1);
+        });
+
+        await act(async () => {
+            await result.current.recheckLockServers();
+        });
+        expect(settingsService.refreshLockServers).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(settingsService.getLockProtectionOverview).mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+
 });

@@ -93,6 +93,8 @@ export interface ConnectedSyncsCardProps {
 /**
  * Renders channel settings, manual sync URL probing, and one unified ordered sync priority list.
  */
+const STALE_UNREACHABLE_SECS = 7 * 86_400;
+
 export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
     discoveredDrops,
     configuredPublicDrops,
@@ -608,7 +610,13 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                                     type="button"
                                                     onClick={() => {
                                                         onClearDeletePublicDropError?.();
-                                                        setDeletePublicRemoteData(Boolean(matchingPublic.accessPubkey));
+                                                        const isOfflineOrClosed =
+                                                            status === 'unreachable' ||
+                                                            status === 'revoked';
+                                                        setDeletePublicRemoteData(
+                                                            Boolean(matchingPublic.accessPubkey) &&
+                                                                !isOfflineOrClosed,
+                                                        );
                                                         setPendingPublicDelete(matchingPublic);
                                                     }}
                                                     className="text-theme-placeholder hover:text-rose-600 p-1 rounded transition-colors"
@@ -714,6 +722,41 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                         </div>
                                     )}
 
+                                    {matchingPublic &&
+                                        (status === 'revoked' ||
+                                            (status === 'unreachable' &&
+                                                typeof drop.descriptor.lastErrorAt === 'number' &&
+                                                drop.descriptor.lastErrorAt > 0 &&
+                                                Math.floor(Date.now() / 1000) -
+                                                    drop.descriptor.lastErrorAt >=
+                                                    STALE_UNREACHABLE_SECS)) && (
+                                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-rose-200/70 text-[11px] text-rose-800">
+                                                <span className="leading-snug">
+                                                    {t(
+                                                        'settings.syncPublicStaleUnreachableHint',
+                                                        'Dieser Dienst ist dauerhaft nicht erreichbar oder geschlossen. Du kannst ihn nur lokal entfernen.',
+                                                    )}
+                                                </span>
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    data-testid={`unified-sync-remove-stale-btn-${idx}`}
+                                                    onClick={() => {
+                                                        onClearDeletePublicDropError?.();
+                                                        setDeletePublicRemoteData(false);
+                                                        setPendingPublicDelete(matchingPublic);
+                                                    }}
+                                                    className="text-[11px] h-7 px-2.5 shrink-0 border-rose-300 text-rose-800 hover:bg-rose-50"
+                                                >
+                                                    {t(
+                                                        'settings.syncPublicForceLocalRemoveBtn',
+                                                        'Nur lokal entfernen',
+                                                    )}
+                                                </Button>
+                                            </div>
+                                        )}
+
                                     {(status === 'revoked' || status === 'deprecating') &&
                                         drop.descriptor.replacement?.writeUrl &&
                                         onAdoptReplacementUrl && (
@@ -804,10 +847,44 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                         {deletePublicDropError && (
                             <div
                                 data-testid="public-sync-delete-error"
-                                className="p-2.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-800 text-xs flex items-start gap-2"
+                                className="p-2.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-800 text-xs space-y-2"
                             >
-                                <AlertTriangle size={14} className="shrink-0 mt-0.5 text-rose-600" />
-                                <span>{deletePublicDropError}</span>
+                                <div className="flex items-start gap-2">
+                                    <AlertTriangle size={14} className="shrink-0 mt-0.5 text-rose-600" />
+                                    <span>{deletePublicDropError}</span>
+                                </div>
+                                {pendingPublicDelete && (
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        data-testid="public-sync-force-local-remove-btn"
+                                        disabled={isDeletingPublicDrop || isDeletingPublicAccount}
+                                        onClick={async () => {
+                                            if (
+                                                !pendingPublicDelete ||
+                                                isDeletingPublicDrop ||
+                                                isDeletingPublicAccount
+                                            ) {
+                                                return;
+                                            }
+                                            const ok = await onRemovePublicSync(
+                                                pendingPublicDelete.writeUrl,
+                                                false,
+                                            );
+                                            if (ok) {
+                                                onClearDeletePublicDropError?.();
+                                                setPendingPublicDelete(null);
+                                            }
+                                        }}
+                                        className="text-[11px] h-7 px-2.5 border-rose-300 text-rose-800 hover:bg-rose-100/70"
+                                    >
+                                        {t(
+                                            'settings.syncPublicForceLocalRemoveBtn',
+                                            'Nur lokal entfernen',
+                                        )}
+                                    </Button>
+                                )}
                             </div>
                         )}
                     </div>

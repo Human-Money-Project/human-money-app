@@ -18,6 +18,7 @@ export const contactService = {
             preserveManualCard: options?.preserveManualCard ?? false,
         });
         afterWalletMutation(password, {
+            post: true,
             syncMembers: true,
             scheduleMarket: (contact.trustLevel ?? 0) >= 1,
             contactsUpdated: true,

@@ -242,7 +242,12 @@ pub async fn remove_public_sync(
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), FrontendError> {
-    sync_engine::remove_public_sync_impl(write_url, delete_remote_slots, password, &state).await
+    sync_engine::remove_public_sync_impl(write_url, delete_remote_slots, password, &state).await?;
+    state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+        lock_refresh: true,
+        ..Default::default()
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -251,7 +256,12 @@ pub async fn delete_public_sync_account(
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), FrontendError> {
-    sync_engine::delete_public_sync_account_impl(write_url, password, &state).await
+    sync_engine::delete_public_sync_account_impl(write_url, password, &state).await?;
+    state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+        lock_refresh: true,
+        ..Default::default()
+    });
+    Ok(())
 }
 
 #[tauri::command]

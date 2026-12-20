@@ -2053,4 +2053,84 @@ describe('SyncServiceSettingsCard Component', () => {
             );
         });
     });
+
+    it('defaults remote delete unchecked for stale unreachable public sync and supports forced local removal', async () => {
+        const staleTs = Math.floor(Date.now() / 1000) - 8 * 86_400;
+        const staleConfig = createDefaultConfig();
+        staleConfig.securityPolicy.publicSyncs = [
+            {
+                writeUrl: 'https://dead.example.org/sync.php',
+                readUrl: 'https://dead.example.org/data',
+                dropPub: 'a'.repeat(64),
+                accessPubkey: 'b'.repeat(64),
+                enabled: true,
+                authorizedChannels: ['card', 'post'],
+                status: 'unreachable',
+            },
+        ];
+        vi.mocked(settingsService.getConfig).mockResolvedValue(staleConfig);
+        vi.mocked(marketService.discoverAvailableSyncs).mockResolvedValue([
+            {
+                descriptor: {
+                    writeUrl: 'https://dead.example.org/sync.php',
+                    readUrl: 'https://dead.example.org/data',
+                    dropPub: 'a'.repeat(64),
+                    status: 'unreachable',
+                    lastErrorAt: staleTs,
+                },
+                isAuthorized: true,
+                isSelected: true,
+                sourceLabel: 'dead.example.org',
+                status: 'unreachable',
+                kind: 'public',
+                accessPubkey: 'b'.repeat(64),
+                authorizedChannels: ['card', 'post'],
+            },
+        ]);
+        const remoteErr = {
+            code: 'error.sync.remoteDeleteFailed',
+            message: 'Remote cleanup HTTP 500',
+            details: { error: 'Remote cleanup HTTP 500' },
+        };
+        vi.mocked(marketService.removePublicSync)
+            .mockRejectedValueOnce(remoteErr)
+            .mockResolvedValueOnce(undefined);
+
+        render(
+            <SyncServiceSettingsCard
+                config={staleConfig}
+                onConfigUpdated={vi.fn()}
+            />
+        );
+
+        const staleBtn = await screen.findByTestId('unified-sync-remove-stale-btn-0');
+        fireEvent.click(staleBtn);
+
+        const dialog = await screen.findByRole('dialog');
+        const checkbox = within(dialog).getByRole('checkbox');
+        expect(checkbox).not.toBeChecked();
+
+        // Check remote delete explicitly to trigger the remote failure path, then use force-local button.
+        fireEvent.click(checkbox);
+        expect(checkbox).toBeChecked();
+        fireEvent.click(within(dialog).getByRole('button', { name: /^Delete$/i }));
+
+        const forceBtn = await within(dialog).findByTestId('public-sync-force-local-remove-btn');
+        fireEvent.click(forceBtn);
+
+        await waitFor(() => {
+            expect(marketService.removePublicSync).toHaveBeenNthCalledWith(
+                1,
+                'https://dead.example.org/sync.php',
+                true,
+                'mock-wallet-pw'
+            );
+            expect(marketService.removePublicSync).toHaveBeenNthCalledWith(
+                2,
+                'https://dead.example.org/sync.php',
+                false,
+                'mock-wallet-pw'
+            );
+        });
+    });
 });

@@ -607,4 +607,39 @@ describe('QuickContactModal Component', () => {
         await screen.findByText('Alice Online');
         expect(screen.queryByTestId('quick-contact-no-sync-banner')).not.toBeInTheDocument();
     });
+
+    it('preserves ps and omits pt in copied URI when allowOpenToken is unchecked', async () => {
+        const validDid = 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK';
+        const ps = 'A'.repeat(43);
+        const pt = 'B'.repeat(22);
+        const fullUri = `humoco://contact?did=${encodeURIComponent(validDid)}&name=Alice+Slot&sync=sync1.example.org&ps=${ps}&pt=${pt}`;
+        vi.mocked(profileService.getMyQuickContact).mockResolvedValue({
+            did: validDid,
+            name: 'Alice Slot',
+            syncUrls: ['sync1.example.org'],
+            uri: fullUri,
+            qrSvg: '<svg data-testid="qr-svg-ps"></svg>',
+        });
+
+        render(
+            <UiModeProvider initialMode="expert">
+                <QuickContactModal
+                    isOpen={true}
+                    onClose={vi.fn()}
+                />
+            </UiModeProvider>
+        );
+
+        await screen.findByTestId('quick-contact-qr-svg');
+        const copyBtn = screen.getByTestId('quick-contact-copy-button');
+        fireEvent.click(copyBtn);
+
+        await waitFor(() => {
+            expect(clipboard.copyToClipboard).toHaveBeenCalledTimes(1);
+        });
+        const copied = vi.mocked(clipboard.copyToClipboard).mock.calls[0][0];
+        const parsed = new URL(copied);
+        expect(parsed.searchParams.get('ps')).toBe(ps);
+        expect(parsed.searchParams.get('pt')).toBeNull();
+    });
 });

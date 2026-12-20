@@ -1670,6 +1670,34 @@ fn purge_urls_from_sync_state(sync_state: &mut StoredSyncState, candidate_urls: 
     sync_state
         .discovered_register_urls
         .retain(|k, _| !matches_rev_key(k));
+    sync_state
+        .public_sync_unreachable_since
+        .retain(|k, _| !matches_norm(k));
+}
+
+/// Persists the first-observed unix timestamp for unreachable public syncs so
+/// long-dead servers survive app restarts. Returns `true` if `map` changed.
+pub(crate) fn apply_public_sync_unreachable_since(
+    map: &mut std::collections::BTreeMap<String, u64>,
+    updates: &[(String, bool)],
+    now_secs: u64,
+) -> bool {
+    let mut changed = false;
+    for (raw_key_or_url, is_unreachable) in updates {
+        let key = super::card_sync::canonical_own_sync_probe_key(raw_key_or_url);
+        if key.is_empty() {
+            continue;
+        }
+        if *is_unreachable {
+            if let std::collections::btree_map::Entry::Vacant(e) = map.entry(key) {
+                e.insert(now_secs);
+                changed = true;
+            }
+        } else if map.remove(&key).is_some() {
+            changed = true;
+        }
+    }
+    changed
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2319,6 +2347,19 @@ pub async fn save_public_sync_with_metadata_for_generation_impl(
                 if let Some(prof) = updated_profile {
                     batch.own_market_profile(prof);
                 }
+                if info_opt.is_some() {
+                    if let Ok(mut sync_state) =
+                        load_store_or_default::<StoredSyncState>(service, STORE_MARKET_SYNC, pw)
+                    {
+                        if apply_public_sync_unreachable_since(
+                            &mut sync_state.public_sync_unreachable_since,
+                            &[(canonical_url.clone(), false)],
+                            now_secs,
+                        ) {
+                            batch.sync_state(sync_state);
+                        }
+                    }
+                }
                 batch
                     .commit(state, service, pw)
                     .map_err(FrontendError::from)?;
@@ -2541,6 +2582,17 @@ pub async fn recheck_pending_public_syncs_impl(
                 if let Some(prof) = updated_profile {
                     batch.own_market_profile(prof);
                 }
+                if let Ok(mut sync_state) =
+                    load_store_or_default::<StoredSyncState>(service, STORE_MARKET_SYNC, None)
+                {
+                    if apply_public_sync_unreachable_since(
+                        &mut sync_state.public_sync_unreachable_since,
+                        &[(canonical_url.clone(), false)],
+                        sync_client::current_unix_timestamp(),
+                    ) {
+                        batch.sync_state(sync_state);
+                    }
+                }
                 batch
                     .commit(state, service, None)
                     .map_err(FrontendError::from)?;
@@ -2626,6 +2678,9 @@ pub(crate) async fn finalize_public_sync_local_removal_for_session(
                     .collect();
                 policy
                     .disabled_sync_urls
+                    .retain(|u| !removed_norms.contains(&normalize_sync_url(u)));
+                policy
+                    .sync_priority_urls
                     .retain(|u| !removed_norms.contains(&normalize_sync_url(u)));
 
                 let updated_profile = super::admin::build_resigned_own_card_profile_for_policy(
@@ -5268,5 +5323,103 @@ mod tests {
         assert_eq!(policy.public_syncs[0].status, "active");
         assert!(policy.public_syncs[0].enabled);
         assert_eq!(policy.public_syncs[0].access_pubkey, master_seed);
+    }
+
+    #[test]
+    fn test_public_sync_unreachable_since_preserves_first_seen_clears_and_purges() {
+        let mut map = std::collections::BTreeMap::new();
+        let url = "https://dead.example/sync.php".to_string();
+        let other = "https://alive.example/sync.php".to_string();
+
+        assert!(apply_public_sync_unreachable_since(
+            &mut map,
+            &[(url.clone(), true)],
+            1_000
+        ));
+        assert_eq!(map.get(&url), Some(&1_000));
+
+        // Repeated unreachable updates must preserve the original first-seen timestamp.
+        assert!(!apply_public_sync_unreachable_since(
+            &mut map,
+            &[(url.clone(), true)],
+            2_500
+        ));
+        assert_eq!(map.get(&url), Some(&1_000));
+
+        assert!(apply_public_sync_unreachable_since(
+            &mut map,
+            &[(other.clone(), true)],
+            3_000
+        ));
+        assert!(apply_public_sync_unreachable_since(
+            &mut map,
+            &[(other.clone(), false)],
+            3_500
+        ));
+        assert!(!map.contains_key(&other));
+
+        let mut sync_state = StoredSyncState {
+            public_sync_unreachable_since: map,
+            ..Default::default()
+        };
+        purge_urls_from_sync_state(&mut sync_state, std::slice::from_ref(&url));
+        assert!(!sync_state.public_sync_unreachable_since.contains_key(&url));
+    }
+
+    #[tokio::test]
+    async fn test_finalize_public_sync_local_removal_prunes_sync_priority_urls() {
+        let dir = crate::test_support::temp_test_dir("public_sync_prune_priority");
+        struct DirGuard(std::path::PathBuf);
+        impl Drop for DirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = DirGuard(dir.clone());
+        let pw = "pw-prune-prio";
+        let service = crate::test_support::setup_test_app(
+            &dir,
+            "Alice Prune",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let state = crate::test_support::create_test_state(service);
+        let dead_url = "https://dead.example/sync.php".to_string();
+        let keep_url = "https://keep.example/sync.php".to_string();
+
+        let session = {
+            let mut s = state.lock_service().unwrap();
+            let pol = crate::settings::SecurityPolicy {
+                public_syncs: vec![StoredPublicSync {
+                    write_url: dead_url.clone(),
+                    read_url: "https://dead.example/d".to_string(),
+                    drop_pub: crate::test_support::test_ed25519_pub_hex(0xd1),
+                    access_pubkey: crate::test_support::test_ed25519_pub_hex(0xd2),
+                    enabled: true,
+                    authorized_channels: vec!["post".to_string()],
+                    status: "unreachable".to_string(),
+                    ..Default::default()
+                }],
+                sync_priority_urls: vec![dead_url.clone(), keep_url.clone()],
+                ..Default::default()
+            };
+            state.save_security_policy(&mut s, pol, Some(pw)).unwrap();
+            state.session_token_for_service(&s).unwrap()
+        };
+
+        finalize_public_sync_local_removal_for_session(
+            &state,
+            &session,
+            &dead_url,
+            &dead_url,
+            Some(pw),
+        )
+        .await
+        .expect("local removal should succeed");
+
+        let mut s = state.lock_service().unwrap();
+        let pol = state.get_or_load_security_policy(&mut s, Some(pw)).unwrap();
+        assert!(pol.public_syncs.is_empty());
+        assert_eq!(pol.sync_priority_urls, vec![keep_url]);
     }
 }

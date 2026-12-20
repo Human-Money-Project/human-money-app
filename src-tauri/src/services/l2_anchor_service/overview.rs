@@ -59,6 +59,21 @@ fn revoked_server_error(revoked: bool, probe_error: Option<&String>) -> Option<S
     })
 }
 
+fn should_replace_probe(
+    existing: &FrontendLockServerProbeResult,
+    candidate: &FrontendLockServerProbeResult,
+) -> bool {
+    let existing_rank = (
+        existing.probed_at_secs,
+        existing.passed && existing.delegation_valid,
+    );
+    let candidate_rank = (
+        candidate.probed_at_secs,
+        candidate.passed && candidate.delegation_valid,
+    );
+    candidate_rank > existing_rank
+}
+
 fn collect_overview_servers(
     sources: &[KnownSyncSource],
     lifecycle: &InternalLifecycleState,
@@ -73,11 +88,21 @@ fn collect_overview_servers(
     for probe in lifecycle.l2_probe_cache.values() {
         let wn = normalize_sync_url(&probe.write_url);
         if !wn.is_empty() {
-            probe_by_write_norm.insert(wn, probe);
+            let replace = probe_by_write_norm
+                .get(&wn)
+                .is_none_or(|existing| should_replace_probe(existing, probe));
+            if replace {
+                probe_by_write_norm.insert(wn, probe);
+            }
         }
         let ap = probe.admin_pub.trim().to_ascii_lowercase();
         if !ap.is_empty() {
-            probe_by_admin.insert(ap, probe);
+            let replace = probe_by_admin
+                .get(&ap)
+                .is_none_or(|existing| should_replace_probe(existing, probe));
+            if replace {
+                probe_by_admin.insert(ap, probe);
+            }
         }
     }
 

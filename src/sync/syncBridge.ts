@@ -20,6 +20,7 @@ export interface SyncWakeScopes {
 }
 
 export interface WalletMutationOptions {
+    post?: boolean;
     syncMembers?: boolean;
     scheduleMarket?: boolean;
     contactsUpdated?: boolean;
@@ -83,6 +84,7 @@ export function afterWalletMutation(
         localBackup: true,
         syncBackup: true,
         syncBackupForce: true,
+        ...(options?.post ? { post: true } : {}),
         ...(options?.scheduleMarket ? { market: true, marketForceUpload: true } : {}),
         ...(options?.syncMembers ? { syncMembers: true } : {}),
     });

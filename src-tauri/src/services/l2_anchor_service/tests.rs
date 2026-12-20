@@ -4334,3 +4334,72 @@ async fn permanent_422_and_507_rejections_block_offline_deferred_fallback() {
         server_handle.abort();
     }
 }
+
+#[test]
+fn newer_healthy_probe_wins_over_older_failed_lexicographically_larger_key() {
+    let dir = TempDirGuard::new("l2_overview_newest_probe_wins");
+    let pw = "pw-overview-rank";
+    let mut service = crate::test_support::setup_test_app(
+        dir.as_ref(),
+        "Alice Probe Rank",
+        crate::test_support::ALICE_PHRASE,
+        pw,
+    );
+    service.unlock_session(pw, 3600).unwrap();
+
+    let admin_sk = SigningKey::from_bytes(&[0x91u8; 32]);
+    let old_lock_sk = SigningKey::from_bytes(&[0x92u8; 32]);
+    let new_lock_sk = SigningKey::from_bytes(&[0x93u8; 32]);
+    let write_url = "https://postbox.example/sync.php".to_string();
+    let read_url = "https://postbox.example/d".to_string();
+
+    let mut older_failed =
+        build_signed_probe_dto(&admin_sk, &old_lock_sk, &write_url, &read_url, 1_760_000_100);
+    older_failed.passed = false;
+    older_failed.delegation_valid = false;
+    older_failed.error = Some("delegation missing".to_string());
+
+    let newer_healthy =
+        build_signed_probe_dto(&admin_sk, &new_lock_sk, &write_url, &read_url, 1_760_000_500);
+    assert!(newer_healthy.passed && newer_healthy.delegation_valid);
+
+    let mut policy = SecurityPolicy::default();
+    policy.public_syncs.push(crate::settings::StoredPublicSync {
+        write_url: write_url.clone(),
+        read_url,
+        drop_pub: hex::encode(admin_sk.verifying_key().as_bytes()),
+        access_pubkey: "dd".repeat(32),
+        authorized_channels: vec!["post".to_string()],
+        enabled: true,
+        status: "active".to_string(),
+        is_starter_sync: false,
+        registration_mode: None,
+        backup_ttl_days: None,
+        register_url: None,
+        sunset_at: None,
+        revocation_reason: None,
+        replacement: None,
+    });
+
+    let mut lc = InternalLifecycleState::default();
+    // Deliberately store older failed probe under a lexicographically larger key.
+    lc.l2_probe_cache.insert("ff".repeat(32), older_failed);
+    lc.l2_probe_cache
+        .insert("11".repeat(32), newer_healthy.clone());
+
+    let state = AppState::new(service);
+    {
+        let mut s = state.lock_service().unwrap();
+        state
+            .save_security_policy(&mut s, policy, Some(pw))
+            .unwrap();
+        state.save_internal_lifecycle(&mut s, lc, Some(pw)).unwrap();
+    }
+
+    let overview = get_lock_protection_overview_impl(None, None, &state)
+        .expect("overview should succeed");
+    assert_eq!(overview.ready_trusted_count, 1);
+    assert_eq!(overview.servers.len(), 1);
+    assert_eq!(overview.servers[0].status, "ok");
+    assert_eq!(overview.servers[0].lock_pub, newer_healthy.lock_pub);
+}

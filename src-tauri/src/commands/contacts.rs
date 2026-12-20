@@ -53,6 +53,11 @@ pub async fn save_contact(
         }
         (session, resolved_pw)
     };
+    state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+        post: true,
+        sync_members: true,
+        ..Default::default()
+    });
     let follow_pw = resolved_pw.as_deref().map(String::as_str);
 
     // Probe unverified contact syncs if needed, then send initial WoT handshake.

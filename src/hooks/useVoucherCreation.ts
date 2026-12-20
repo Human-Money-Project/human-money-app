@@ -106,6 +106,7 @@ export function useVoucherCreation() {
     const [isLoading, setIsLoading] = useState(true);
     const [isParsingStandard, setIsParsingStandard] = useState(false);
     const [isLoadingLockOverview, setIsLoadingLockOverview] = useState(true);
+    const [isRecheckingLockServers, setIsRecheckingLockServers] = useState(false);
     const [errors, setErrors] = useState<Record<string, boolean>>({});
     const [lockOverview, setLockOverview] = useState<LockProtectionOverviewDto | null>(null);
     const isMountedRef = useRef(true);
@@ -203,9 +204,7 @@ export function useVoucherCreation() {
             !lockOverview ||
             hasTriggeredAutoRefreshRef.current ||
             (lockOverview.readyTrustedCount ?? 0) > 0 ||
-            !(lockOverview.servers ?? []).some(
-                (s) => s.trusted && (s.status === 'unreachable' || s.probedAtSecs === 0),
-            ) ||
+            !(lockOverview.servers ?? []).some((s) => s.trusted && s.status !== 'ok') ||
             typeof settingsService?.refreshLockServers !== 'function'
         ) {
             return;
@@ -221,6 +220,23 @@ export function useVoucherCreation() {
             })
             .catch(() => undefined);
     }, [lockOverview, refreshLockOverview]);
+
+    const recheckLockServers = useCallback(async () => {
+        if (typeof settingsService?.refreshLockServers !== 'function') {
+            return;
+        }
+        if (isMountedRef.current) setIsRecheckingLockServers(true);
+        try {
+            await Promise.resolve(settingsService.refreshLockServers()).catch(() => null);
+            if (!isMountedRef.current) return;
+            const nextOpts = latestOverviewParamsRef.current;
+            await refreshLockOverview(
+                nextOpts.standardToml || nextOpts.validityDuration ? nextOpts : undefined,
+            );
+        } finally {
+            if (isMountedRef.current) setIsRecheckingLockServers(false);
+        }
+    }, [refreshLockOverview]);
 
     const refreshStandards = useCallback(async () => {
         try {
@@ -509,9 +525,11 @@ export function useVoucherCreation() {
         collateral,
         isLoading,
         isLoadingLockOverview,
+        isRecheckingLockServers,
         errors,
         lockOverview,
         refreshLockOverview,
+        recheckLockServers,
         setAmount,
         setValidityValue,
         setValidityUnit,

@@ -574,6 +574,8 @@ pub(crate) fn resolve_all_sync_candidates(
     // 2. Contact / Card / Manually selected descriptors
     for (raw_desc, trust_level, label) in contact_entries {
         let mut desc = raw_desc.clone();
+        // Never allow another contact's mailbox slot_id to enter our own endpoint resolution.
+        desc.slot_id = None;
         if desc.status.trim().is_empty() {
             desc.status = "unverified".to_string();
         }
@@ -777,9 +779,10 @@ pub(crate) fn resolve_all_sync_candidates(
                 if existing.kind != SyncEndpointKind::Own && !is_pending && desc.slot_id.is_some() {
                     existing.kind = SyncEndpointKind::Public;
                     existing.source_label = host_label;
-                }
-                if !is_pending && existing.descriptor.slot_id.is_none() {
                     existing.descriptor.slot_id = desc.slot_id.clone();
+                    if existing.descriptor.status.eq_ignore_ascii_case("pending_auth") {
+                        existing.descriptor.status = desc.status.clone();
+                    }
                 }
                 merge_descriptor_status(existing, &desc);
                 existing.register_url = pd.register_url.clone();
@@ -1968,5 +1971,116 @@ mod tests {
         assert_eq!(all[0].status, "active");
         assert_eq!(all[1].status, "deprecating");
         assert_eq!(all[2].status, "pending_auth");
+    }
+
+    #[test]
+    fn test_contact_slot_id_cannot_hijack_own_public_sync_slot_id() {
+        let shared_url = "https://shared.example/sync.php".to_string();
+        let shared_read = "https://shared.example/d".to_string();
+        let drop_pub = test_ed25519_pub_hex(0xc1);
+        let bob_slot = "bb".repeat(32);
+        let alice_access_pubkey = test_ed25519_pub_hex(0xc2);
+
+        let bob_contact_desc = crate::models::FrontendSyncDescriptor {
+            write_url: shared_url.clone(),
+            read_url: shared_read.clone(),
+            drop_pub: drop_pub.clone(),
+            slot_id: Some(bob_slot),
+            status: "active".to_string(),
+            ..Default::default()
+        };
+
+        let policy = crate::settings::SecurityPolicy {
+            public_syncs: vec![crate::settings::StoredPublicSync {
+                write_url: shared_url.clone(),
+                read_url: shared_read,
+                drop_pub,
+                access_pubkey: alice_access_pubkey.clone(),
+                enabled: true,
+                authorized_channels: vec!["post".to_string(), "card".to_string()],
+                status: "active".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let all = resolve_all_sync_candidates(
+            &policy,
+            None,
+            &[(bob_contact_desc, Some(2), "Bob".to_string())],
+        );
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].kind, SyncEndpointKind::Public);
+        assert_eq!(
+            all[0].descriptor.slot_id.as_deref(),
+            Some(alice_access_pubkey.as_str())
+        );
+    }
+
+    #[test]
+    fn test_contact_pending_auth_does_not_shadow_own_public_sync_status() {
+        let shared_url = "https://shared.example/sync.php".to_string();
+        let shared_read = "https://shared.example/d".to_string();
+        let drop_pub = test_ed25519_pub_hex(0xd1);
+        let alice_access_pubkey = test_ed25519_pub_hex(0xd2);
+
+        let bob_pending = crate::models::FrontendSyncDescriptor {
+            write_url: shared_url.clone(),
+            read_url: shared_read.clone(),
+            drop_pub: drop_pub.clone(),
+            slot_id: Some("bb".repeat(32)),
+            status: "pending_auth".to_string(),
+            ..Default::default()
+        };
+
+        let active_policy = crate::settings::SecurityPolicy {
+            public_syncs: vec![crate::settings::StoredPublicSync {
+                write_url: shared_url.clone(),
+                read_url: shared_read.clone(),
+                drop_pub: drop_pub.clone(),
+                access_pubkey: alice_access_pubkey.clone(),
+                enabled: true,
+                authorized_channels: vec!["post".to_string(), "card".to_string()],
+                status: "active".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let active_all = resolve_all_sync_candidates(
+            &active_policy,
+            None,
+            &[(bob_pending.clone(), Some(2), "Bob".to_string())],
+        );
+        assert_eq!(active_all.len(), 1);
+        assert_eq!(active_all[0].kind, SyncEndpointKind::Public);
+        assert_eq!(active_all[0].status, "active");
+        assert!(active_all[0].is_authorized);
+        assert_eq!(
+            active_all[0].descriptor.slot_id.as_deref(),
+            Some(alice_access_pubkey.as_str())
+        );
+
+        let unreachable_policy = crate::settings::SecurityPolicy {
+            public_syncs: vec![crate::settings::StoredPublicSync {
+                write_url: shared_url,
+                read_url: shared_read,
+                drop_pub,
+                access_pubkey: alice_access_pubkey.clone(),
+                enabled: true,
+                authorized_channels: vec!["post".to_string(), "card".to_string()],
+                status: "unreachable".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let unreachable_all = resolve_all_sync_candidates(
+            &unreachable_policy,
+            None,
+            &[(bob_pending, Some(2), "Bob".to_string())],
+        );
+        assert_eq!(unreachable_all.len(), 1);
+        assert_eq!(unreachable_all[0].kind, SyncEndpointKind::Public);
+        assert_eq!(unreachable_all[0].status, "unreachable");
+        assert!(!unreachable_all[0].is_authorized);
     }
 }

@@ -255,6 +255,8 @@ pub struct StoredSyncState {
     pub discovery_probe_last_at: std::collections::BTreeMap<String, u64>,
     #[serde(default)]
     pub discovered_register_urls: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub public_sync_unreachable_since: std::collections::BTreeMap<String, u64>,
 }
 
 pub const MAX_WOT_SELF_TOMBSTONES: usize = 500;

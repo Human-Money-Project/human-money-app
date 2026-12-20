@@ -86,6 +86,7 @@ export const postService = {
             password: password || undefined,
         });
         afterWalletMutation(password, {
+            post: true,
             syncMembers: true,
             scheduleMarket: trustLevel >= 1,
             contactsUpdated: true,

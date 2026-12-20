@@ -324,7 +324,9 @@ pub async fn sync_market_channels_with_options(
 
         let need_address_book = !decoded_card_bundles.is_empty()
             || !sync_health_updates.is_empty()
-            || !decoded_wot_self_snapshots.is_empty();
+            || !decoded_wot_self_snapshots.is_empty()
+            || !discovered_slot_hints.is_empty()
+            || !discovered_wot_slot_lists.is_empty();
         if need_address_book {
             let ab = load_store_or_default(service, STORE_ADDRESS_BOOK, pw)
                 .map_err(FrontendError::from)?;
@@ -502,20 +504,49 @@ pub async fn sync_market_channels_with_options(
                         continue;
                     }
                     let norm_read = normalize_sync_url(&read_url);
-                    let (write_url, drop_pub) = security_policy
+                    let valid_drop_pub = |s: &str| {
+                        let clean = s.trim();
+                        clean.len() == 64
+                            && clean.bytes().all(|b| b.is_ascii_hexdigit())
+                            && !clean.bytes().all(|b| b == b'0')
+                    };
+                    let Some((write_url, drop_pub)) = security_policy
                         .market_selected_syncs
                         .iter()
                         .chain(own_sync_fe.iter())
-                        .find(|d| normalize_sync_url(&d.read_url) == norm_read)
+                        .find(|d| {
+                            normalize_sync_url(&d.read_url) == norm_read
+                                && !d.write_url.trim().is_empty()
+                                && valid_drop_pub(&d.drop_pub)
+                        })
                         .map(|d| (d.write_url.clone(), d.drop_pub.clone()))
                         .or_else(|| {
                             security_policy
                                 .public_syncs
                                 .iter()
-                                .find(|p| normalize_sync_url(&p.read_url) == norm_read)
+                                .find(|p| {
+                                    normalize_sync_url(&p.read_url) == norm_read
+                                        && !p.write_url.trim().is_empty()
+                                        && valid_drop_pub(&p.drop_pub)
+                                })
                                 .map(|p| (p.write_url.clone(), p.drop_pub.clone()))
                         })
-                        .unwrap_or_else(|| (norm_read.clone(), "00".repeat(32)));
+                        .or_else(|| {
+                            next_address_book.as_ref().and_then(|ab| {
+                                ab.contacts
+                                    .values()
+                                    .flat_map(|c| c.syncs.iter())
+                                    .find(|d| {
+                                        normalize_sync_url(&d.read_url) == norm_read
+                                            && !d.write_url.trim().is_empty()
+                                            && valid_drop_pub(&d.drop_pub)
+                                    })
+                                    .map(|d| (d.write_url.clone(), d.drop_pub.clone()))
+                            })
+                        })
+                    else {
+                        continue;
+                    };
                     let hint = crate::state::StoredClubSlotHint {
                         did: can_did.clone(),
                         descriptor: humoco_market::DropDescriptor {
@@ -611,6 +642,11 @@ pub async fn sync_market_channels_with_options(
                 }
             }
             state.update_public_sync_reachability(service, &public_updates, Some(&policy));
+            channel_reader::apply_public_sync_unreachable_since(
+                &mut sync_state.public_sync_unreachable_since,
+                &public_updates,
+                now_secs,
+            );
             address_book_changed |= ab_dirty;
             if pol_dirty {
                 policy_changed = true;
@@ -887,9 +923,12 @@ pub fn get_sync_overview_status_impl(
     let public_unreachable_count = active_public_syncs
         .iter()
         .filter(|d| {
+            let pub_key = card_sync::canonical_own_sync_probe_key(&d.write_url);
             d.status.eq_ignore_ascii_case("unreachable")
-                || unreachable_public
-                    .contains(&card_sync::canonical_own_sync_probe_key(&d.write_url))
+                || unreachable_public.contains(&pub_key)
+                || sync_state
+                    .as_ref()
+                    .is_some_and(|s| s.public_sync_unreachable_since.contains_key(&pub_key))
         })
         .count();
 

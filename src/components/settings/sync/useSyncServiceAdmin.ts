@@ -719,6 +719,7 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
                 background: false,
             }).catch(() => null);
             await marketService.probeContactSyncs(true);
+            await settingsService.refreshLockServers?.().catch(() => null);
             const list = await marketService.discoverAvailableSyncs().catch(() => []);
             const nextList = Array.isArray(list) ? list : [];
             setDiscoveredDrops(nextList);

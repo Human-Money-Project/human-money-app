@@ -27,13 +27,18 @@ import {
 import { APP_EVENTS, useAppEvent } from '../../utils/appEvents';
 import { stringifyError, translateError, translateErrorList } from '../../utils/errorHelper';
 import { canNativeShareFile, openFileAsBytes, shareOrSaveBytes } from '../../utils/fileIo';
-import { normalizeSyncUrlInput, parseContactCard } from '../../utils/humocoUri';
+import {
+    buildContactSyncDescriptors,
+    normalizeSyncUrlInput,
+    parseContactCard,
+} from '../../utils/humocoUri';
 import { logger } from '../../utils/log';
 import {
     notifySyncStatusUpdated,
     showTransientSyncToast,
     SYNC_STATUS_UPDATED_EVENT,
 } from '../../utils/syncEvents';
+import { isValidSlotHex64 } from '../../utils/syncCapability';
 import { isExactSameUserId } from '../../utils/userIdHelper';
 
 export interface AddressBookFeedback {
@@ -237,7 +242,6 @@ export function useAddressBook({
                 const mergedSyncs = [...(existing.syncs || [])].slice(0, 3);
                 let addedSyncCount = 0;
                 const pushUniqueSync = (candidate: FrontendSyncDescriptor) => {
-                    if (mergedSyncs.length >= 3) return;
                     const normWrite = (
                         normalizeSyncUrlInput(candidate.writeUrl) || candidate.writeUrl
                     ).trim();
@@ -246,7 +250,7 @@ export function useAddressBook({
                     ).trim();
                     const candidateKey = (normWrite || normRead).toLowerCase();
                     if (!candidateKey) return;
-                    const duplicate = mergedSyncs.some((d) => {
+                    const duplicateIndex = mergedSyncs.findIndex((d) => {
                         const existingWrite = (
                             normalizeSyncUrlInput(d.writeUrl) || d.writeUrl
                         ).toLowerCase();
@@ -255,7 +259,19 @@ export function useAddressBook({
                         ).toLowerCase();
                         return existingWrite === candidateKey || existingRead === candidateKey;
                     });
-                    if (!duplicate) {
+                    if (duplicateIndex >= 0) {
+                        const existingEntry = mergedSyncs[duplicateIndex];
+                        if (
+                            !isValidSlotHex64(existingEntry.slotId) &&
+                            isValidSlotHex64(candidate.slotId)
+                        ) {
+                            mergedSyncs[duplicateIndex] = {
+                                ...existingEntry,
+                                slotId: candidate.slotId,
+                            };
+                            addedSyncCount += 1;
+                        }
+                    } else if (mergedSyncs.length < 3) {
                         mergedSyncs.push({
                             ...candidate,
                             writeUrl: normWrite || candidate.writeUrl,
@@ -310,7 +326,10 @@ export function useAddressBook({
 
         const parsed = parseContactCard(initialContactPayload);
         if (parsed && parsed.did) {
-            openContactImport(parsed.did, splitNameToProfile(parsed.name), parsed.syncUrls);
+            const syncs = parsed.syncUrls?.length
+                ? buildContactSyncDescriptors(parsed.syncUrls, parsed.postSlotIdB64)
+                : undefined;
+            openContactImport(parsed.did, splitNameToProfile(parsed.name), parsed.syncUrls, syncs);
         } else {
             setIsAddContactModalOpen(true);
         }

@@ -51,6 +51,8 @@ interface VoucherBasicsFormProps {
     parsedStandard?: VoucherStandardDefinition | null;
     onManageStandards?: () => void;
     onSetupPostbox?: () => void;
+    onRecheckLockServers?: () => void;
+    isRecheckingLockServers?: boolean;
     lockOverview?: LockProtectionOverviewDto | null;
     isLoadingLockOverview?: boolean;
     requiredSignatures?: Record<string, number>;
@@ -83,6 +85,8 @@ export function VoucherBasicsForm({
     parsedStandard,
     onManageStandards,
     onSetupPostbox,
+    onRecheckLockServers,
+    isRecheckingLockServers = false,
     lockOverview = null,
     isLoadingLockOverview = false,
     requiredSignatures = {},
@@ -582,19 +586,32 @@ export function VoucherBasicsForm({
                                         {t('voucher.basics.l2OfflineCosignerHint')}
                                     </p>
                                 )}
-                                {onSetupPostbox && (
-                                    <div className="pt-1">
-                                        <button
-                                            type="button"
-                                            data-testid="voucher-setup-postbox-btn"
-                                            disabled={isLoading}
-                                            onClick={onSetupPostbox}
-                                            className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100/60 border border-amber-300 text-[11px] font-bold text-amber-950 transition-colors cursor-pointer disabled:opacity-50"
-                                        >
-                                            {hasConfiguredTrustedPostbox
-                                                ? t('voucher.basics.checkPostboxBtn')
-                                                : t('voucher.basics.setupPostboxBtn')}
-                                        </button>
+                                {(onSetupPostbox || (hasConfiguredTrustedPostbox && !hasOnlineSelectable && onRecheckLockServers)) && (
+                                    <div className="pt-1 flex flex-wrap items-center gap-2">
+                                        {hasConfiguredTrustedPostbox && !hasOnlineSelectable && onRecheckLockServers && (
+                                            <button
+                                                type="button"
+                                                data-testid="voucher-recheck-postbox-btn"
+                                                disabled={isLoading || isRecheckingLockServers}
+                                                onClick={onRecheckLockServers}
+                                                className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100/60 border border-amber-300 text-[11px] font-bold text-amber-950 transition-colors cursor-pointer disabled:opacity-50"
+                                            >
+                                                {t('settings.syncProbeNow', 'Jetzt prüfen')}
+                                            </button>
+                                        )}
+                                        {onSetupPostbox && (
+                                            <button
+                                                type="button"
+                                                data-testid="voucher-setup-postbox-btn"
+                                                disabled={isLoading}
+                                                onClick={onSetupPostbox}
+                                                className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100/60 border border-amber-300 text-[11px] font-bold text-amber-950 transition-colors cursor-pointer disabled:opacity-50"
+                                            >
+                                                {hasConfiguredTrustedPostbox
+                                                    ? t('voucher.basics.checkPostboxBtn')
+                                                    : t('voucher.basics.setupPostboxBtn')}
+                                            </button>
+                                        )}
                                     </div>
                                 )}
                             </div>

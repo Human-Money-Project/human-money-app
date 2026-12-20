@@ -49,7 +49,13 @@ pub const MARKET_BACKGROUND_INTERVAL: Duration = Duration::from_secs(60 * 60);
 pub const MARKET_UPLOAD_DEBOUNCE: Duration = Duration::from_secs(3);
 
 pub const SYNC_JITTER_FACTOR_BP: u32 = 1000; // +-10%
+pub const SYNC_MEMBERS_RETRY_BASE: Duration = Duration::from_secs(30);
+pub const SYNC_MEMBERS_MAX_RETRIES: u8 = 3;
+pub const LOCK_REFRESH_INITIAL_DELAY: Duration = Duration::from_secs(2);
 pub const LOCK_REFRESH_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
+pub const LOCK_REFRESH_PERIODIC_INTERVAL: Duration = Duration::from_secs(30 * 60);
+pub const LOCK_REFRESH_BACKGROUND_INTERVAL: Duration = Duration::from_secs(60 * 60);
+pub const LOCK_REFRESH_VISIBILITY_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 
 pub(crate) fn jitter_duration(base: Duration, factor_bp: u32) -> Duration {
     use rand::Rng;
@@ -99,13 +105,14 @@ pub(crate) struct CoordinatorSchedule {
     pub post_idle_rounds: u32,
     pub was_visible: bool,
     pub next_sync_members_at: Option<Instant>,
+    pub sync_members_retry_count: u8,
     pub next_market_at: Option<Instant>,
     pub last_market_at: Option<Instant>,
     pub next_market_force_upload: bool,
     pub market_deferred_for_wifi: bool,
-    pub lock_refresh_done: bool,
+    pub next_lock_refresh_at: Option<Instant>,
+    pub last_lock_refresh_at: Option<Instant>,
     pub was_online: bool,
-    pub last_lock_refresh_attempt: Option<Instant>,
 }
 
 impl CoordinatorSchedule {
@@ -131,13 +138,14 @@ impl CoordinatorSchedule {
         self.post_idle_rounds = 0;
         self.was_visible = true;
         self.next_sync_members_at = None;
+        self.sync_members_retry_count = 0;
         self.next_market_at = Some(now + MARKET_INITIAL_DELAY);
         self.last_market_at = None;
         self.next_market_force_upload = false;
         self.market_deferred_for_wifi = false;
-        self.lock_refresh_done = false;
+        self.next_lock_refresh_at = Some(now + LOCK_REFRESH_INITIAL_DELAY);
+        self.last_lock_refresh_at = None;
         self.was_online = false;
-        self.last_lock_refresh_attempt = None;
     }
 
     pub fn clear(&mut self) {
@@ -162,13 +170,14 @@ impl CoordinatorSchedule {
         self.post_idle_rounds = 0;
         self.was_visible = true;
         self.next_sync_members_at = None;
+        self.sync_members_retry_count = 0;
         self.next_market_at = None;
         self.last_market_at = None;
         self.next_market_force_upload = false;
         self.market_deferred_for_wifi = false;
-        self.lock_refresh_done = false;
+        self.next_lock_refresh_at = None;
+        self.last_lock_refresh_at = None;
         self.was_online = false;
-        self.last_lock_refresh_attempt = None;
     }
 
     pub fn compute_post_base_interval(
@@ -280,6 +289,12 @@ impl CoordinatorSchedule {
                     }
                 }
             }
+            let min_bg_lock = now + LOCK_REFRESH_BACKGROUND_INTERVAL;
+            if let Some(prev) = self.next_lock_refresh_at {
+                if prev < min_bg_lock {
+                    self.next_lock_refresh_at = Some(min_bg_lock);
+                }
+            }
         }
         if became_visible {
             self.post_idle_rounds = 0;
@@ -296,6 +311,12 @@ impl CoordinatorSchedule {
                 .is_none_or(|t| now.saturating_duration_since(t) >= SEAL_NET_VISIBILITY_COOLDOWN)
             {
                 self.next_hmnn_anchor_at = Some(now);
+            }
+            if self
+                .last_lock_refresh_at
+                .is_none_or(|t| now.saturating_duration_since(t) >= LOCK_REFRESH_VISIBILITY_COOLDOWN)
+            {
+                self.next_lock_refresh_at = Some(now);
             }
             if let Some(last_m) = self.last_market_at {
                 let desired = (last_m + MARKET_PERIODIC_INTERVAL).max(now);
@@ -378,6 +399,7 @@ impl CoordinatorSchedule {
             self.next_post_at = Some(now);
         }
         if wake.sync_members {
+            self.sync_members_retry_count = 0;
             self.next_sync_members_at = Some(now);
         }
         if wake.market || wake.market_force_upload {
@@ -391,8 +413,7 @@ impl CoordinatorSchedule {
             }
         }
         if wake.lock_refresh {
-            self.lock_refresh_done = false;
-            self.last_lock_refresh_attempt = None;
+            self.next_lock_refresh_at = Some(now);
         }
     }
 
@@ -422,11 +443,8 @@ impl CoordinatorSchedule {
             if let Some(at) = self.next_market_at {
                 earliest = Some(earliest.map_or(at, |e| e.min(at)));
             }
-            if !self.lock_refresh_done {
-                if let Some(last) = self.last_lock_refresh_attempt {
-                    let retry_at = last + LOCK_REFRESH_RETRY_COOLDOWN;
-                    earliest = Some(earliest.map_or(retry_at, |e| e.min(retry_at)));
-                }
+            if let Some(at) = self.next_lock_refresh_at {
+                earliest = Some(earliest.map_or(at, |e| e.min(at)));
             }
         }
 
@@ -554,8 +572,7 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
         }
         schedule.promote_wifi_deferred(ctrl.is_online, ctrl.is_wifi, now);
         if !schedule.was_online && ctrl.is_online {
-            schedule.lock_refresh_done = false;
-            schedule.last_lock_refresh_attempt = None;
+            schedule.next_lock_refresh_at = Some(now);
         }
         schedule.was_online = ctrl.is_online;
 
@@ -878,6 +895,14 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                         .await
                 {
                     log::warn!("Background admin member refresh warning: {}", err_msg);
+                    if schedule.sync_members_retry_count < SYNC_MEMBERS_MAX_RETRIES {
+                        schedule.sync_members_retry_count += 1;
+                        let backoff = SYNC_MEMBERS_RETRY_BASE
+                            * (1u32 << (schedule.sync_members_retry_count - 1));
+                        schedule.next_sync_members_at = Some(Instant::now() + backoff);
+                    }
+                } else {
+                    schedule.sync_members_retry_count = 0;
                 }
             }
         }
@@ -933,22 +958,26 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
         // 6. Sync-Lock probe refresh, silent offline anchor pre-warm & deferred ticket backfill
         let ctrl = state.sync_control_snapshot();
         let now_lock = Instant::now();
-        let lock_cooldown_elapsed = schedule
-            .last_lock_refresh_attempt
-            .is_none_or(|t| now_lock.saturating_duration_since(t) >= LOCK_REFRESH_RETRY_COOLDOWN);
         if ctrl.is_online
-            && !schedule.lock_refresh_done
-            && lock_cooldown_elapsed
+            && schedule.next_lock_refresh_at.is_some_and(|t| now_lock >= t)
             && is_session_active_for_generation(&state, generation)
         {
-            schedule.last_lock_refresh_attempt = Some(now_lock);
+            schedule.last_lock_refresh_at = Some(now_lock);
             let done = l2_anchor_service::refresh_lock_servers_for_coordinator(&state).await;
             if is_session_active_for_generation(&state, generation) {
                 let _ = app.emit("humoco://sync-status-updated", serde_json::Value::Null);
             }
             if done {
                 log::debug!("Lock server refresh & ticket backfill completed");
-                schedule.lock_refresh_done = true;
+                let base_interval = if ctrl.is_visible {
+                    LOCK_REFRESH_PERIODIC_INTERVAL
+                } else {
+                    LOCK_REFRESH_BACKGROUND_INTERVAL
+                };
+                schedule.next_lock_refresh_at =
+                    Some(Instant::now() + jitter_duration(base_interval, SYNC_JITTER_FACTOR_BP));
+            } else {
+                schedule.next_lock_refresh_at = Some(Instant::now() + LOCK_REFRESH_RETRY_COOLDOWN);
             }
         }
 
@@ -992,6 +1021,7 @@ mod tests {
         sched.next_seal_at = Some(t0 + Duration::from_secs(120));
         sched.next_seal_net_at = Some(t0 + Duration::from_secs(120));
         sched.next_hmnn_anchor_at = Some(t0 + Duration::from_secs(120));
+        sched.next_lock_refresh_at = Some(t0 + Duration::from_secs(120));
         sched.next_local_backup_at = Some(t0 + Duration::from_secs(5));
         assert_eq!(sched.earliest_due(true), Some(t0 + POST_INITIAL_DELAY));
         sched.next_post_at = Some(t0 + Duration::from_secs(120));
@@ -1234,7 +1264,8 @@ mod tests {
             next_sync_members_at: Some(t0),
             next_market_force_upload: true,
             market_deferred_for_wifi: true,
-            lock_refresh_done: true,
+            next_lock_refresh_at: Some(t0),
+            last_lock_refresh_at: Some(t0),
             ..Default::default()
         };
 
@@ -1260,7 +1291,11 @@ mod tests {
         assert_eq!(sched.next_sync_members_at, None);
         assert!(!sched.next_market_force_upload);
         assert!(!sched.market_deferred_for_wifi);
-        assert!(!sched.lock_refresh_done);
+        assert_eq!(
+            sched.next_lock_refresh_at,
+            Some(t0 + LOCK_REFRESH_INITIAL_DELAY)
+        );
+        assert_eq!(sched.last_lock_refresh_at, None);
 
         // Offline even with Wi-Fi must NOT promote deferred jobs.
         sched.sync_backup_deferred_for_wifi = true;
@@ -1646,5 +1681,58 @@ mod tests {
         sched.update_visibility(true, true, false, t_later);
         assert_eq!(sched.next_seal_net_at, Some(t_later));
         assert_eq!(sched.next_hmnn_anchor_at, Some(t_later));
+    }
+
+    #[test]
+    fn lock_refresh_visibility_wake_and_member_retry_reset_invariants() {
+        let t0 = Instant::now();
+        let mut sched = CoordinatorSchedule::default();
+        sched.reset_for_session(1, t0);
+        assert_eq!(
+            sched.next_lock_refresh_at,
+            Some(t0 + LOCK_REFRESH_INITIAL_DELAY)
+        );
+
+        // Background push-out extends next_lock_refresh_at to at least LOCK_REFRESH_BACKGROUND_INTERVAL.
+        let t_hide = t0 + Duration::from_secs(5);
+        sched.update_visibility(false, false, false, t_hide);
+        assert_eq!(
+            sched.next_lock_refresh_at,
+            Some(t_hide + LOCK_REFRESH_BACKGROUND_INTERVAL)
+        );
+
+        // Returning before LOCK_REFRESH_VISIBILITY_COOLDOWN keeps background schedule intact.
+        sched.last_lock_refresh_at = Some(t_hide);
+        let t_soon = t_hide + Duration::from_secs(60);
+        sched.update_visibility(true, true, false, t_soon);
+        assert_eq!(
+            sched.next_lock_refresh_at,
+            Some(t_hide + LOCK_REFRESH_BACKGROUND_INTERVAL)
+        );
+
+        // Returning after >= LOCK_REFRESH_VISIBILITY_COOLDOWN wakes lock refresh immediately.
+        let t_later = t_hide + LOCK_REFRESH_VISIBILITY_COOLDOWN;
+        sched.update_visibility(true, true, false, t_later);
+        assert_eq!(sched.next_lock_refresh_at, Some(t_later));
+
+        // Explicit lock_refresh and sync_members wakes reset retry counter and schedule immediately.
+        sched.next_lock_refresh_at = Some(t_later + LOCK_REFRESH_PERIODIC_INTERVAL);
+        sched.sync_members_retry_count = 3;
+        let t_wake = t_later + Duration::from_secs(10);
+        sched.apply_wake(
+            SyncWakeRequest {
+                lock_refresh: true,
+                sync_members: true,
+                ..Default::default()
+            },
+            t_wake,
+        );
+        assert_eq!(sched.next_lock_refresh_at, Some(t_wake));
+        assert_eq!(sched.next_sync_members_at, Some(t_wake));
+        assert_eq!(sched.sync_members_retry_count, 0);
+
+        sched.sync_members_retry_count = 2;
+        sched.reset_for_session(2, t_wake);
+        assert_eq!(sched.sync_members_retry_count, 0);
     }
 }

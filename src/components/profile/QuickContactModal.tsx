@@ -335,7 +335,7 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
               did: quickContact.did,
               name: quickContact.name || undefined,
               syncUrls: quickContact.syncUrls.length > 0 ? quickContact.syncUrls : undefined,
-              postSlotIdB64: allowOpenToken ? parsedQuickContactUri?.postSlotIdB64 : undefined,
+              postSlotIdB64: parsedQuickContactUri?.postSlotIdB64,
               postOpenTokenB64: allowOpenToken ? parsedQuickContactUri?.postOpenTokenB64 : undefined,
           })
         : '';

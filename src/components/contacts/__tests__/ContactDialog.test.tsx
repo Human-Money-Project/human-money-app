@@ -957,4 +957,75 @@ describe('ContactDialog Component', () => {
     );
     expect(screen.queryByTestId('contact-merged-sync-banner')).not.toBeInTheDocument();
   });
+
+  it('backfills valid slotId on matching endpoint even when contact already has 3 sync endpoints', async () => {
+    const validDid = 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK';
+    const rawBytes = new Uint8Array(32).fill(0xcd);
+    const slotB64 = globalThis
+      .btoa(String.fromCharCode(...rawBytes))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    const expectedHex = 'cd'.repeat(32);
+
+    const existingWithThreeSyncs: Contact = {
+      did: validDid,
+      profile: { id: validDid, firstName: 'Bob' },
+      tags: [],
+      addedAt: '2026-01-01',
+      trustLevel: 2,
+      syncs: [
+        {
+          writeUrl: 'https://one.example.org/sync.php',
+          readUrl: '',
+          dropPub: '',
+          failCount: 0,
+          status: 'pending_auth',
+          slotId: '00'.repeat(32),
+        },
+        {
+          writeUrl: 'https://two.example.org/sync.php',
+          readUrl: '',
+          dropPub: '',
+          failCount: 0,
+          status: 'unverified',
+        },
+        {
+          writeUrl: 'https://three.example.org/sync.php',
+          readUrl: '',
+          dropPub: '',
+          failCount: 0,
+          status: 'unverified',
+        },
+      ],
+    };
+
+    render(
+      <UiModeProvider initialMode="expert">
+        <ContactDialog
+          isOpen={true}
+          onClose={mockOnClose}
+          onSave={mockOnSave}
+          existingContact={existingWithThreeSyncs}
+        />
+      </UiModeProvider>
+    );
+
+    const didInput = screen.getByTestId('contact-did-input');
+    const uri = `humoco://contact?did=${encodeURIComponent(validDid)}&sync=one.example.org&ps=${slotB64}`;
+    fireEvent.change(didInput, { target: { value: uri } });
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /contacts\.updateContact|Update Contact|Kontakt aktualisieren/i })
+    );
+
+    await waitFor(() => {
+      expect(mockOnSave).toHaveBeenCalledTimes(1);
+    });
+    const saved = mockOnSave.mock.calls[0][0] as Contact;
+    expect(saved.syncs).toHaveLength(3);
+    expect(saved.syncs?.[0].slotId).toBe(expectedHex);
+    expect(saved.syncs?.[1].writeUrl).toBe('https://two.example.org/sync.php');
+    expect(saved.syncs?.[2].writeUrl).toBe('https://three.example.org/sync.php');
+  });
 });

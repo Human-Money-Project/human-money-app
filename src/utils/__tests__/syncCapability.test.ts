@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+    getEligibleContactPostSyncs,
     hasContactPostSync,
     hasLocalPostSync,
     hasTransferSyncCapability,
@@ -168,5 +169,60 @@ describe('syncCapability helpers', () => {
         ]);
         expect(hasContactPostSync(writableContact)).toBe(true);
         expect(hasTransferSyncCapability(baseConfig, writableContact, false)).toBe(true);
+    });
+
+    it('allows pending_auth contact endpoints only with valid non-zero 64-hex slotId while keeping local requireEnabled strict', () => {
+        const validSlot = 'ab'.repeat(32);
+        const pendingWithSlot = makeContact([
+            {
+                writeUrl: 'https://shared.example/sync.php',
+                readUrl: 'https://shared.example/d',
+                dropPub: '11'.repeat(32),
+                status: 'pending_auth',
+                slotId: validSlot,
+            },
+        ]);
+        expect(hasContactPostSync(pendingWithSlot)).toBe(true);
+        expect(getEligibleContactPostSyncs(pendingWithSlot.syncs)).toHaveLength(1);
+
+        const pendingWithoutSlot = makeContact([
+            {
+                writeUrl: 'https://shared.example/sync.php',
+                readUrl: 'https://shared.example/d',
+                dropPub: '11'.repeat(32),
+                status: 'pending_auth',
+            },
+        ]);
+        expect(hasContactPostSync(pendingWithoutSlot)).toBe(false);
+
+        const pendingWithZeroSlot = makeContact([
+            {
+                writeUrl: 'https://shared.example/sync.php',
+                readUrl: 'https://shared.example/d',
+                dropPub: '11'.repeat(32),
+                status: 'pending_auth',
+                slotId: '00'.repeat(32),
+            },
+        ]);
+        expect(hasContactPostSync(pendingWithZeroSlot)).toBe(false);
+
+        const localPendingConfig: AppConfigDto = {
+            ...baseConfig,
+            securityPolicy: {
+                ...baseConfig.securityPolicy,
+                publicSyncs: [
+                    {
+                        writeUrl: 'https://shared.example/sync.php',
+                        readUrl: 'https://shared.example/d',
+                        dropPub: '11'.repeat(32),
+                        accessPubkey: '22'.repeat(32),
+                        enabled: true,
+                        authorizedChannels: ['post'],
+                        status: 'pending_auth',
+                    },
+                ],
+            },
+        };
+        expect(hasLocalPostSync(localPendingConfig, false)).toBe(false);
     });
 });

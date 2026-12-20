@@ -62,8 +62,10 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
         identity,
         isLoading,
         isLoadingLockOverview,
+        isRecheckingLockServers,
         errors,
         lockOverview,
+        recheckLockServers,
         setAmount,
         setValidityValue,
         setValidityUnit,
@@ -283,6 +285,8 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                         parsedStandard={parsedStandard}
                         onManageStandards={navigation ? () => navigation.navigateToSettingsSection('standards') : undefined}
                         onSetupPostbox={navigation ? () => navigation.navigateToSettingsSection('sync') : undefined}
+                        onRecheckLockServers={recheckLockServers}
+                        isRecheckingLockServers={isRecheckingLockServers}
                         lockOverview={lockOverview}
                         isLoadingLockOverview={isLoadingLockOverview}
                         requiredSignatures={requiredSignatures}

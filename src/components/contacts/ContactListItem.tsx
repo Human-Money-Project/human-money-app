@@ -22,7 +22,7 @@ import { Advanced } from '../ui/Advanced';
 import { TechId } from '../ui/TechId';
 import { localizeContactTag } from './contactTagUtils';
 import { formatSyncHostLabel } from '../../utils/syncUrl';
-import { hasContactPostSync } from '../../utils/syncCapability';
+import { hasContactPostSync, isValidSlotHex64 } from '../../utils/syncCapability';
 import { UserAvatar } from '../ui/UserAvatar';
 
 export interface ContactListItemProps {
@@ -71,7 +71,17 @@ function getSyncEndpointBadgeMeta(syncEp: FrontendSyncDescriptor, t: TFunction) 
     }
 
     if (isPendingAuth) {
-        const statusLabel = t('contacts.syncPendingAuth', 'Erreichbar, nicht freigeschaltet');
+        if (isValidSlotHex64(syncEp.slotId)) {
+            const statusLabel = t('contacts.syncReachable', 'Erreichbar');
+            return {
+                host,
+                badgeColor: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                dotColor: 'bg-emerald-500',
+                statusLabel,
+                tooltip: `${host} - ${statusLabel}`,
+            };
+        }
+        const statusLabel = t('contacts.syncPendingAuth', 'Erreichbar, noch nicht freigeschaltet');
         return {
             host,
             badgeColor: 'bg-amber-50 text-amber-700 border-amber-200',

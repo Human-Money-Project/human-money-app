@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer';
 import type { TFunction } from 'i18next';
 import {
   buildContactUri,
+  buildContactSyncDescriptors,
   parseContactCard,
   buildPaymentRequestUri,
   buildPaymentRequestText,
@@ -672,6 +673,41 @@ describe('humocoUri Utilities', () => {
       expect(parseCellUri(`humoco://cell?net=${net}&url=http://127.0.0.1:8080`)?.bootstrapUrl).toBe(
         'http://127.0.0.1:8080',
       );
+    });
+
+    it('buildContactSyncDescriptors attaches decoded 64-hex slotId only to index 0, normalizes, deduplicates, and caps at 3', () => {
+      const rawBytes = new Uint8Array(32).fill(0xab);
+      const slotB64 = Buffer.from(rawBytes)
+        .toString('base64')
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
+      const expectedHex = 'ab'.repeat(32);
+
+      const descriptors = buildContactSyncDescriptors(
+        [
+          'one.example',
+          'https://one.example/sync.php/',
+          'two.example',
+          'three.example',
+          'four.example',
+        ],
+        slotB64,
+      );
+
+      expect(descriptors).toHaveLength(3);
+      expect(descriptors[0]).toEqual({
+        writeUrl: 'https://one.example/sync.php',
+        readUrl: '',
+        dropPub: '',
+        failCount: 0,
+        status: 'unverified',
+        slotId: expectedHex,
+      });
+      expect(descriptors[1].writeUrl).toBe('https://two.example/sync.php');
+      expect(descriptors[1].slotId).toBeUndefined();
+      expect(descriptors[2].writeUrl).toBe('https://three.example/sync.php');
+      expect(descriptors[2].slotId).toBeUndefined();
     });
   });
 });

@@ -203,7 +203,13 @@ pub async fn discover_available_syncs_impl(
         state.authorize_session(crate::state::RequiredAccess::Unlocked, password.as_deref())?;
     let pw = auth.pw();
 
-    let (own_sync_opt, contact_entries, security_policy, discovered_register_urls) = state
+    let (
+        own_sync_opt,
+        contact_entries,
+        security_policy,
+        discovered_register_urls,
+        unreachable_public_since,
+    ) = state
         .with_session_required(
             &auth.token,
             "Wallet session changed during sync discovery",
@@ -252,24 +258,27 @@ pub async fn discover_available_syncs_impl(
                             c.unreachable_public_sync_urls.clone()
                         })
                         .unwrap_or_default();
+                    let sync_state: StoredSyncState =
+                        load_store_or_default(service, STORE_MARKET_SYNC, pw).unwrap_or_default();
+                    let unreachable_public_since = sync_state.public_sync_unreachable_since;
                     for ps in &mut policy.public_syncs {
+                        let pub_key = canonical_own_sync_probe_key(&ps.write_url);
                         if ps.enabled
                             && !is_endpoint_revoked(&ps.status)
                             && !ps.status.trim().eq_ignore_ascii_case("pending_auth")
                             && !ps.authorized_channels.is_empty()
-                            && unreachable_public
-                                .contains(&canonical_own_sync_probe_key(&ps.write_url))
+                            && (unreachable_public.contains(&pub_key)
+                                || unreachable_public_since.contains_key(&pub_key))
                         {
                             ps.status = "unreachable".to_string();
                         }
                     }
-                    let sync_state: StoredSyncState =
-                        load_store_or_default(service, STORE_MARKET_SYNC, pw).unwrap_or_default();
                     Ok((
                         own_sync_opt,
                         contact_entries,
                         policy,
                         sync_state.discovered_register_urls,
+                        unreachable_public_since,
                     ))
                 } else {
                     // timeout == 0 graceful cache fallback (no master key in RAM)
@@ -302,22 +311,34 @@ pub async fn discover_available_syncs_impl(
                             c.unreachable_public_sync_urls.clone()
                         })
                         .unwrap_or_default();
+                    let (disc_regs, unreachable_public_since) = state
+                        .read_cache_slot_for_service(service, |c| &c.sync_state)
+                        .map(|s| {
+                            (
+                                s.discovered_register_urls,
+                                s.public_sync_unreachable_since,
+                            )
+                        })
+                        .unwrap_or_default();
                     for ps in &mut policy.public_syncs {
+                        let pub_key = canonical_own_sync_probe_key(&ps.write_url);
                         if ps.enabled
                             && !is_endpoint_revoked(&ps.status)
                             && !ps.status.trim().eq_ignore_ascii_case("pending_auth")
                             && !ps.authorized_channels.is_empty()
-                            && unreachable_public
-                                .contains(&canonical_own_sync_probe_key(&ps.write_url))
+                            && (unreachable_public.contains(&pub_key)
+                                || unreachable_public_since.contains_key(&pub_key))
                         {
                             ps.status = "unreachable".to_string();
                         }
                     }
-                    let disc_regs = state
-                        .read_cache_slot_for_service(service, |c| &c.sync_state)
-                        .map(|s| s.discovered_register_urls)
-                        .unwrap_or_default();
-                    Ok((own_sync_opt, contact_entries, policy, disc_regs))
+                    Ok((
+                        own_sync_opt,
+                        contact_entries,
+                        policy,
+                        disc_regs,
+                        unreachable_public_since,
+                    ))
                 }
             },
         )?;
@@ -346,8 +367,13 @@ pub async fn discover_available_syncs_impl(
                 .or_else(|| discovered_register_urls.get(&reg_key).cloned());
             let quota_exceeded = quota_exceeded_urls
                 .contains(&canonical_own_sync_probe_key(&c.descriptor.write_url));
+            let mut descriptor = c.descriptor;
+            if c.kind == crate::services::sync_endpoints::SyncEndpointKind::Public {
+                let pub_key = canonical_own_sync_probe_key(&descriptor.write_url);
+                descriptor.last_error_at = unreachable_public_since.get(&pub_key).copied();
+            }
             FrontendDiscoveredSync {
-                descriptor: c.descriptor,
+                descriptor,
                 is_authorized: c.is_authorized,
                 is_selected: c.is_selected || c.active_rank.is_some(),
                 source_label: c.source_label,
@@ -1063,6 +1089,17 @@ pub(crate) async fn probe_contact_syncs_with_session(
                     &public_probe_updates,
                     current_policy.as_ref(),
                 );
+                if let Ok(mut sync_state) =
+                    load_store_or_default::<StoredSyncState>(service, STORE_MARKET_SYNC, password)
+                {
+                    if super::channel_reader::apply_public_sync_unreachable_since(
+                        &mut sync_state.public_sync_unreachable_since,
+                        &public_probe_updates,
+                        sync_client::current_unix_timestamp(),
+                    ) {
+                        let _ = state.save_sync_state(service, &sync_state, password);
+                    }
+                }
                 Ok(())
             });
         }
