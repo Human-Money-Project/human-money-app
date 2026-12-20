@@ -66,6 +66,7 @@ pub(crate) struct PostDispatchStats {
     pub new_thread_messages: usize,
     pub new_tolerance_payments: usize,
     pub new_non_contact_payments: usize,
+    pub new_unsupported_messages: usize,
     pub pruned_boxes: usize,
     pub message_notice_targets: Vec<MessageNoticeTarget>,
     pub errors: Vec<String>,
@@ -388,6 +389,11 @@ fn park_pending_manual_review_payment(
             l2_evidence,
         });
     stats.new_tolerance_payments += 1;
+    log::warn!(
+        "Parked incoming PoST payment for manual review (zone={}, tag={}..)",
+        zone,
+        &hex::encode(ctx.tag16)[..8]
+    );
     PostDispatchOutcome::Handled
 }
 
@@ -539,6 +545,15 @@ fn park_non_contact_in_cache(
     });
     *cache_dirty = true;
     stats.new_non_contact_payments += 1;
+    log::info!(
+        "Parked non-contact PoST payment (relation={}, l2_status={}, tag={}..)",
+        pending_non_contact
+            .last()
+            .map(|p| p.sender_relation.as_str())
+            .unwrap_or("unknown"),
+        l2_status,
+        &hex::encode(ctx.tag16)[..8]
+    );
     PostDispatchOutcome::ParkedInCache
 }
 
@@ -1137,11 +1152,21 @@ async fn handle_transaction_bundle(
     .await
     {
         Ok(crate::checkout::PrecommitL2Verification::RetryLater { reason }) => {
+            log::warn!(
+                "Pre-commit L2 verification deferred (tag={}..): {}",
+                &hex::encode(ctx.tag16)[..8],
+                reason
+            );
             stats.errors.push(reason);
             return PostDispatchOutcome::RetryLater;
         }
         Ok(v) => v,
         Err(err) if err.code == "error.validation.voucherExpired" => {
+            log::warn!(
+                "Pre-commit L2 verification rejected expired bundle (tag={}..): {}",
+                &hex::encode(ctx.tag16)[..8],
+                err.message
+            );
             stats.errors.push(format!(
                 "Pre-commit L2 verification rejected expired bundle: {}",
                 err.message
@@ -1161,6 +1186,11 @@ async fn handle_transaction_bundle(
             return unsupported_future_payload(component, found);
         }
         Err(err) => {
+            log::warn!(
+                "Pre-commit L2 verification failed (tag={}..): {}",
+                &hex::encode(ctx.tag16)[..8],
+                err.message
+            );
             stats.errors.push(format!(
                 "Pre-commit L2 verification failed: {}",
                 err.message
@@ -1307,21 +1337,49 @@ async fn handle_transaction_bundle(
                 human_money_core::Error::BundlePredatesCurrentEpoch
                     | human_money_core::Error::BundleAlreadySpentOnL2 { .. }
             ) {
+                log::warn!(
+                    "Incoming PoST payment rejected (tag={}.., stale or already spent): {}",
+                    &hex::encode(ctx.tag16)[..8],
+                    e
+                );
                 stats.errors.push(format!(
                     "Receive payment bundle rejected (stale or already spent): {}",
                     e
                 ));
                 return PostDispatchOutcome::Handled;
             }
+            if matches!(
+                e,
+                human_money_core::Error::Standard(_)
+                    | human_money_core::Error::Validation(
+                        human_money_core::error::ValidationError::StandardUuidMismatch { .. }
+                    )
+            ) {
+                log::warn!(
+                    "Incoming PoST payment rejected due to standard mismatch (tag={}..): {}",
+                    &hex::encode(ctx.tag16)[..8],
+                    e
+                );
+                return PostDispatchOutcome::UnsupportedPayload {
+                    payload_type: "payment_standard_mismatch".to_string(),
+                };
+            }
             let is_duplicate = matches!(e, human_money_core::Error::BundleAlreadyProcessed { .. });
             if is_duplicate {
                 queue_ack_receipt(ctx, post_state, None);
                 PostDispatchOutcome::Handled
             } else {
+                let retryable = is_retryable_bundle_error(&e);
+                log::warn!(
+                    "Incoming PoST payment failed (tag={}.., retryable={}): {}",
+                    &hex::encode(ctx.tag16)[..8],
+                    retryable,
+                    e
+                );
                 stats
                     .errors
                     .push(format!("Receive payment bundle failed: {}", e));
-                if is_retryable_bundle_error(&e) {
+                if retryable {
                     PostDispatchOutcome::RetryLater
                 } else {
                     PostDispatchOutcome::Handled

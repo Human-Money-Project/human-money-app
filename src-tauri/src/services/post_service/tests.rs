@@ -8100,3 +8100,271 @@ async fn try_follow_post_410_relocation_rejects_forged_drop_pub() {
     .await;
     assert!(res.is_none(), "forged drop_pub 410 notice must be rejected");
 }
+
+fn render_test_standard_toml(
+    base_toml: &str,
+    def: &human_money_core::models::voucher_standard_definition::VoucherStandardDefinition,
+) -> String {
+    let sig = &def.signature.as_ref().expect("signed standard").signature;
+    base_toml
+        .lines()
+        .map(|line| {
+            if line.starts_with("issuer_id = ") {
+                format!("issuer_id = \"{}\"", def.immutable.identity.issuer_id)
+            } else if line.starts_with("uuid = ") {
+                format!("uuid = \"{}\"", def.immutable.identity.uuid)
+            } else if line.starts_with("unit = ") {
+                format!("unit = \"{}\"", def.immutable.blueprint.unit)
+            } else if line.starts_with("test_only = ") {
+                format!("test_only = {}", def.immutable.features.test_only)
+            } else if line.starts_with("revision = ") {
+                format!("revision = {}", def.mutable.revision)
+            } else if line.starts_with("signature = ") {
+                format!("signature = \"{}\"", sig)
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn incoming_contact_payment_standard_hash_mismatch_surfaces_banner_and_acks_without_retry_loop(
+) {
+    let dir_guard = TempDirGuard(temp_test_dir("post_std_hash_mismatch"));
+    let password = "TestPassword123!";
+    let fix = setup_two_party_sync_fixture(&dir_guard.0, password, Some(2), true).await;
+
+    let base_toml = human_money_core::BUILTIN_FREETALER_V1_TOML;
+    let (base_def, base_hash) =
+        human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(
+            base_toml,
+        )
+        .unwrap();
+    let (stale_def, stale_hash) =
+        human_money_core::test_utils::create_custom_standard(&base_def, |s| {
+            s.immutable.blueprint.unit = "OldTaler".to_string();
+        });
+    assert_eq!(stale_def.immutable.identity.uuid, base_def.immutable.identity.uuid);
+    assert_ne!(stale_hash, base_hash);
+    let stale_toml = render_test_standard_toml(base_toml, &stale_def);
+    let mut alice_std_map = HashMap::new();
+    alice_std_map.insert(stale_def.immutable.identity.uuid.clone(), stale_toml.clone());
+
+    let local_id = {
+        let mut s = fix.alice_state.service.lock().unwrap();
+        let voucher = s
+            .create_new_voucher(
+                &stale_toml,
+                human_money_core::NewVoucherData {
+                    creator_profile: human_money_core::models::profile::PublicProfile {
+                        id: Some(fix.alice_did.clone()),
+                        first_name: Some("Alice".to_string()),
+                        ..Default::default()
+                    },
+                    nominal_value: human_money_core::models::voucher::ValueDefinition {
+                        amount: "25".to_string(),
+                        unit: "OldTaler".to_string(),
+                        ..Default::default()
+                    },
+                    validity_duration: Some("P1M".to_string()),
+                    non_redeemable_test_voucher: true,
+                    collateral: None,
+                    layer2_anchor: None,
+                    required_signatures: std::collections::BTreeMap::new(),
+                },
+                Some(password),
+            )
+            .unwrap();
+        human_money_core::Wallet::calculate_local_instance_id(&voucher, &fix.alice_did).unwrap()
+    };
+
+    let bundle_res = crate::services::transfer_service::create_transfer_bundle_impl(
+        None,
+        fix.bob_did.clone(),
+        vec![crate::models::FrontendSourceTransfer {
+            local_instance_id: local_id,
+            amount_to_send: "10".to_string(),
+        }],
+        Some("Old standard test".to_string()),
+        Some("Alice".to_string()),
+        alice_std_map,
+        Some(false),
+        Some(false),
+        None,
+        Some(password.to_string()),
+        &fix.alice_state,
+    )
+    .await
+    .unwrap();
+
+    let dep_res = deposit_transfer_to_post_impl(
+        bundle_res.bundle_id,
+        Some(password.to_string()),
+        &fix.alice_state,
+    )
+    .await
+    .unwrap();
+    assert!(
+        dep_res.recipient_deposited_to >= 1 || dep_res.deposited_to >= 1,
+        "Deposit must succeed: {:?}",
+        dep_res
+    );
+
+    let bob_sync1 = sync_post_channels_impl(
+        None,
+        None,
+        None,
+        Some(password.to_string()),
+        &fix.bob_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(bob_sync1.imported_payments, 0);
+    assert_eq!(bob_sync1.new_unsupported_messages, 1);
+    assert!(
+        bob_sync1.errors.is_empty(),
+        "standard mismatch must surface as unsupported banner item, not offline sync error: {:?}",
+        bob_sync1.errors
+    );
+
+    let summary = get_post_inbox_summary_impl(Some(password.to_string()), &fix.bob_state).unwrap();
+    assert_eq!(summary.unsupported_messages.len(), 1);
+    assert_eq!(
+        summary.unsupported_messages[0].payload_type,
+        "payment_standard_mismatch"
+    );
+    assert_eq!(summary.unsupported_messages[0].sender_did, fix.alice_did);
+
+    // Server box must be ACKed so subsequent polls do not enter a 90-day retry loop.
+    let bob_sync2 = sync_post_channels_impl(
+        None,
+        None,
+        None,
+        Some(password.to_string()),
+        &fix.bob_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(bob_sync2.imported_payments, 0);
+    assert_eq!(bob_sync2.new_unsupported_messages, 0);
+    assert!(bob_sync2.errors.is_empty());
+}
+
+#[tokio::test]
+async fn incoming_contact_payment_missing_standard_retries_and_imports_once_installed() {
+    let dir_guard = TempDirGuard(temp_test_dir("post_std_not_found_retry"));
+    let password = "TestPassword123!";
+    let fix = setup_two_party_sync_fixture(&dir_guard.0, password, Some(2), true).await;
+
+    let base_toml = human_money_core::BUILTIN_FREETALER_V1_TOML;
+    let (base_def, _) =
+        human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(
+            base_toml,
+        )
+        .unwrap();
+    let custom_uuid = "99999999-8888-4777-8666-555555555555";
+    let (custom_def, _) =
+        human_money_core::test_utils::create_custom_standard(&base_def, |s| {
+            s.immutable.identity.uuid = custom_uuid.to_string();
+            s.immutable.blueprint.unit = "CustomTaler".to_string();
+        });
+    let custom_toml = render_test_standard_toml(base_toml, &custom_def);
+    let mut custom_std_map = HashMap::new();
+    custom_std_map.insert(custom_uuid.to_string(), custom_toml.clone());
+
+    let local_id = {
+        let mut s = fix.alice_state.service.lock().unwrap();
+        let voucher = s
+            .create_new_voucher(
+                &custom_toml,
+                human_money_core::NewVoucherData {
+                    creator_profile: human_money_core::models::profile::PublicProfile {
+                        id: Some(fix.alice_did.clone()),
+                        first_name: Some("Alice".to_string()),
+                        ..Default::default()
+                    },
+                    nominal_value: human_money_core::models::voucher::ValueDefinition {
+                        amount: "20".to_string(),
+                        unit: "CustomTaler".to_string(),
+                        ..Default::default()
+                    },
+                    validity_duration: Some("P1M".to_string()),
+                    non_redeemable_test_voucher: true,
+                    collateral: None,
+                    layer2_anchor: None,
+                    required_signatures: std::collections::BTreeMap::new(),
+                },
+                Some(password),
+            )
+            .unwrap();
+        human_money_core::Wallet::calculate_local_instance_id(&voucher, &fix.alice_did).unwrap()
+    };
+
+    let bundle_res = crate::services::transfer_service::create_transfer_bundle_impl(
+        None,
+        fix.bob_did.clone(),
+        vec![crate::models::FrontendSourceTransfer {
+            local_instance_id: local_id,
+            amount_to_send: "10".to_string(),
+        }],
+        Some("Missing standard retry test".to_string()),
+        Some("Alice".to_string()),
+        custom_std_map.clone(),
+        Some(false),
+        Some(false),
+        None,
+        Some(password.to_string()),
+        &fix.alice_state,
+    )
+    .await
+    .unwrap();
+
+    let dep_res = deposit_transfer_to_post_impl(
+        bundle_res.bundle_id,
+        Some(password.to_string()),
+        &fix.alice_state,
+    )
+    .await
+    .unwrap();
+    assert!(
+        dep_res.recipient_deposited_to >= 1 || dep_res.deposited_to >= 1,
+        "Deposit must succeed: {:?}",
+        dep_res
+    );
+
+    // Poll 1: missing standard -> RetryLater, stays un-ACKed on server, NOT pushed to unsupported_messages
+    let bob_sync1 = sync_post_channels_impl(
+        None,
+        None,
+        None,
+        Some(password.to_string()),
+        &fix.bob_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(bob_sync1.imported_payments, 0);
+    assert_eq!(bob_sync1.new_unsupported_messages, 0);
+    assert!(
+        !bob_sync1.errors.is_empty(),
+        "missing standard must report a retryable error"
+    );
+    let summary1 =
+        get_post_inbox_summary_impl(Some(password.to_string()), &fix.bob_state).unwrap();
+    assert!(summary1.unsupported_messages.is_empty());
+
+    // Poll 2: once missing standard is installed/provided, payment auto-imports cleanly
+    let bob_sync2 = sync_post_channels_impl(
+        None,
+        None,
+        Some(&custom_std_map),
+        Some(password.to_string()),
+        &fix.bob_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(bob_sync2.imported_payments, 1, "bob_sync2: {:?}", bob_sync2);
+    assert_eq!(bob_sync2.new_unsupported_messages, 0);
+    assert!(bob_sync2.errors.is_empty());
+}

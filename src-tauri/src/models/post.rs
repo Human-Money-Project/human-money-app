@@ -251,6 +251,8 @@ pub struct FrontendPostSyncResult {
     pub new_tolerance_payments: usize,
     #[serde(default)]
     pub new_non_contact_payments: usize,
+    #[serde(default)]
+    pub new_unsupported_messages: usize,
     pub pruned_boxes: usize,
     #[serde(default)]
     pub deferred_outbox_boxes: usize,

@@ -313,9 +313,18 @@ pub async fn create_transfer_bundle_with_hints_impl(
                     let record_recipient_id = recipient_id.clone();
                     let record_notes = notes.clone();
                     let record_sender_profile_name = sender_profile_name.clone();
+                    let effective_standards = if app.is_some() {
+                        std::borrow::Cow::Owned(crate::services::common::load_all_standard_tomls(
+                            app,
+                            (!standard_definitions_toml.is_empty())
+                                .then_some(&standard_definitions_toml),
+                        ))
+                    } else {
+                        std::borrow::Cow::Borrowed(&standard_definitions_toml)
+                    };
                     let mut summable_by_uuid: HashMap<String, bool> = HashMap::new();
                     let mut summable_by_name: HashMap<String, bool> = HashMap::new();
-                    for toml in standard_definitions_toml.values() {
+                    for toml in effective_standards.values() {
                         if let Ok((def, _)) =
                 human_money_core::models::voucher_standard_definition::VoucherStandardDefinition::from_toml(toml)
             {
@@ -377,7 +386,7 @@ pub async fn create_transfer_bundle_with_hints_impl(
                     let result = if all_anchored_have_manifest {
             service.create_transfer_bundle_with_l2_intents_and_companions(
                 request,
-                &standard_definitions_toml,
+                &effective_standards,
                 archive.as_ref(),
                 pw,
                 pow_bits,
@@ -390,7 +399,7 @@ pub async fn create_transfer_bundle_with_hints_impl(
             );
             service.create_transfer_bundle_with_companions(
                 request,
-                &standard_definitions_toml,
+                &effective_standards,
                 archive.as_ref(),
                 pw,
                 build_companions,
@@ -464,6 +473,14 @@ pub async fn create_transfer_bundle_with_hints_impl(
                     if let Err(error) = state.refresh_events_cache(service, pw) {
                         error!("Failed to refresh events after transfer commit: {}", error);
                     }
+
+                    let bundle_prefix = &result.bundle_id[..result.bundle_id.len().min(12)];
+                    info!(
+                        "Transfer bundle created: bundle={}.. sources={} l2_intents={}",
+                        bundle_prefix,
+                        source_count,
+                        intents.len()
+                    );
 
                     Ok((session, resolved_pw, result, intents, pow_bits))
                 }
@@ -927,6 +944,15 @@ pub async fn receive_bundle_impl(
             format!("bundle-{}", hex::encode(&digest[..16]))
         });
 
+    let effective_standards = if app.is_some() {
+        std::borrow::Cow::Owned(crate::services::common::load_all_standard_tomls(
+            app,
+            (!standard_definitions_toml.is_empty()).then_some(&standard_definitions_toml),
+        ))
+    } else {
+        std::borrow::Cow::Borrowed(&standard_definitions_toml)
+    };
+
     let mode = commit_mode.unwrap_or_default();
     if mode == ReceiveCommitMode::OnlineVerify {
         let completion = crate::checkout::checkout_bundle(
@@ -934,7 +960,7 @@ pub async fn receive_bundle_impl(
             &session,
             &effective_purchase_id,
             &bundle_data,
-            &standard_definitions_toml,
+            &effective_standards,
             force_accept_tolerance_bundle,
             pw,
         )
@@ -982,7 +1008,7 @@ pub async fn receive_bundle_impl(
 
     match service.receive_bundle_with_companions(
         &bundle_data,
-        &standard_definitions_toml,
+        &effective_standards,
         archive.as_ref(),
         pw,
         force_accept_tolerance_bundle,

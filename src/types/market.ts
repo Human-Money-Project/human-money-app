@@ -631,6 +631,7 @@ export interface FrontendPostSyncResult {
     newThreadMessages: number;
     newTolerancePayments?: number;
     newNonContactPayments?: number;
+    newUnsupportedMessages?: number;
     prunedBoxes: number;
     deferredOutboxBoxes?: number;
     skippedWifiOnly?: boolean;

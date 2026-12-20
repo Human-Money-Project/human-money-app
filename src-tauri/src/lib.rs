@@ -722,6 +722,13 @@ pub fn run() {
             }
             log::debug!("Wallet data directory initialized");
 
+            if let Err(e) = crate::commands::utils::sync_bundled_standards_in_dir(
+                &data_dir.join("voucher_standards"),
+                crate::services::common::BUNDLED_VOUCHER_STANDARD_ENTRIES,
+            ) {
+                log::warn!("Startup bundled standard sync failed: {}", e);
+            }
+
             let service = AppService::new(&wallet_path).expect("Failed to create AppService");
             let app_state =
                 AppState::new(service).with_session_lock_dir(data_dir.join("session_locks"));

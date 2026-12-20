@@ -1664,6 +1664,11 @@ fn open_verified_container(
                 human_money_core::VoucherCoreError::NotAnIntendedRecipient
             ) {
                 errors.push(format!("Failed to open container payload: {}", e));
+            } else {
+                warn!(
+                    "Skipped PoST container: NotAnIntendedRecipient (payload={:?})",
+                    container.c
+                );
             }
             None
         }
@@ -2321,6 +2326,7 @@ pub async fn sync_post_channels_with_options_impl(
                                         ),
                                     },
                                 );
+                                stats.new_unsupported_messages += 1;
                             }
                         }
                         post_state.processed_msg_ids.insert(scoped_key, now_secs);
@@ -2480,11 +2486,39 @@ pub async fn sync_post_channels_with_options_impl(
         });
     }
 
+    let has_activity = uploaded_to > 0
+        || stats.imported_payments > 0
+        || stats.imported_receipts > 0
+        || stats.imported_signatures > 0
+        || stats.new_sign_requests > 0
+        || stats.new_wot_handshakes > 0
+        || stats.new_payment_requests > 0
+        || stats.imported_wot_lists > 0
+        || stats.new_message_threads > 0
+        || stats.new_thread_messages > 0
+        || stats.new_tolerance_payments > 0
+        || stats.new_non_contact_payments > 0
+        || stats.new_unsupported_messages > 0;
+
     if !stats.errors.is_empty() {
+        let preview = super::format_error_preview(&stats.errors, 5, 160);
         warn!(
-            "Post sync degraded: error_count={}, imported_payments={}",
+            "Post sync degraded: error_count={}, imported_payments={}, first_errors=[{}]",
             stats.errors.len(),
-            stats.imported_payments
+            stats.imported_payments,
+            preview
+        );
+    } else if has_activity {
+        log::info!(
+            "PoST sync completed: polled={} imported_payments={} receipts={} handshakes={} messages={} parked={} unsupported={} uploaded={}",
+            polled_syncs,
+            stats.imported_payments,
+            stats.imported_receipts,
+            stats.new_wot_handshakes,
+            stats.new_message_threads + stats.new_thread_messages,
+            stats.new_tolerance_payments + stats.new_non_contact_payments,
+            stats.new_unsupported_messages,
+            uploaded_to
         );
     }
 
@@ -2502,6 +2536,7 @@ pub async fn sync_post_channels_with_options_impl(
         new_thread_messages: stats.new_thread_messages,
         new_tolerance_payments: stats.new_tolerance_payments,
         new_non_contact_payments: stats.new_non_contact_payments,
+        new_unsupported_messages: stats.new_unsupported_messages,
         pruned_boxes: stats.pruned_boxes,
         deferred_outbox_boxes: flush_outcome.deferred_count,
         skipped_wifi_only: false,

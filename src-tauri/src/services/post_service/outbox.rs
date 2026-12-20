@@ -1181,6 +1181,12 @@ pub(crate) async fn flush_post_slots_impl(
                     *recipient_uploaded_counts_by_tag
                         .entry(entry.entry.tag16)
                         .or_insert(0) += 1;
+                    log::info!(
+                        "Deposited PoST box tag={}.. to {} (slot={}..)",
+                        &entry.tag16_hex[..entry.tag16_hex.len().min(8)],
+                        super::format_log_host(&effective_health_url),
+                        &slot_lower[..slot_lower.len().min(8)]
+                    );
                     health_updates.push((effective_health_url, true));
                 }
                 Some(Err(err)) => {

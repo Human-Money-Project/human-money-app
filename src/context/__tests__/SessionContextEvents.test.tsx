@@ -280,6 +280,56 @@ describe('SessionContext Tauri event bridge', () => {
     }
   });
 
+  it('emits POST_INBOX_UPDATED, SYNC_COMPLETED, and APP_NOTICES_UPDATED when humoco://post-synced reports newUnsupportedMessages > 0', async () => {
+    render(
+      <SessionProvider>
+        <div />
+      </SessionProvider>
+    );
+
+    await waitFor(() => {
+      expect(eventListeners.has('humoco://post-synced')).toBe(true);
+    });
+
+    const received: string[] = [];
+    const onPost = () => received.push(APP_EVENTS.POST_INBOX_UPDATED);
+    const onSync = () => received.push(APP_EVENTS.SYNC_COMPLETED);
+    const onNotices = () => received.push(APP_NOTICES_UPDATED_EVENT);
+    window.addEventListener(APP_EVENTS.POST_INBOX_UPDATED, onPost);
+    window.addEventListener(APP_EVENTS.SYNC_COMPLETED, onSync);
+    window.addEventListener(APP_NOTICES_UPDATED_EVENT, onNotices);
+
+    try {
+      await act(async () => {
+        eventListeners.get('humoco://post-synced')!({
+          payload: {
+            uploadedTo: 0,
+            polledSyncs: 1,
+            importedPayments: 0,
+            importedReceipts: 0,
+            importedSignatures: 0,
+            newSignRequests: 0,
+            newWotHandshakes: 0,
+            importedWotLists: 0,
+            newMessageThreads: 0,
+            newThreadMessages: 0,
+            newUnsupportedMessages: 1,
+            prunedBoxes: 0,
+            errors: [],
+          },
+        });
+      });
+
+      expect(received).toContain(APP_EVENTS.POST_INBOX_UPDATED);
+      expect(received).toContain(APP_EVENTS.SYNC_COMPLETED);
+      expect(received).toContain(APP_NOTICES_UPDATED_EVENT);
+    } finally {
+      window.removeEventListener(APP_EVENTS.POST_INBOX_UPDATED, onPost);
+      window.removeEventListener(APP_EVENTS.SYNC_COMPLETED, onSync);
+      window.removeEventListener(APP_NOTICES_UPDATED_EVENT, onNotices);
+    }
+  });
+
   it('emits MARKET_CARD_UPDATED, CONTACTS_UPDATED, and WOT_UPDATED selectively on humoco://market-synced', async () => {
     render(
       <SessionProvider>

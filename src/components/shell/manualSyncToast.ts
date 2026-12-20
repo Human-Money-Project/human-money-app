@@ -22,7 +22,12 @@ export async function runManualSyncChannelsWithFeedback(t: TFunction): Promise<v
         (post?.newWotHandshakes ?? 0) > 0 ||
         (post?.importedWotLists ?? 0) > 0 ||
         (post?.newSignRequests ?? 0) > 0 ||
-        (post?.importedSignatures ?? 0) > 0;
+        (post?.importedSignatures ?? 0) > 0 ||
+        (post?.newNonContactPayments ?? 0) > 0 ||
+        (post?.newTolerancePayments ?? 0) > 0 ||
+        (post?.newPaymentRequests ?? 0) > 0 ||
+        (post?.newUnsupportedMessages ?? 0) > 0;
+    const skippedWifiOnly = Boolean(post?.skippedWifiOnly || mkt?.status === 'skippedWifiOnly');
     const allFailed = mktRes.status === 'rejected' && postRes.status === 'rejected';
     const allErrors = [...(mkt?.errors ?? []), ...(post?.errors ?? [])];
     const hasQuotaExceeded = allErrors.some(
@@ -48,6 +53,14 @@ export async function runManualSyncChannelsWithFeedback(t: TFunction): Promise<v
                 'Abruf fehlgeschlagen – offline oder Online-Postfach nicht erreichbar.',
             ),
             variant: 'error',
+        });
+    } else if (!hasUpdates && skippedWifiOnly) {
+        showTransientSyncToast({
+            message: t(
+                'marketplace.syncSkippedWifi',
+                'Synchronisation übersprungen (nur im WLAN aktiv)',
+            ),
+            variant: 'info',
         });
     } else if (!hasUpdates) {
         showTransientSyncToast({

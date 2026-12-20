@@ -95,7 +95,8 @@ export function dispatchPostSyncEvents(res: FrontendPostSyncResult | null | unde
         (res.importedWotLists ?? 0) > 0 ||
         res.newMessageThreads > 0 ||
         res.newThreadMessages > 0 ||
-        (res.newTolerancePayments ?? 0) > 0;
+        (res.newTolerancePayments ?? 0) > 0 ||
+        (res.newUnsupportedMessages ?? 0) > 0;
     const hasInboxChanges =
         hasBackupChanges || (res.newNonContactPayments ?? 0) > 0 || res.prunedBoxes > 0;
 

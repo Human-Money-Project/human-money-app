@@ -620,9 +620,10 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                     continue;
                 }
                 Ok(res) if !res.errors.is_empty() => {
-                    log::debug!(
-                        "Seal channel sync finished with {} error(s)",
-                        res.errors.len()
+                    log::warn!(
+                        "Seal channel sync finished with {} error(s): [{}]",
+                        res.errors.len(),
+                        post_service::format_error_preview(&res.errors, 3, 160)
                     );
                 }
                 Ok(_) => {}
@@ -657,9 +658,10 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                     continue;
                 }
                 Ok(res) if !res.errors.is_empty() => {
-                    log::debug!(
-                        "HMNN state anchor sync finished with {} error(s)",
-                        res.errors.len()
+                    log::warn!(
+                        "HMNN state anchor sync finished with {} error(s): [{}]",
+                        res.errors.len(),
+                        post_service::format_error_preview(&res.errors, 3, 160)
                     );
                 }
                 Ok(_) => {}
@@ -751,10 +753,11 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                                     .min(10);
                                 let backoff_secs = (30u64).saturating_mul(1u64 << exp).min(86_400);
                                 log::warn!(
-                                    "Off-site sync backup finished with {} error(s); retry in {}s (consecutive={})",
+                                    "Off-site sync backup finished with {} error(s); retry in {}s (consecutive={}): [{}]",
                                     res.errors.len(),
                                     backoff_secs,
-                                    schedule.sync_backup_consecutive_failures
+                                    schedule.sync_backup_consecutive_failures,
+                                    post_service::format_error_preview(&res.errors, 3, 160)
                                 );
                                 schedule.next_sync_backup_at =
                                     Some(Instant::now() + Duration::from_secs(backoff_secs));
@@ -816,6 +819,7 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                         if is_session_active_for_generation(&state, generation) {
                             if res.skipped_wifi_only {
                                 schedule.post_deferred_for_wifi = true;
+                                log::info!("PoST sync skipped (wifi-only policy active)");
                             }
                             let has_backup_changes = res.uploaded_to > 0
                                 || res.imported_payments > 0
@@ -827,7 +831,8 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                                 || res.new_payment_requests > 0
                                 || res.new_message_threads > 0
                                 || res.new_thread_messages > 0
-                                || res.new_tolerance_payments > 0;
+                                || res.new_tolerance_payments > 0
+                                || res.new_unsupported_messages > 0;
                             had_activity = has_backup_changes;
                             log::debug!(
                                 "PoST sync round: activity={}, skipped_wifi={}",
@@ -935,7 +940,15 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
             {
                 Ok(res) => {
                     if is_session_active_for_generation(&state, generation) {
-                        log::debug!("Market sync round completed: status={:?}", res.status);
+                        if !res.errors.is_empty() {
+                            log::warn!(
+                                "Market sync round finished with {} error(s): [{}]",
+                                res.errors.len(),
+                                post_service::format_error_preview(&res.errors, 3, 160)
+                            );
+                        } else {
+                            log::debug!("Market sync round completed: status={:?}", res.status);
+                        }
                         if res.status == MarketSyncStatus::Completed {
                             schedule.last_market_at = Some(now_market);
                         } else if res.status == MarketSyncStatus::SkippedWifiOnly {

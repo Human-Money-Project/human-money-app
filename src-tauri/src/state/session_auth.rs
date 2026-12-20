@@ -688,7 +688,7 @@ impl AppState {
 
     // 6. Logout Helpers
     pub fn clear_all_caches(&self) {
-        info!("Clearing all caches on logout...");
+        log::debug!("Clearing all caches on logout...");
         let mut guard = self.profile_caches.lock().unwrap();
         let next = self
             .session_generation
@@ -831,7 +831,7 @@ impl AppState {
         credential: &str,
         is_secondary: bool,
     ) -> Result<(), AppFacadeError> {
-        info!("Initializing profile session and member caches...");
+        log::debug!("Initializing profile session and member caches...");
         let owner_did = service.with_wallet(|w| w.get_user_id().to_string())?;
         {
             let mut guard = self.profile_caches.lock().unwrap();

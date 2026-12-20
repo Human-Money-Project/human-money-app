@@ -78,7 +78,7 @@ impl AppState {
         service: &mut AppService,
         password: Option<&str>,
     ) -> Result<humoco_wot::TrustRegister, AppFacadeError> {
-        info!("Loading WoT register from disk...");
+        log::debug!("Loading WoT register from disk...");
         let own_user_id = service.with_wallet(|w| w.get_user_id().to_string())?;
         let own_can_did = canonicalize_did(&own_user_id).map_err(|e| {
             AppFacadeError::ValidationFailed(format!("Invalid own wallet DID: {}", e))

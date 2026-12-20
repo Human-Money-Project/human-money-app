@@ -108,6 +108,36 @@ pub(crate) fn thread_dedup_key(context: &crate::models::FrontendThreadContext) -
     }
 }
 
+pub(crate) fn format_log_host(raw_url: &str) -> String {
+    url::Url::parse(raw_url.trim())
+        .ok()
+        .and_then(|u| match (u.host_str(), u.port()) {
+            (Some(host), Some(port)) => Some(format!("{}:{}", host, port)),
+            (Some(host), None) => Some(host.to_string()),
+            _ => None,
+        })
+        .unwrap_or_else(|| "<unknown>".to_string())
+}
+
+/// Formats up to `max_items` error strings (each truncated to `max_chars`) for concise WARN logs.
+pub(crate) fn format_error_preview(errors: &[String], max_items: usize, max_chars: usize) -> String {
+    errors
+        .iter()
+        .take(max_items)
+        .map(|e| {
+            let trimmed = e.trim();
+            if trimmed.chars().count() > max_chars {
+                let mut s: String = trimmed.chars().take(max_chars).collect();
+                s.push('…');
+                s
+            } else {
+                trimmed.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
 /// Inserts a deleted/pruned outbox tag16 hex into the bounded tombstone set (`<= 512`).
 pub(crate) fn push_pruned_outbox_tag16(
     set: &mut std::collections::BTreeSet<String>,
@@ -1081,6 +1111,12 @@ pub(crate) async fn sync_post_acl_to_own_servers_with_outcome(
                 working_cache
                     .post_acl_hash_by_write_url
                     .insert(norm_url, snapshot.acl_hash_hex.clone());
+                log::info!(
+                    "Uploaded PoST ACL to {} (tickets={}, open_tokens={})",
+                    format_log_host(&market_desc.write_url),
+                    snapshot.ticket_hashes.len(),
+                    snapshot.open_token_hashes.len()
+                );
                 uploaded_count += 1;
                 any_cache_changed = true;
             }

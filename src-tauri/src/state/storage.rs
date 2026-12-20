@@ -10,7 +10,7 @@ use crate::models::TransactionRecord;
 use crate::session::{ActiveProfileCaches, SessionToken};
 use crate::settings::{InternalLifecycleState, SecurityPolicy, UiPreferences};
 use human_money_core::app_service::{AppFacadeError, AppService};
-use log::{error, info};
+use log::error;
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1319,7 +1319,7 @@ impl AppState {
         service: &mut AppService,
         password: Option<&str>,
     ) -> Result<(), AppFacadeError> {
-        info!("Refreshing events cache...");
+        log::debug!("Refreshing events cache...");
         let events = service.get_event_history(0, 50, password)?;
         self.write_cache_slot_for_service(service, |c| &mut c.events, Some(events));
         Ok(())

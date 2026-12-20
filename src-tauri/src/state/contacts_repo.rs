@@ -12,7 +12,7 @@ use crate::services::sync_endpoints::{
 use crate::settings::SecurityPolicy;
 use chrono::Utc;
 use human_money_core::app_service::{AppFacadeError, AppService};
-use log::{error, info};
+use log::error;
 
 impl AppState {
     // 3. Contacts Helpers
@@ -25,7 +25,7 @@ impl AppState {
             if let Some(cached) = self.read_cache_slot_for_service(service, |c| &c.contacts) {
                 cached
             } else {
-                info!("Fetching all contacts from address book from disk...");
+                log::debug!("Fetching all contacts from address book from disk...");
                 let loaded: FrontendAddressBook =
                     load_store_or_default(service, STORE_ADDRESS_BOOK, password).map_err(|e| {
                         error!("Failed to load address book: {:?}", e);

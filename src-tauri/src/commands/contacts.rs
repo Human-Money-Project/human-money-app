@@ -34,7 +34,11 @@ pub async fn save_contact(
         .syncs
         .iter()
         .any(|d| d.drop_pub.trim().is_empty() || d.read_url.trim().is_empty());
-    info!("Saving contact for DID: {}", contact_did);
+    info!(
+        "Saving contact (syncs={}, trust_level={:?})",
+        contact.syncs.len(),
+        trust_level
+    );
     let (session, resolved_pw) = {
         let (mut service, resolved_pw) =
             state.authorize_and_lock_secret(RequiredAccess::DailyPay, password.as_deref())?;
@@ -94,7 +98,7 @@ pub fn delete_contact(
     state: tauri::State<AppState>,
 ) -> Result<(), FrontendError> {
     let did = did.trim().to_string();
-    info!("Deleting contact for DID: {}", did);
+    info!("Deleting contact");
     let (mut service, resolved_pw) =
         state.authorize_and_lock_secret(RequiredAccess::DailyPay, password.as_deref())?;
     let pw = resolved_pw.as_deref().map(String::as_str);

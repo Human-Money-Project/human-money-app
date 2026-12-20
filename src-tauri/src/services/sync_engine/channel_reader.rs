@@ -2627,6 +2627,13 @@ pub async fn recheck_pending_public_syncs_impl(
     }
 
     if !activated.is_empty() && state.is_generation_current(expected_generation) {
+        for saved in &activated {
+            log::info!(
+                "Activated public postbox {} (channels={:?})",
+                crate::services::post_service::format_log_host(&saved.write_url),
+                saved.authorized_channels
+            );
+        }
         let _ = enqueue_guardian_locator_updates_if_configured(state, &auth.token, None).await;
         state.wake_sync_coordinator(crate::state::SyncWakeRequest {
             market: true,
