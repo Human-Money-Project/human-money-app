@@ -223,9 +223,16 @@ node "${SCRIPT_DIR}/release-manifest.mjs" sign-manifest "${SIGN_MANIFEST_ARGS[@]
 
 # Step 3: Verify the freshly signed manifest against pinned public keys in release_keys.rs.
 RELEASE_KEYS_RS="${SCRIPT_DIR}/../src-tauri/src/services/release_keys.rs"
-ACTIVE_PUBKEY="$(sed -n 's/.*pub const ACTIVE_RELEASE_PUBKEY_HEX: &str = "\([0-9a-fA-F]\{64\}\)";.*/\1/p' "$RELEASE_KEYS_RS" | head -n 1)"
-BACKUP_PUBKEY="$(sed -n 's/.*pub const BACKUP_RELEASE_PUBKEY_HEX: &str = "\([0-9a-fA-F]\{64\}\)";.*/\1/p' "$RELEASE_KEYS_RS" | head -n 1)"
-if [[ -z "$ACTIVE_PUBKEY" || -z "$BACKUP_PUBKEY" ]]; then
+read -r ACTIVE_PUBKEY BACKUP_PUBKEY < <(node -e '
+  const fs = require("node:fs");
+  const src = fs.readFileSync(process.argv[1], "utf8");
+  const pick = (name) => {
+    const m = src.match(new RegExp("pub\\s+const\\s+" + name + "\\s*:\\s*&str\\s*=\\s*\"([0-9a-fA-F]{64})\"\\s*;"));
+    return m ? m[1].toLowerCase() : "";
+  };
+  console.log((pick("ACTIVE_RELEASE_PUBKEY_HEX") || "-") + " " + (pick("BACKUP_RELEASE_PUBKEY_HEX") || "-"));
+' "$RELEASE_KEYS_RS")
+if [[ "$ACTIVE_PUBKEY" == "-" || "$BACKUP_PUBKEY" == "-" || -z "$ACTIVE_PUBKEY" || -z "$BACKUP_PUBKEY" ]]; then
     echo "Error: Could not extract pinned release public keys from ${RELEASE_KEYS_RS}." >&2
     exit 1
 fi
