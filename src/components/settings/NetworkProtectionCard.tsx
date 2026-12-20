@@ -167,6 +167,12 @@ export const NetworkProtectionCard: React.FC<NetworkProtectionCardProps> = ({
                         {t('settings.l2ModeStatusOk', 'Ready')}
                     </span>
                 );
+            case 'cached_offline':
+                return (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                        {t('settings.l2ModeStatusCachedOffline', 'Offline (cached)')}
+                    </span>
+                );
             case 'no_lock':
                 return (
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">

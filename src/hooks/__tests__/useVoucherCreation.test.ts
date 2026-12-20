@@ -37,6 +37,7 @@ vi.mock('../../services/marketService', () => ({
 vi.mock('../../services/settingsService', () => ({
     settingsService: {
         getLockProtectionOverview: vi.fn(),
+        refreshLockServers: vi.fn(),
     },
 }));
 
@@ -442,6 +443,64 @@ describe('useVoucherCreation', () => {
             validationErrors = result.current.validate();
         });
         expect(validationErrors.requiredSignatures).toBeUndefined();
+    });
+
+    it('keeps cached_offline selection across refresh without requiring offline-only confirm and triggers refreshLockServers at most once for unreachable postboxes', async () => {
+        const cachedServer = {
+            writeUrl: 'https://cached.example/sync.php',
+            readUrl: 'https://cached.example/d',
+            adminPub: 'aa'.repeat(32),
+            lockPub: 'bb'.repeat(32),
+            source: 'public',
+            status: 'cached_offline' as const,
+            trusted: true,
+            allowPowTickets: false,
+            maxRetentionQuarter: 8250,
+            probedAtSecs: 1_760_000_000,
+            error: null,
+        };
+        const overview = {
+            status: 'degraded' as const,
+            readyTrustedCount: 0,
+            expectedLockPub: cachedServer.lockPub,
+            expectedSource: 'cached' as const,
+            servers: [
+                cachedServer,
+                {
+                    ...cachedServer,
+                    writeUrl: 'https://unreach.example/sync.php',
+                    lockPub: '',
+                    status: 'unreachable' as const,
+                },
+            ],
+            hasOfflineCachedAnchor: false,
+            unresolvedIntentsCount: 0,
+            pendingRestoreReconciliation: false,
+        };
+        vi.mocked(settingsService.getLockProtectionOverview).mockResolvedValue(overview);
+        vi.mocked(settingsService.refreshLockServers).mockResolvedValue(overview);
+
+        const { result } = renderHook(() => useVoucherCreation());
+        await waitFor(() => {
+            expect(result.current.lockOverview?.servers).toHaveLength(2);
+        });
+        await waitFor(() => {
+            expect(settingsService.refreshLockServers).toHaveBeenCalledTimes(1);
+        });
+
+        act(() => {
+            result.current.setSelectedLockPub(cachedServer.lockPub);
+        });
+        expect(result.current.requiresOfflineOnlyConfirm).toBe(false);
+        expect(result.current.selectedLockPub).toBe(cachedServer.lockPub);
+
+        // Re-running refresh MUST keep cached_offline selected (exercises isSelectableLockServer)
+        // and must NOT re-trigger auto-refresh (at most once per mount)
+        await act(async () => {
+            await result.current.refreshLockOverview();
+        });
+        expect(result.current.selectedLockPub).toBe(cachedServer.lockPub);
+        expect(settingsService.refreshLockServers).toHaveBeenCalledTimes(1);
     });
 
 });

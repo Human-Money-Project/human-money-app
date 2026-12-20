@@ -42,6 +42,8 @@ fn item_status_from_probe(p: &FrontendLockServerProbeResult, revoked: bool) -> S
         .is_some_and(|e| e.to_ascii_lowercase().contains("not enabled"))
     {
         "no_lock".to_string()
+    } else if p.is_cached_offline_eligible() {
+        "cached_offline".to_string()
     } else if p.lock_pub.trim().is_empty() {
         "unreachable".to_string()
     } else {
@@ -145,7 +147,9 @@ fn collect_overview_servers(
             Some(p) => item_status_from_probe(p, revoked),
             None => "unreachable".to_string(),
         };
-        if status == "ok" && required_quarter.is_some_and(|rq| max_retention_quarter < rq) {
+        if (status == "ok" || status == "cached_offline")
+            && required_quarter.is_some_and(|rq| max_retention_quarter < rq)
+        {
             status = "retention_too_short".to_string();
         }
         if status == "ok" && trusted && !revoked {
@@ -183,7 +187,9 @@ fn collect_overview_servers(
         let trusted = !ap.is_empty()
             && lock_admin_trust_override(policy, &ap) == LockAdminTrustOverride::ExplicitlyTrusted;
         let mut status = item_status_from_probe(probe, revoked);
-        if status == "ok" && required_quarter.is_some_and(|rq| probe.max_retention_quarter < rq) {
+        if (status == "ok" || status == "cached_offline")
+            && required_quarter.is_some_and(|rq| probe.max_retention_quarter < rq)
+        {
             status = "retention_too_short".to_string();
         }
         if status == "ok" && trusted && !revoked {
@@ -237,35 +243,54 @@ fn resolve_expected_anchor_preview(
     let preview_quarter = required_retention_quarter(preview_deletable_ms).ok();
     let live_expected = if let Some(req_q) = preview_quarter {
         select_expected_candidates_from_lifecycle(
-            state, service, policy, lifecycle, offenders, sources, req_q, password,
+            state, service, policy, lifecycle, offenders, sources, req_q, false, password,
         )?
     } else {
         Vec::new()
     };
-    let (expected_lock_pub, expected_source) = if let Some((best_srv, _)) = live_expected.first() {
-        let best_lp = best_srv.lock_pub;
-        let pk_hex = if let Some((_, m)) = find_reusable_online_series_anchor(
-            service,
-            policy,
-            lifecycle,
-            offenders,
-            preview_deletable_ms,
-            Some(best_lp),
-            password,
-        ) {
-            hex::encode(m.server.lock_pub)
+    let cached_offline_expected = if live_expected.is_empty() && reusable_offline.is_none() {
+        if let Some(req_q) = preview_quarter {
+            select_expected_candidates_from_lifecycle(
+                state, service, policy, lifecycle, offenders, sources, req_q, true, password,
+            )?
         } else {
-            hex::encode(best_lp)
-        };
-        (Some(pk_hex), "live".to_string())
-    } else if let Some((_, manifest)) = reusable_offline {
-        (
-            Some(hex::encode(manifest.server.lock_pub)),
-            "cached".to_string(),
-        )
+            Vec::new()
+        }
     } else {
-        (None, "none".to_string())
+        Vec::new()
     };
+    let (expected_lock_pub, expected_source, has_offline_cached_anchor) =
+        if let Some((best_srv, _)) = live_expected.first() {
+            let best_lp = best_srv.lock_pub;
+            let pk_hex = if let Some((_, m)) = find_reusable_online_series_anchor(
+                service,
+                policy,
+                lifecycle,
+                offenders,
+                preview_deletable_ms,
+                Some(best_lp),
+                password,
+            ) {
+                hex::encode(m.server.lock_pub)
+            } else {
+                hex::encode(best_lp)
+            };
+            (Some(pk_hex), "live".to_string(), has_offline_cached_anchor)
+        } else if let Some((_, manifest)) = reusable_offline {
+            (
+                Some(hex::encode(manifest.server.lock_pub)),
+                "cached".to_string(),
+                has_offline_cached_anchor,
+            )
+        } else if let Some((best_srv, _)) = cached_offline_expected.first() {
+            (
+                Some(hex::encode(best_srv.lock_pub)),
+                "cached".to_string(),
+                true,
+            )
+        } else {
+            (None, "none".to_string(), has_offline_cached_anchor)
+        };
     Ok((
         expected_lock_pub,
         expected_source,
@@ -441,7 +466,7 @@ pub(super) async fn probe_known_sync_sources_into_cache(
         let exp_admin = (!src.admin_pub.is_empty()).then(|| src.admin_pub.clone());
         join_set.spawn(async move {
             tokio::time::timeout(
-                Duration::from_secs(3),
+                Duration::from_secs(8),
                 sync_client::probe_lock_server(&c, &wurl, exp_admin.as_deref()),
             )
             .await
@@ -533,11 +558,11 @@ pub(super) fn merge_probed_lock_results_into_cache(
     changed
 }
 
-pub(crate) async fn refresh_lock_servers_with_session(
+pub(crate) async fn refresh_lock_servers_with_session_and_pending(
     state: &AppState,
     session: &crate::session::SessionToken,
     password: Option<&str>,
-) -> Result<FrontendLockProtectionOverviewDto, FrontendError> {
+) -> Result<(FrontendLockProtectionOverviewDto, usize), FrontendError> {
     let sources = state.with_session_required(
         session,
         "Wallet session changed before lock server refresh",
@@ -554,11 +579,14 @@ pub(crate) async fn refresh_lock_servers_with_session(
     let client = sync_client::create_sync_probe_client();
     probe_known_sync_sources_into_cache(state, session, &client, &sources, password).await?;
     prewarm_offline_anchor_if_missing(state, session, &client, password).await;
+    let remaining_missing_tickets =
+        backfill_missing_genesis_tickets_for_owned_vouchers(state, session, &client, password)
+            .await;
     let _ =
         crate::intent_reconciliation::reconcile_due_intents_with_password(state, password, true)
             .await;
 
-    state.with_session_required(
+    let mut overview = state.with_session_required(
         session,
         "Wallet session changed while building lock protection overview",
         |service| {
@@ -572,7 +600,21 @@ pub(crate) async fn refresh_lock_servers_with_session(
                 state, service, &policy, &lifecycle, None, None, password,
             )
         },
-    )
+    )?;
+    if remaining_missing_tickets > 0 && overview.status == "ready" {
+        overview.status = "syncing".to_string();
+    }
+    Ok((overview, remaining_missing_tickets))
+}
+
+pub(crate) async fn refresh_lock_servers_with_session(
+    state: &AppState,
+    session: &crate::session::SessionToken,
+    password: Option<&str>,
+) -> Result<FrontendLockProtectionOverviewDto, FrontendError> {
+    refresh_lock_servers_with_session_and_pending(state, session, password)
+        .await
+        .map(|(overview, _)| overview)
 }
 
 pub(crate) async fn refresh_lock_servers_impl(
@@ -600,7 +642,14 @@ pub(crate) async fn refresh_lock_servers_for_coordinator(state: &AppState) -> bo
         };
         s
     };
-    refresh_lock_servers_with_session(state, &session, None)
-        .await
-        .is_ok()
+    let Ok((overview, remaining_retryable_tickets)) =
+        refresh_lock_servers_with_session_and_pending(state, &session, None).await
+    else {
+        return false;
+    };
+    let has_retryable_offline = overview
+        .servers
+        .iter()
+        .any(|s| s.trusted && (s.status == "unreachable" || s.status == "cached_offline"));
+    !has_retryable_offline && remaining_retryable_tickets == 0
 }

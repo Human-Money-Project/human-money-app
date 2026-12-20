@@ -178,6 +178,7 @@ fn build_signed_probe_dto(
         used_inodes: 1,
         max_inodes: 1000,
         probed_at_secs,
+        last_passed_at_secs: probed_at_secs,
         delegation: Some(del),
         sunset_at: None,
         error: None,
@@ -300,13 +301,17 @@ fn spawn_mock_lock_committee_server(
                     let req_aid =
                         decode_hex_fixed::<32>(req["anchor_id"].as_str().unwrap()).unwrap();
                     let req_q = req["retain_until_quarter"].as_u64().unwrap() as u16;
+                    let req_bound_slot = req
+                        .get("bound_root_slot")
+                        .and_then(|v| v.as_str())
+                        .and_then(|h| decode_hex_fixed::<32>(h).ok());
                     let mut ticket = GenesisTicket {
                         anchor_id: req_aid,
                         retain_until_quarter: req_q,
                         issued_at: 1_760_000_000,
                         lock_pub,
                         sig: [0u8; 64],
-                        bound_root_slot: None,
+                        bound_root_slot: req_bound_slot,
                     };
                     ticket.sig = lock_sk.sign(&ticket.digest()).to_bytes();
                     (
@@ -779,6 +784,7 @@ fn test_h9_negative_health_probe_overwrites_stale_passed_preserving_delegation()
         passed: false,
         delegation_valid: false,
         probed_at_secs: 1_760_000_005,
+        last_passed_at_secs: 0,
         delegation: None,
         error: Some("stale timeout".into()),
         ..healthy.clone()
@@ -809,6 +815,7 @@ fn test_h9_negative_health_probe_overwrites_stale_passed_preserving_delegation()
         used_inodes: 0,
         max_inodes: 0,
         probed_at_secs: 1_760_000_100,
+        last_passed_at_secs: 0,
         delegation: None,
         sunset_at: None,
         error: Some("connection refused".into()),
@@ -1057,6 +1064,7 @@ fn test_s05_f12_ticket_auth_rejects_mismatched_admin_pub_on_same_url() {
         used_inodes: 0,
         max_inodes: 1000,
         probed_at_secs: 1_760_000_000,
+        last_passed_at_secs: 1_760_000_000,
         delegation: None,
         sunset_at: None,
         error: None,
@@ -1512,6 +1520,7 @@ fn test_online_reuse_first_boundary_capacity_and_507_exclusion() {
                 max_entries_per_bucket: Some(1024),
                 max_entries_per_bound_bucket: Some(512),
                 probed_at_secs: 1_760_000_000,
+                last_passed_at_secs: 1_760_000_000,
                 delegation: Some(del),
                 sunset_at: None,
                 error: None,
@@ -2606,6 +2615,7 @@ async fn setup_offline_quarantined_voucher_for_heal_test_impl(
                 max_entries_per_bucket: Some(1024),
                 max_entries_per_bound_bucket: Some(512),
                 probed_at_secs: 1_760_000_000,
+                last_passed_at_secs: 1_760_000_000,
                 delegation: Some(del),
                 sunset_at: None,
                 error: None,
@@ -3014,6 +3024,7 @@ fn f02_select_expected_candidates_rejects_stranger_cache_probe_and_distrusted_se
         &humoco_wot::ServerOffenderList::new(),
         &sources,
         retain_q,
+        false,
         Some(pw),
     )
     .unwrap();
@@ -3201,6 +3212,7 @@ fn test_draining_server_excluded_from_candidates_and_overview() {
         &session,
         8160,
         None,
+        false,
         Some(pw),
     )
     .unwrap();
@@ -3517,6 +3529,7 @@ fn stale_relocated_url_failure_does_not_poison_healthy_live_probe_cache() {
         delegation_valid: false,
         passed: false,
         probed_at_secs: 1_760_000_020,
+        last_passed_at_secs: 0,
         delegation: None,
         error: Some("410 Gone".into()),
         ..healthy_new.clone()
@@ -3560,6 +3573,7 @@ fn stale_relocated_url_failure_does_not_poison_healthy_live_probe_cache() {
         delegation_valid: false,
         lock_pub: String::new(),
         probed_at_secs: 1_760_000_030,
+        last_passed_at_secs: 0,
         delegation: None,
         error: Some("timeout".into()),
         ..healthy_new
@@ -3606,4 +3620,717 @@ fn estimate_deletable_ms_uses_p7d_for_test_only_and_p6m_for_regular_standards() 
     )
     .unwrap();
     assert_eq!(minuto_ms, minuto_expected_dt.timestamp_millis() as u64);
+}
+
+#[test]
+fn upsert_verified_lock_probe_preserves_last_passed_on_transport_fail_and_clears_on_server_fail() {
+    let admin_sk = SigningKey::from_bytes(&[0x51u8; 32]);
+    let lock_sk = SigningKey::from_bytes(&[0x52u8; 32]);
+    let lock_hex = hex::encode(lock_sk.verifying_key().to_bytes());
+    let wu = "https://postbox.example.org/sync.php";
+    let ru = "https://postbox.example.org/d";
+    let healthy = build_signed_probe_dto(&admin_sk, &lock_sk, wu, ru, 1_760_000_100);
+    let mut cache = BTreeMap::new();
+    assert!(crate::services::common::upsert_verified_lock_probe(
+        &mut cache,
+        healthy.clone(),
+    ));
+    assert_eq!(cache[&lock_hex].last_passed_at_secs, 1_760_000_100);
+
+    // Pure transport failure (empty read_url & drop_pub, no sunset) preserves last_passed_at_secs
+    let transport_fail = FrontendLockServerProbeResult {
+        write_url: wu.to_string(),
+        read_url: String::new(),
+        drop_pub: String::new(),
+        admin_pub: String::new(),
+        lock_pub: lock_hex.clone(),
+        delegation_valid: false,
+        waf_probe_passed: false,
+        selftest_passed: false,
+        key_leak_safe: false,
+        passed: false,
+        latency_ms: 0,
+        max_retention_quarter: 0,
+        pow_base_bits: 0,
+        allow_pow_tickets: false,
+        ticket_pow_bits: 0,
+        inode_warning: false,
+        used_inodes: 0,
+        max_inodes: 0,
+        max_entries_per_bucket: None,
+        max_entries_per_bound_bucket: None,
+        probed_at_secs: 1_760_000_200,
+        last_passed_at_secs: 0,
+        delegation: None,
+        sunset_at: None,
+        error: Some("network timeout".to_string()),
+    };
+    assert!(crate::services::common::upsert_verified_lock_probe(
+        &mut cache,
+        transport_fail,
+    ));
+    let after_offline = &cache[&lock_hex];
+    assert!(!after_offline.passed);
+    assert_eq!(after_offline.last_passed_at_secs, 1_760_000_100);
+    assert!(after_offline.is_cached_offline_eligible());
+
+    // Active server failure (populated read_url/drop_pub with failed selftest) clears last_passed_at_secs -> fail-closed
+    let active_fail = FrontendLockServerProbeResult {
+        passed: false,
+        selftest_passed: false,
+        probed_at_secs: 1_760_000_300,
+        last_passed_at_secs: 0,
+        error: Some("Lock server probe failed (selftest=false)".to_string()),
+        ..healthy.clone()
+    };
+    assert!(crate::services::common::upsert_verified_lock_probe(
+        &mut cache,
+        active_fail,
+    ));
+    let after_server_fail = &cache[&lock_hex];
+    assert_eq!(after_server_fail.last_passed_at_secs, 0);
+    assert!(!after_server_fail.is_cached_offline_eligible());
+
+    // Definitive HTTP 404/410 from ?info (without "revoked" wording and empty read_url/drop_pub) clears last_passed_at_secs
+    for http_code in [404u16, 410u16] {
+        let mut c2 = BTreeMap::new();
+        assert!(crate::services::common::upsert_verified_lock_probe(
+            &mut c2,
+            healthy.clone(),
+        ));
+        let http_err_probe = FrontendLockServerProbeResult {
+            write_url: wu.to_string(),
+            read_url: String::new(),
+            drop_pub: String::new(),
+            admin_pub: String::new(),
+            lock_pub: lock_hex.clone(),
+            delegation_valid: false,
+            waf_probe_passed: false,
+            selftest_passed: false,
+            key_leak_safe: false,
+            passed: false,
+            latency_ms: 0,
+            max_retention_quarter: 0,
+            pow_base_bits: 0,
+            allow_pow_tickets: false,
+            ticket_pow_bits: 0,
+            inode_warning: false,
+            used_inodes: 0,
+            max_inodes: 0,
+            max_entries_per_bucket: None,
+            max_entries_per_bound_bucket: None,
+            probed_at_secs: 1_760_000_400,
+            last_passed_at_secs: 0,
+            delegation: None,
+            sunset_at: None,
+            error: Some(format!("Server returned HTTP {http_code} ?info")),
+        };
+        assert!(crate::services::common::upsert_verified_lock_probe(
+            &mut c2,
+            http_err_probe,
+        ));
+        assert_eq!(
+            c2[&lock_hex].last_passed_at_secs, 0,
+            "HTTP {http_code} must clear cached_offline eligibility"
+        );
+        assert!(!c2[&lock_hex].is_cached_offline_eligible());
+    }
+}
+
+#[test]
+fn overview_classifies_cached_offline_unverified_no_lock_and_retention() {
+    let dir = TempDirGuard::new("overview_status_classify");
+    let pw = "pw";
+    let mut service =
+        crate::test_support::setup_test_app(&dir, "Alice", crate::test_support::ALICE_PHRASE, pw);
+    service.unlock_session(pw, 600).unwrap();
+
+    let admin_cached = SigningKey::from_bytes(&[0x61u8; 32]);
+    let lock_cached = SigningKey::from_bytes(&[0x62u8; 32]);
+    let admin_unver = SigningKey::from_bytes(&[0x63u8; 32]);
+    let lock_unver = SigningKey::from_bytes(&[0x64u8; 32]);
+    let admin_nolock = SigningKey::from_bytes(&[0x65u8; 32]);
+    let lock_nolock = SigningKey::from_bytes(&[0x66u8; 32]);
+
+    let mut cached_probe = build_signed_probe_dto(
+        &admin_cached,
+        &lock_cached,
+        "https://cached.example.org/sync.php",
+        "https://cached.example.org/d",
+        1_760_000_100,
+    );
+    cached_probe.max_retention_quarter = 8250;
+    cached_probe.passed = false;
+    cached_probe.last_passed_at_secs = 1_760_000_100;
+    cached_probe.error = Some("network timeout".to_string());
+
+    let mut unver_probe = build_signed_probe_dto(
+        &admin_unver,
+        &lock_unver,
+        "https://unver.example.org/sync.php",
+        "https://unver.example.org/d",
+        1_760_000_100,
+    );
+    unver_probe.passed = false;
+    unver_probe.delegation_valid = false;
+    unver_probe.delegation = None;
+    unver_probe.last_passed_at_secs = 0;
+
+    let mut nolock_probe = build_signed_probe_dto(
+        &admin_nolock,
+        &lock_nolock,
+        "https://nolock.example.org/sync.php",
+        "https://nolock.example.org/d",
+        1_760_000_100,
+    );
+    nolock_probe.passed = false;
+    nolock_probe.delegation_valid = false;
+    nolock_probe.delegation = None;
+    nolock_probe.last_passed_at_secs = 0;
+    nolock_probe.lock_pub = String::new();
+    nolock_probe.error = Some("Lock channel is not enabled on this server".to_string());
+
+    let mut policy = SecurityPolicy::default();
+    for (adm, url, rurl) in [
+        (
+            &admin_cached,
+            "https://cached.example.org/sync.php",
+            "https://cached.example.org/d",
+        ),
+        (
+            &admin_unver,
+            "https://unver.example.org/sync.php",
+            "https://unver.example.org/d",
+        ),
+        (
+            &admin_nolock,
+            "https://nolock.example.org/sync.php",
+            "https://nolock.example.org/d",
+        ),
+    ] {
+        let adm_hex = hex::encode(adm.verifying_key().to_bytes());
+        policy.public_syncs.push(crate::settings::StoredPublicSync {
+            write_url: url.to_string(),
+            read_url: rurl.to_string(),
+            drop_pub: adm_hex,
+            access_pubkey: "aa".repeat(32),
+            authorized_channels: vec!["post".to_string()],
+            enabled: true,
+            status: "active".to_string(),
+            is_starter_sync: false,
+            registration_mode: None,
+            backup_ttl_days: None,
+            register_url: None,
+            sunset_at: None,
+            revocation_reason: None,
+            replacement: None,
+        });
+    }
+
+    let mut lc = InternalLifecycleState::default();
+    lc.l2_probe_cache
+        .insert(cached_probe.lock_pub.clone(), cached_probe.clone());
+    lc.l2_probe_cache
+        .insert(unver_probe.lock_pub.clone(), unver_probe);
+    lc.l2_probe_cache.insert(
+        hex::encode(admin_nolock.verifying_key().to_bytes()),
+        nolock_probe,
+    );
+
+    let state = AppState::new(service);
+    let mut svc = state.lock_service().unwrap();
+    let overview = build_lock_protection_overview_from_service(
+        &state,
+        &mut svc,
+        &policy,
+        &lc,
+        None,
+        None,
+        Some(pw),
+    )
+    .unwrap();
+
+    let status_of = |url: &str| {
+        overview
+            .servers
+            .iter()
+            .find(|s| s.write_url == url)
+            .map(|s| s.status.as_str())
+            .unwrap()
+    };
+    assert_eq!(
+        status_of("https://cached.example.org/sync.php"),
+        "cached_offline"
+    );
+    assert_eq!(
+        status_of("https://unver.example.org/sync.php"),
+        "unverified"
+    );
+    assert_eq!(status_of("https://nolock.example.org/sync.php"), "no_lock");
+    assert_eq!(overview.ready_trusted_count, 0);
+    assert!(overview.has_offline_cached_anchor);
+    assert_eq!(overview.expected_source, "cached");
+    assert_eq!(
+        overview.expected_lock_pub.as_deref(),
+        Some(cached_probe.lock_pub.as_str())
+    );
+
+    // Retention check also applies to cached_offline servers
+    let short_ov = build_lock_protection_overview_from_service(
+        &state,
+        &mut svc,
+        &policy,
+        &lc,
+        Some(human_money_core::BUILTIN_MINUTO_V1_TOML),
+        Some("P40Y"),
+        Some(pw),
+    )
+    .unwrap();
+    let cached_short = short_ov
+        .servers
+        .iter()
+        .find(|s| s.write_url == "https://cached.example.org/sync.php")
+        .unwrap();
+    assert_eq!(cached_short.status, "retention_too_short");
+}
+
+#[tokio::test]
+async fn offline_deferred_unbound_anchors_are_unique_and_backfill_with_root_slot() {
+    let dir = TempDirGuard::new("offline_deferred_unbound");
+    let pw = "pw";
+    let mut service =
+        crate::test_support::setup_test_app(&dir, "Alice", crate::test_support::ALICE_PHRASE, pw);
+    service.unlock_session(pw, 600).unwrap();
+
+    let admin_sk = SigningKey::from_bytes(&[0x71u8; 32]);
+    let lock_sk = SigningKey::from_bytes(&[0x72u8; 32]);
+    let lock_pub = lock_sk.verifying_key().to_bytes();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let write_url = format!("http://127.0.0.1:{}/sync.php", port);
+    let read_url = format!("http://127.0.0.1:{}/d", port);
+    let mock_server = spawn_mock_lock_committee_server(
+        listener,
+        admin_sk.clone(),
+        lock_sk.clone(),
+        write_url.clone(),
+        read_url.clone(),
+        8250,
+        false,
+    );
+
+    let mut cached_offline =
+        build_signed_probe_dto(&admin_sk, &lock_sk, &write_url, &read_url, 1_760_000_100);
+    cached_offline.max_retention_quarter = 8250;
+    cached_offline.passed = false;
+    cached_offline.last_passed_at_secs = 1_760_000_100;
+    cached_offline.error = Some("network timeout".to_string());
+
+    let mut policy = SecurityPolicy::default();
+    policy.public_syncs.push(crate::settings::StoredPublicSync {
+        write_url,
+        read_url,
+        drop_pub: hex::encode(admin_sk.verifying_key().to_bytes()),
+        access_pubkey: "bb".repeat(32),
+        authorized_channels: vec!["post".to_string()],
+        enabled: true,
+        status: "active".to_string(),
+        is_starter_sync: false,
+        registration_mode: None,
+        backup_ttl_days: None,
+        register_url: None,
+        sunset_at: None,
+        revocation_reason: None,
+        replacement: None,
+    });
+    let mut lc = InternalLifecycleState::default();
+    lc.l2_probe_cache
+        .insert(cached_offline.lock_pub.clone(), cached_offline);
+
+    let state = AppState::new(service);
+    state.update_network_status(false, true, true);
+    let session = {
+        let mut s = state.lock_service().unwrap();
+        state
+            .save_security_policy(&mut s, policy, Some(pw))
+            .unwrap();
+        state.save_internal_lifecycle(&mut s, lc, Some(pw)).unwrap();
+        state.session_token_for_service(&s).unwrap()
+    };
+
+    let horizon_ms = sync_client::current_unix_timestamp()
+        .saturating_add(90 * 86_400)
+        .saturating_mul(1000);
+    let a1 = assemble_single_anchor_for_voucher(
+        &state,
+        &session,
+        horizon_ms,
+        Some(&hex::encode(lock_pub)),
+        false,
+        Some(pw),
+    )
+    .await
+    .unwrap()
+    .expect("first offline deferred anchor");
+    let a2 = assemble_single_anchor_for_voucher(
+        &state,
+        &session,
+        horizon_ms,
+        Some(&hex::encode(lock_pub)),
+        false,
+        Some(pw),
+    )
+    .await
+    .unwrap()
+    .expect("second offline deferred anchor");
+    assert_ne!(
+        a1.anchor_id, a2.anchor_id,
+        "offline ticket-less anchors must never be reused across vouchers"
+    );
+
+    let vdata = human_money_core::models::voucher::NewVoucherData {
+        validity_duration: Some("P3M".to_string()),
+        non_redeemable_test_voucher: true,
+        nominal_value: human_money_core::models::voucher::ValueDefinition {
+            amount: "10".to_string(),
+            unit: "Test".to_string(),
+            ..Default::default()
+        },
+        creator_profile: human_money_core::models::profile::PublicProfile {
+            first_name: Some("Alice".to_string()),
+            last_name: Some("Test".to_string()),
+            ..Default::default()
+        },
+        layer2_anchor: Some(a1.anchor_id),
+        ..Default::default()
+    };
+    let expected_root_slot = {
+        let mut s = state.lock_service().unwrap();
+        let v = s
+            .create_new_voucher(human_money_core::BUILTIN_FREETALER_V1_TOML, vdata, Some(pw))
+            .unwrap();
+        let ds = human_money_core::services::l2_gateway::derive_challenge_tag_bytes(
+            v.transactions.first().unwrap(),
+        )
+        .unwrap();
+        let mut lc_online = state
+            .get_or_load_internal_lifecycle(&mut s, Some(pw))
+            .unwrap();
+        let p = lc_online
+            .l2_probe_cache
+            .get_mut(&hex::encode(lock_pub))
+            .unwrap();
+        p.passed = true;
+        p.error = None;
+        state
+            .save_internal_lifecycle(&mut s, lc_online, Some(pw))
+            .unwrap();
+        human_money_core::humoco_proto::derive_slot(&a1.anchor_id, &ds)
+    };
+    state.update_network_status(true, true, true);
+
+    let client = sync_client::create_sync_probe_client();
+    let remaining =
+        backfill_missing_genesis_tickets_for_owned_vouchers(&state, &session, &client, Some(pw))
+            .await;
+    assert_eq!(remaining, 0);
+
+    let bound_slots = state
+        .with_session(&session, |s| {
+            s.with_wallet(|w| {
+                w.profile
+                    .l2_genesis_tickets
+                    .get(&hex::encode(a1.anchor_id))
+                    .map(|ts| ts.iter().map(|t| t.bound_root_slot).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            })
+            .map_err(crate::models::FrontendError::from)
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(bound_slots, vec![Some(expected_root_slot)]);
+    drop(mock_server);
+}
+
+#[tokio::test]
+async fn offline_bound_skips_network_and_unbackfillable_vouchers_do_not_loop() {
+    let dir = TempDirGuard::new("offline_bound_and_unbackfillable");
+    let pw = "pw";
+    let mut service =
+        crate::test_support::setup_test_app(&dir, "Alice", crate::test_support::ALICE_PHRASE, pw);
+    service.unlock_session(pw, 600).unwrap();
+
+    let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_port = dead_listener.local_addr().unwrap().port();
+    drop(dead_listener);
+    let admin_sk = SigningKey::from_bytes(&[0x73u8; 32]);
+    let lock_sk = SigningKey::from_bytes(&[0x74u8; 32]);
+    let lock_hex = hex::encode(lock_sk.verifying_key().to_bytes());
+    let write_url = format!("http://127.0.0.1:{}/sync.php", dead_port);
+    let read_url = format!("http://127.0.0.1:{}/d", dead_port);
+
+    // Cache still says passed=true while device goes offline -> bound voucher MUST still defer with offline_deferred=true
+    let mut live_cached =
+        build_signed_probe_dto(&admin_sk, &lock_sk, &write_url, &read_url, 1_760_000_100);
+    live_cached.max_retention_quarter = 8250;
+    let mut policy = SecurityPolicy::default();
+    policy.public_syncs.push(crate::settings::StoredPublicSync {
+        write_url,
+        read_url,
+        drop_pub: hex::encode(admin_sk.verifying_key().to_bytes()),
+        access_pubkey: "bb".repeat(32),
+        authorized_channels: vec!["post".to_string()],
+        enabled: true,
+        status: "active".to_string(),
+        is_starter_sync: false,
+        registration_mode: None,
+        backup_ttl_days: None,
+        register_url: None,
+        sunset_at: None,
+        revocation_reason: None,
+        replacement: None,
+    });
+    let mut lc = InternalLifecycleState::default();
+    lc.l2_probe_cache.insert(lock_hex.clone(), live_cached);
+
+    let state = AppState::new(service);
+    state.update_network_status(false, true, true);
+    let session = {
+        let mut s = state.lock_service().unwrap();
+        state
+            .save_security_policy(&mut s, policy, Some(pw))
+            .unwrap();
+        state.save_internal_lifecycle(&mut s, lc, Some(pw)).unwrap();
+        state.session_token_for_service(&s).unwrap()
+    };
+
+    let horizon_ms = sync_client::current_unix_timestamp()
+        .saturating_add(90 * 86_400)
+        .saturating_mul(1000);
+    let bound = assemble_bound_single_anchor_manifest(
+        &state,
+        &session,
+        horizon_ms,
+        Some(&lock_hex),
+        false,
+        Some(pw),
+    )
+    .await
+    .unwrap()
+    .expect("offline deferred bound manifest");
+    assert!(
+        bound.offline_deferred,
+        "bound voucher must defer offline even when cache still has passed=true"
+    );
+
+    // Attach voucher to bound anchor, remove probe from cache (un-backfillable), and confirm remaining == 0
+    let vdata = human_money_core::models::voucher::NewVoucherData {
+        validity_duration: Some("P3M".to_string()),
+        non_redeemable_test_voucher: true,
+        nominal_value: human_money_core::models::voucher::ValueDefinition {
+            amount: "10".to_string(),
+            unit: "Test".to_string(),
+            ..Default::default()
+        },
+        creator_profile: human_money_core::models::profile::PublicProfile {
+            first_name: Some("Alice".to_string()),
+            last_name: Some("Test".to_string()),
+            ..Default::default()
+        },
+        layer2_anchor: Some(bound.anchor_id),
+        ..Default::default()
+    };
+    {
+        let mut s = state.lock_service().unwrap();
+        s.create_new_voucher(human_money_core::BUILTIN_FREETALER_V1_TOML, vdata, Some(pw))
+            .unwrap();
+        let mut lc_empty = state
+            .get_or_load_internal_lifecycle(&mut s, Some(pw))
+            .unwrap();
+        lc_empty.l2_probe_cache.clear();
+        state
+            .save_internal_lifecycle(&mut s, lc_empty, Some(pw))
+            .unwrap();
+    }
+    state.update_network_status(true, true, true);
+    let client = sync_client::create_sync_probe_client();
+    let remaining =
+        backfill_missing_genesis_tickets_for_owned_vouchers(&state, &session, &client, Some(pw))
+            .await;
+    assert_eq!(
+        remaining, 0,
+        "un-backfillable voucher on missing/removed server must not cause infinite coordinator retries"
+    );
+}
+
+#[tokio::test]
+async fn coordinator_lock_refresh_stays_incomplete_while_trusted_server_is_cached_offline() {
+    let dir = TempDirGuard::new("coord_cached_offline_incomplete");
+    let pw = "pw";
+    let mut service =
+        crate::test_support::setup_test_app(&dir, "Alice", crate::test_support::ALICE_PHRASE, pw);
+    service.unlock_session(pw, 600).unwrap();
+
+    let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_port = dead_listener.local_addr().unwrap().port();
+    drop(dead_listener);
+    let admin_sk = SigningKey::from_bytes(&[0x75u8; 32]);
+    let lock_sk = SigningKey::from_bytes(&[0x76u8; 32]);
+    let write_url = format!("http://127.0.0.1:{}/sync.php", dead_port);
+    let read_url = format!("http://127.0.0.1:{}/d", dead_port);
+
+    let mut cached_offline =
+        build_signed_probe_dto(&admin_sk, &lock_sk, &write_url, &read_url, 1_760_000_100);
+    cached_offline.max_retention_quarter = 8250;
+    cached_offline.passed = false;
+    cached_offline.last_passed_at_secs = 1_760_000_100;
+    cached_offline.error = Some("network timeout".to_string());
+
+    let mut policy = SecurityPolicy::default();
+    policy.public_syncs.push(crate::settings::StoredPublicSync {
+        write_url,
+        read_url,
+        drop_pub: hex::encode(admin_sk.verifying_key().to_bytes()),
+        access_pubkey: "bb".repeat(32),
+        authorized_channels: vec!["post".to_string()],
+        enabled: true,
+        status: "active".to_string(),
+        is_starter_sync: false,
+        registration_mode: None,
+        backup_ttl_days: None,
+        register_url: None,
+        sunset_at: None,
+        revocation_reason: None,
+        replacement: None,
+    });
+    let mut lc = InternalLifecycleState::default();
+    lc.l2_probe_cache
+        .insert(cached_offline.lock_pub.clone(), cached_offline);
+
+    let state = AppState::new(service);
+    state.update_network_status(true, true, true);
+    {
+        let mut s = state.lock_service().unwrap();
+        state
+            .save_security_policy(&mut s, policy, Some(pw))
+            .unwrap();
+        state.save_internal_lifecycle(&mut s, lc, Some(pw)).unwrap();
+    }
+    let done =
+        crate::services::l2_anchor_service::refresh_lock_servers_for_coordinator(&state).await;
+    assert!(
+        !done,
+        "coordinator must keep retrying while a trusted server is cached_offline"
+    );
+}
+
+#[tokio::test]
+async fn permanent_422_and_507_rejections_block_offline_deferred_fallback() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    for (status_line, body, tag) in [
+        (
+            "422 Unprocessable Entity",
+            r#"{"error":"server_draining"}"#,
+            "perm_422",
+        ),
+        (
+            "507 Insufficient Storage",
+            r#"{"error":"bucket_full"}"#,
+            "perm_507",
+        ),
+    ] {
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+        let resp = format!(
+            "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let server_handle = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.expect("mock server read");
+                assert!(n > 0, "mock server must receive HTTP request");
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                stream
+                    .write_all(resp.as_bytes())
+                    .await
+                    .expect("mock server write");
+            }
+        });
+
+        let dir = TempDirGuard::new(tag);
+        let pw = "pw";
+        let mut service = crate::test_support::setup_test_app(
+            &dir,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        service.unlock_session(pw, 600).unwrap();
+
+        let admin_sk = SigningKey::from_bytes(&[0x81u8; 32]);
+        let lock_sk = SigningKey::from_bytes(&[0x82u8; 32]);
+        let lock_hex = hex::encode(lock_sk.verifying_key().to_bytes());
+        let write_url = format!("{}/sync.php", base_url);
+        let read_url = format!("{}/d", base_url);
+
+        let mut live_probe =
+            build_signed_probe_dto(&admin_sk, &lock_sk, &write_url, &read_url, 1_760_000_100);
+        live_probe.max_retention_quarter = 8250;
+        let mut policy = SecurityPolicy::default();
+        policy.public_syncs.push(crate::settings::StoredPublicSync {
+            write_url,
+            read_url,
+            drop_pub: hex::encode(admin_sk.verifying_key().to_bytes()),
+            access_pubkey: "cc".repeat(32),
+            authorized_channels: vec!["post".to_string()],
+            enabled: true,
+            status: "active".to_string(),
+            is_starter_sync: false,
+            registration_mode: None,
+            backup_ttl_days: None,
+            register_url: None,
+            sunset_at: None,
+            revocation_reason: None,
+            replacement: None,
+        });
+        let mut lc = InternalLifecycleState::default();
+        lc.l2_probe_cache.insert(lock_hex.clone(), live_probe);
+
+        let state = AppState::new(service);
+        state.update_network_status(true, true, true);
+        let session = {
+            let mut s = state.lock_service().unwrap();
+            state
+                .save_security_policy(&mut s, policy, Some(pw))
+                .unwrap();
+            state.save_internal_lifecycle(&mut s, lc, Some(pw)).unwrap();
+            state.session_token_for_service(&s).unwrap()
+        };
+
+        let horizon_ms = sync_client::current_unix_timestamp()
+            .saturating_add(90 * 86_400)
+            .saturating_mul(1000);
+        let err = assemble_single_anchor_for_voucher(
+            &state,
+            &session,
+            horizon_ms,
+            Some(&lock_hex),
+            false,
+            Some(pw),
+        )
+        .await
+        .expect_err("non-transient rejection must NOT fall back to offline deferred anchor");
+        assert_eq!(err.code, "error.voucher.selectedLockServerUnavailable");
+        assert!(
+            hits.load(Ordering::SeqCst) >= 1,
+            "mock server must actually have served HTTP {status_line}"
+        );
+        server_handle.abort();
+    }
 }

@@ -1,12 +1,18 @@
 ---
 project: human-money-app
-version: "0.10.5"
+version: "0.11.1"
 phase: "beta"
 health: "green"
-last_updated: "2026-12-19"
+last_updated: "2026-12-20"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "APP-093"
+    title: "Offline Creation of Online Vouchers (`cached_offline`), Honest Lock Status & Ticket Backfill (`v0.11.1`)"
+    status: "completed"
+    priority: "high"
+    depends_on: ["APP-092", "SYNC-029"]
+    description: "Fixed misleading 'unreachable' postbox lock messaging and enabled full offline creation of online vouchers (unbound + guaranteed/bound) across `src-tauri`, React 19 UI, and all 5 locales (`3363` keys): 1) Honest Lock Status & Refresh: cleanly distinguished `unverified` (e.g., missing `delegation` on headless servers), `no_lock`, `unreachable`, `cached_offline`, `retention_too_short`, and `offline_only` in `VoucherBasicsForm.tsx` / `NetworkProtectionCard.tsx` / `voucherProtection.ts`; parallelized `waf`/`selftest`/`key_leak` probes with `tokio::join!`, raised probe timeout `3s -> 8s`, added one-shot mount auto-refresh and `SYNC_STATUS_UPDATED_EVENT` subscription in `useVoucherCreation.ts`, added `SyncWakeRequest.lock_refresh` on public sync setup, and added `offline -> online` coordinator retry with `60s` cooldown (`sync_coordinator.rs`); 2) Offline Online-Voucher Creation & Deferred Backfill: tracked `last_passed_at_secs` in `FrontendLockServerProbeResult` (`upsert_verified_lock_probe` preserves it on pure transport failures and clears it fail-closed on active server failures), added `cached_offline` selection with 0ms offline skip, assembled unique per-voucher deferred `AnchorManifest` (`l2_genesis_tickets: []`, `offline_deferred: true`), blocked offline fallback on permanent `410`/`422`/`403` rejections, skipped immediate bound-ticket registration in `commands/vouchers.rs`, and added automatic `backfill_missing_genesis_tickets_for_owned_vouchers` (max 10/pass, 5s timeout) once back online. Verified with `i18n:check` (`3363` keys across 5 locales), `check-versions` (`0.11.1`), `tsc --noEmit` (0 errors), `eslint --max-warnings 0` (0 errors/warnings), targeted Vitest suites (`voucherProtection`, `useVoucherCreation`, `VoucherBasicsForm`, `CreateVoucher.l2`, `glossaryLint`, `SettingsView` all green), `cargo test --lib l2_anchor_service` (`33/33` passed), 2 targeted Revert-Red proofs (`last_passed_at_secs` fail-closed clearing & `is_permanent_lock_rejection`), and `cargo clippy --all-targets --offline -- -D warnings -A deprecated` (0 warnings in all modified files). Pre-existing unrelated failures observed and left untouched: `services::backup_service::tests::test_restore_anchored_voucher_offline_sets_pending_l2_reconciliation_and_blocks_spend`, `services::backup_service::tests::test_sync_backup_divergent_fork_aborts_upload_and_locks_seal`, and 2 tests in `StatusChip.test.tsx`."
   - id: "APP-092"
     title: "24-Month Simulation Remediation (Backup Bloat, Relocation Routing, Restore Counts & 429 Health)"
     status: "completed"

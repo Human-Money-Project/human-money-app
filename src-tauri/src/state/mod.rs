@@ -80,6 +80,8 @@ pub struct SyncWakeRequest {
     pub market_force_upload: bool,
     #[serde(default)]
     pub sync_members: bool,
+    #[serde(default)]
+    pub lock_refresh: bool,
 }
 
 impl SyncWakeRequest {
@@ -93,6 +95,7 @@ impl SyncWakeRequest {
         self.market |= other.market;
         self.market_force_upload |= other.market_force_upload;
         self.sync_members |= other.sync_members;
+        self.lock_refresh |= other.lock_refresh;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -104,7 +107,8 @@ impl SyncWakeRequest {
             || self.post
             || self.market
             || self.market_force_upload
-            || self.sync_members)
+            || self.sync_members
+            || self.lock_refresh)
     }
 }
 

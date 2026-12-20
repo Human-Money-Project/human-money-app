@@ -1966,6 +1966,7 @@ mod offline_and_degraded_transfer_tests {
                 used_inodes: 0,
                 max_inodes: 50_000,
                 probed_at_secs: 1,
+                last_passed_at_secs: 1,
                 delegation: Some(crate::sync_client::SyncLockDelegationDto {
                     admin_pub: sk_hex.clone(),
                     lock_pub: sk_hex,

@@ -49,6 +49,7 @@ pub const MARKET_BACKGROUND_INTERVAL: Duration = Duration::from_secs(60 * 60);
 pub const MARKET_UPLOAD_DEBOUNCE: Duration = Duration::from_secs(3);
 
 pub const SYNC_JITTER_FACTOR_BP: u32 = 1000; // +-10%
+pub const LOCK_REFRESH_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
 
 pub(crate) fn jitter_duration(base: Duration, factor_bp: u32) -> Duration {
     use rand::Rng;
@@ -103,6 +104,8 @@ pub(crate) struct CoordinatorSchedule {
     pub next_market_force_upload: bool,
     pub market_deferred_for_wifi: bool,
     pub lock_refresh_done: bool,
+    pub was_online: bool,
+    pub last_lock_refresh_attempt: Option<Instant>,
 }
 
 impl CoordinatorSchedule {
@@ -133,6 +136,8 @@ impl CoordinatorSchedule {
         self.next_market_force_upload = false;
         self.market_deferred_for_wifi = false;
         self.lock_refresh_done = false;
+        self.was_online = false;
+        self.last_lock_refresh_attempt = None;
     }
 
     pub fn clear(&mut self) {
@@ -162,6 +167,8 @@ impl CoordinatorSchedule {
         self.next_market_force_upload = false;
         self.market_deferred_for_wifi = false;
         self.lock_refresh_done = false;
+        self.was_online = false;
+        self.last_lock_refresh_attempt = None;
     }
 
     pub fn compute_post_base_interval(
@@ -383,6 +390,10 @@ impl CoordinatorSchedule {
                 self.next_market_at = Some(now);
             }
         }
+        if wake.lock_refresh {
+            self.lock_refresh_done = false;
+            self.last_lock_refresh_attempt = None;
+        }
     }
 
     /// Computes the earliest wakeup `Instant` across due local/network tasks.
@@ -410,6 +421,12 @@ impl CoordinatorSchedule {
             }
             if let Some(at) = self.next_market_at {
                 earliest = Some(earliest.map_or(at, |e| e.min(at)));
+            }
+            if !self.lock_refresh_done {
+                if let Some(last) = self.last_lock_refresh_attempt {
+                    let retry_at = last + LOCK_REFRESH_RETRY_COOLDOWN;
+                    earliest = Some(earliest.map_or(retry_at, |e| e.min(retry_at)));
+                }
             }
         }
 
@@ -536,6 +553,11 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
             }
         }
         schedule.promote_wifi_deferred(ctrl.is_online, ctrl.is_wifi, now);
+        if !schedule.was_online && ctrl.is_online {
+            schedule.lock_refresh_done = false;
+            schedule.last_lock_refresh_attempt = None;
+        }
+        schedule.was_online = ctrl.is_online;
 
         // 1. WalletSeal check (local check; triggers backup immediately when PendingUpload is detected)
         if schedule.next_seal_at.is_some_and(|t| now >= t) {
@@ -908,15 +930,26 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
             }
         }
 
-        // 6. One-shot per-session Sync-Lock probe refresh & silent offline anchor pre-warm
+        // 6. Sync-Lock probe refresh, silent offline anchor pre-warm & deferred ticket backfill
         let ctrl = state.sync_control_snapshot();
+        let now_lock = Instant::now();
+        let lock_cooldown_elapsed = schedule
+            .last_lock_refresh_attempt
+            .is_none_or(|t| now_lock.saturating_duration_since(t) >= LOCK_REFRESH_RETRY_COOLDOWN);
         if ctrl.is_online
             && !schedule.lock_refresh_done
+            && lock_cooldown_elapsed
             && is_session_active_for_generation(&state, generation)
-            && l2_anchor_service::refresh_lock_servers_for_coordinator(&state).await
         {
-            log::debug!("Per-session lock server refresh completed");
-            schedule.lock_refresh_done = true;
+            schedule.last_lock_refresh_attempt = Some(now_lock);
+            let done = l2_anchor_service::refresh_lock_servers_for_coordinator(&state).await;
+            if is_session_active_for_generation(&state, generation) {
+                let _ = app.emit("humoco://sync-status-updated", serde_json::Value::Null);
+            }
+            if done {
+                log::debug!("Lock server refresh & ticket backfill completed");
+                schedule.lock_refresh_done = true;
+            }
         }
 
         let ctrl = state.sync_control_snapshot();

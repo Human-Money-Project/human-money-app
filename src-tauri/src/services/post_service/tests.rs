@@ -516,6 +516,7 @@ fn build_test_anchor_manifest_and_probe_cache() -> (
                 used_inodes: 0,
                 max_inodes: 50_000,
                 probed_at_secs: 1_760_000_000,
+                last_passed_at_secs: 1_760_000_000,
                 delegation: Some(crate::sync_client::SyncLockDelegationDto {
                     admin_pub: admin_hex,
                     lock_pub: lock_hex,
@@ -7022,7 +7023,9 @@ async fn emergency_qr_rotation_reports_offline_and_allows_clock_backward() {
             ms.write_url = unreachable_url.clone();
             ms.read_url = unreachable_url.clone();
         }
-        state.save_security_policy(&mut s, policy, Some(pw)).unwrap();
+        state
+            .save_security_policy(&mut s, policy, Some(pw))
+            .unwrap();
     }
 
     // Clock jumped backward: last_rotated_at is 1 hour in the future -> must NOT lock out emergency reset.
@@ -7807,8 +7810,7 @@ async fn failed_single_post_ack_clears_cached_etag() {
             Some(password),
         );
         let sync_ctx =
-            crate::services::common::SyncIdentityContext::from_service(&s, Some(password))
-                .unwrap();
+            crate::services::common::SyncIdentityContext::from_service(&s, Some(password)).unwrap();
         (session, sec_pol, own_fe, sync_ctx)
     };
     srv.fail_put_channels
@@ -7914,30 +7916,36 @@ async fn handle_post_receipt_prunes_acked_bundle_from_outgoing_store() {
         now_secs: 1_750_000_005,
     };
     let mut post_state = crate::state::StoredPostState::default();
-    post_state.outbox_entries.push(crate::state::PostOutboxEntry {
-        msg_id: "msg-ack-1".to_string(),
-        recipient_did: bob_did.clone(),
-        tag16_hex: "00112233445566778899aabbccddeeff".to_string(),
-        bundle_id: Some(bundle_id.clone()),
-        message_class: crate::state::OutboxMessageClass::ValueTransfer,
-        entry: humoco_market::PostBoxEntry {
-            ephemeral_pk: [0x01; 32],
-            msg_nonce: [0x02; 24],
-            tag16: [0x03; 16],
-            ciphertext: vec![0x04; humoco_market::POST_BOX_TIERS[0]],
-        },
-        created_at: 1_750_000_000,
-        deposited_server_count: 1,
-        target_open_token_b64: None,
-        target_syncs: Vec::new(),
-    });
+    post_state
+        .outbox_entries
+        .push(crate::state::PostOutboxEntry {
+            msg_id: "msg-ack-1".to_string(),
+            recipient_did: bob_did.clone(),
+            tag16_hex: "00112233445566778899aabbccddeeff".to_string(),
+            bundle_id: Some(bundle_id.clone()),
+            message_class: crate::state::OutboxMessageClass::ValueTransfer,
+            entry: humoco_market::PostBoxEntry {
+                ephemeral_pk: [0x01; 32],
+                msg_nonce: [0x02; 24],
+                tag16: [0x03; 16],
+                ciphertext: vec![0x04; humoco_market::POST_BOX_TIERS[0]],
+            },
+            created_at: 1_750_000_000,
+            deposited_server_count: 1,
+            target_open_token_b64: None,
+            target_syncs: Vec::new(),
+        });
     let mut stats = super::handlers::PostDispatchStats::default();
     assert!(super::handlers::handle_post_receipt(
         &ctx,
         &mut post_state,
         &mut stats
     ));
-    assert!(stats.errors.is_empty(), "unexpected errors: {:?}", stats.errors);
+    assert!(
+        stats.errors.is_empty(),
+        "unexpected errors: {:?}",
+        stats.errors
+    );
     assert!(post_state.outbox_entries.is_empty());
 
     let remaining = {
@@ -7991,7 +7999,10 @@ async fn flush_post_slots_prunes_deposited_control_entry_and_records_tombstone()
         Some(password),
     )
     .await;
-    assert!(outcome.deposited_to >= 1, "control entry must deposit first");
+    assert!(
+        outcome.deposited_to >= 1,
+        "control entry must deposit first"
+    );
     assert!(
         !post_state
             .outbox_entries

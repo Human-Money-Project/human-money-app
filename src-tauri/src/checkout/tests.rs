@@ -1212,6 +1212,7 @@ fn make_signed_probe_for_test(
         used_inodes: 0,
         max_inodes: 50000,
         probed_at_secs: 1_760_000_000,
+        last_passed_at_secs: 1_760_000_000,
         delegation: Some(sync_client::SyncLockDelegationDto {
             admin_pub: admin_hex,
             lock_pub: lock_hex,

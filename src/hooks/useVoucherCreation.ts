@@ -23,6 +23,8 @@ import {
     prefillCreatorFromProfile,
 } from "../utils/profileDisclosure";
 import { APP_EVENTS, useAppEvent } from "../utils/appEvents";
+import { SYNC_STATUS_UPDATED_EVENT } from "../utils/syncEvents";
+import { isSelectableLockServer } from "../utils/voucherProtection";
 import { resolveStandardLocale } from "../utils/standardI18n";
 import {
     getValidityDurationBounds,
@@ -110,6 +112,8 @@ export function useVoucherCreation() {
     const standardParseSeqRef = useRef(0);
     const overviewSeqRef = useRef(0);
     const hasAutoSelectedStandardRef = useRef(false);
+    const hasTriggeredAutoRefreshRef = useRef(false);
+    const latestOverviewParamsRef = useRef<{ standardToml?: string | null; validityDuration?: string | null }>({});
     const validityValueRef = useRef(validityValue);
     validityValueRef.current = validityValue;
     const validityUnitRef = useRef(validityUnit);
@@ -144,8 +148,7 @@ export function useVoucherCreation() {
                     if (!trimmed) return prev;
                     const stillEligible = (res.servers ?? []).some(
                         (s) =>
-                            s.trusted &&
-                            s.status === 'ok' &&
+                            isSelectableLockServer(s) &&
                             s.lockPub?.trim().toLowerCase() === trimmed.toLowerCase(),
                     );
                     return stillEligible ? prev : null;
@@ -167,6 +170,7 @@ export function useVoucherCreation() {
         if (isParsingStandard) return;
         const selectedStd = standards.find((s) => s.id === selectedStandardId);
         if (!selectedStd) {
+            latestOverviewParamsRef.current = {};
             void refreshLockOverview();
             return;
         }
@@ -174,11 +178,49 @@ export function useVoucherCreation() {
         const validityDuration = validateValidityDuration(validityValue, validityUnit, bounds).valid
             ? `P${validityValue}${validityUnit}`
             : null;
-        void refreshLockOverview({
+        const opts = {
             standardToml: selectedStd.content,
             validityDuration,
-        });
+        };
+        latestOverviewParamsRef.current = opts;
+        void refreshLockOverview(opts);
     }, [isParsingStandard, selectedStandardId, standards, parsedStandard, validityValue, validityUnit, refreshLockOverview]);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const handler = () => {
+            const opts = latestOverviewParamsRef.current;
+            void refreshLockOverview(
+                opts.standardToml || opts.validityDuration ? opts : undefined,
+            );
+        };
+        window.addEventListener(SYNC_STATUS_UPDATED_EVENT, handler);
+        return () => window.removeEventListener(SYNC_STATUS_UPDATED_EVENT, handler);
+    }, [refreshLockOverview]);
+
+    useEffect(() => {
+        if (
+            !lockOverview ||
+            hasTriggeredAutoRefreshRef.current ||
+            (lockOverview.readyTrustedCount ?? 0) > 0 ||
+            !(lockOverview.servers ?? []).some(
+                (s) => s.trusted && (s.status === 'unreachable' || s.probedAtSecs === 0),
+            ) ||
+            typeof settingsService?.refreshLockServers !== 'function'
+        ) {
+            return;
+        }
+        hasTriggeredAutoRefreshRef.current = true;
+        void Promise.resolve(settingsService.refreshLockServers())
+            .then(() => {
+                if (!isMountedRef.current) return;
+                const nextOpts = latestOverviewParamsRef.current;
+                void refreshLockOverview(
+                    nextOpts.standardToml || nextOpts.validityDuration ? nextOpts : undefined,
+                );
+            })
+            .catch(() => undefined);
+    }, [lockOverview, refreshLockOverview]);
 
     const refreshStandards = useCallback(async () => {
         try {
@@ -328,7 +370,9 @@ export function useVoucherCreation() {
     }, [forcedTestOnly, nonRedeemable]);
 
     const hasOnlineProtection =
-        (lockOverview?.readyTrustedCount ?? 0) > 0 || Boolean(lockOverview?.hasOfflineCachedAnchor);
+        (lockOverview?.readyTrustedCount ?? 0) > 0 ||
+        Boolean(lockOverview?.hasOfflineCachedAnchor) ||
+        (lockOverview?.servers ?? []).some(isSelectableLockServer);
     const requiresOfflineOnlyConfirm = !hasOnlineProtection;
 
     useEffect(() => {

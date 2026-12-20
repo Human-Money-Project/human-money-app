@@ -20,6 +20,19 @@ pub(crate) struct BoundSingleAnchorSetup {
     pub auth: LockTicketAuth,
     pub allow_pow_tickets: bool,
     pub ticket_pow_bits: u32,
+    pub offline_deferred: bool,
+}
+
+fn is_transient_lock_error(err: &sync_client::SyncClientError) -> bool {
+    matches!(
+        err,
+        sync_client::SyncClientError::Transport(_)
+            | sync_client::SyncClientError::RateLimited { .. }
+            | sync_client::SyncClientError::HttpStatus {
+                status: 408 | 500 | 502 | 503 | 504,
+                ..
+            }
+    )
 }
 
 /// Validates and decodes an optional explicit `selected_lock_pub` (64-char hex Ed25519 key).
@@ -136,6 +149,7 @@ pub(super) fn collect_ordered_candidates_from_cache(
     session: &crate::session::SessionToken,
     req_quarter: u16,
     selected_lock_pub: Option<[u8; 32]>,
+    allow_cached_offline: bool,
     password: Option<&str>,
 ) -> Result<Vec<CandidateWithAuth>, FrontendError> {
     state.with_session_required(
@@ -174,7 +188,7 @@ pub(super) fn collect_ordered_candidates_from_cache(
                 }
             }
 
-            let mut ordered: Vec<(u8, u64, CandidateWithAuth)> = Vec::new();
+            let mut ordered: Vec<(u8, u8, u64, CandidateWithAuth)> = Vec::new();
             for probe in lifecycle.l2_probe_cache.values() {
                 if is_probe_draining_or_revoked(
                     probe,
@@ -192,10 +206,13 @@ pub(super) fn collect_ordered_candidates_from_cache(
                         continue;
                     }
                 }
-                if !probe.passed
-                    || !probe.delegation_valid
-                    || probe.max_retention_quarter < req_quarter
-                {
+                let is_live = probe.passed && probe.delegation_valid;
+                let is_usable = if allow_cached_offline {
+                    is_live || probe.is_cached_offline_eligible()
+                } else {
+                    is_live
+                };
+                if !is_usable || probe.max_retention_quarter < req_quarter {
                     continue;
                 }
                 if lock_admin_trust_override(&policy, &probe.admin_pub)
@@ -222,6 +239,7 @@ pub(super) fn collect_ordered_candidates_from_cache(
                     })
                     .unwrap_or(1);
                 ordered.push((
+                    u8::from(!is_live),
                     prio,
                     probe.latency_ms,
                     CandidateWithAuth {
@@ -235,9 +253,10 @@ pub(super) fn collect_ordered_candidates_from_cache(
             ordered.sort_by(|a, b| {
                 a.0.cmp(&b.0)
                     .then(a.1.cmp(&b.1))
-                    .then_with(|| a.2.server.lock_pub.cmp(&b.2.server.lock_pub))
+                    .then(a.2.cmp(&b.2))
+                    .then_with(|| a.3.server.lock_pub.cmp(&b.3.server.lock_pub))
             });
-            Ok(ordered.into_iter().map(|(_, _, c)| c).collect())
+            Ok(ordered.into_iter().map(|(_, _, _, c)| c).collect())
         },
     )
 }
@@ -251,6 +270,17 @@ async fn gather_ordered_candidates(
     force_reprobe: bool,
     password: Option<&str>,
 ) -> Result<Vec<CandidateWithAuth>, FrontendError> {
+    if !state.sync_control_snapshot().is_online && !force_reprobe {
+        return collect_ordered_candidates_from_cache(
+            state,
+            session,
+            req_quarter,
+            selected_lock_pub,
+            false,
+            password,
+        );
+    }
+
     if force_reprobe {
         probe_known_syncs_for_anchor(state, session, client, password).await?;
         return collect_ordered_candidates_from_cache(
@@ -258,6 +288,7 @@ async fn gather_ordered_candidates(
             session,
             req_quarter,
             selected_lock_pub,
+            false,
             password,
         );
     }
@@ -267,6 +298,7 @@ async fn gather_ordered_candidates(
         session,
         req_quarter,
         selected_lock_pub,
+        false,
         password,
     )?;
     if !cached.is_empty() {
@@ -274,7 +306,14 @@ async fn gather_ordered_candidates(
     }
 
     probe_known_syncs_for_anchor(state, session, client, password).await?;
-    collect_ordered_candidates_from_cache(state, session, req_quarter, selected_lock_pub, password)
+    collect_ordered_candidates_from_cache(
+        state,
+        session,
+        req_quarter,
+        selected_lock_pub,
+        false,
+        password,
+    )
 }
 
 async fn mint_and_register_single_anchor(
@@ -284,7 +323,7 @@ async fn mint_and_register_single_anchor(
     req_quarter: u16,
     candidates: Vec<CandidateWithAuth>,
     password: Option<&str>,
-) -> Result<Option<AssembledSingleAnchor>, FrontendError> {
+) -> Result<(Option<AssembledSingleAnchor>, bool), FrontendError> {
     let issued_at_ms = sync_client::current_unix_timestamp()
         .saturating_mul(1000)
         .max(1);
@@ -307,6 +346,7 @@ async fn mint_and_register_single_anchor(
         },
     )?;
 
+    let mut saw_permanent_rejection = false;
     for cand in candidates {
         let manifest = AnchorManifest {
             server: cand.server.clone(),
@@ -344,11 +384,17 @@ async fn mint_and_register_single_anchor(
                             .map_err(FrontendError::from)
                     },
                 )?;
-                return Ok(Some(AssembledSingleAnchor {
-                    anchor_id: registered,
-                }));
+                return Ok((
+                    Some(AssembledSingleAnchor {
+                        anchor_id: registered,
+                    }),
+                    false,
+                ));
             }
             Err(err) => {
+                if !is_transient_lock_error(&err) {
+                    saw_permanent_rejection = true;
+                }
                 log::debug!(
                     "Single Sync-Lock ticket request failed on {}: {}",
                     cand.server.write_url,
@@ -357,7 +403,67 @@ async fn mint_and_register_single_anchor(
             }
         }
     }
-    Ok(None)
+    Ok((None, saw_permanent_rejection))
+}
+
+fn assemble_deferred_offline_single_anchor(
+    state: &AppState,
+    session: &crate::session::SessionToken,
+    req_quarter: u16,
+    selected_lock_pub: Option<[u8; 32]>,
+    password: Option<&str>,
+) -> Result<Option<AssembledSingleAnchor>, FrontendError> {
+    let offline_candidates = collect_ordered_candidates_from_cache(
+        state,
+        session,
+        req_quarter,
+        selected_lock_pub,
+        true,
+        password,
+    )?;
+    let Some(chosen) = offline_candidates.into_iter().next() else {
+        return Ok(None);
+    };
+    let issued_at_ms = sync_client::current_unix_timestamp()
+        .saturating_mul(1000)
+        .max(1);
+    let anchor_id = state.with_session_required(
+        session,
+        "Wallet session changed before registering offline deferred anchor template",
+        |service| {
+            let (anchor_nonce, creator_root_pub) = service
+                .with_wallet_and_identity(|_, identity| {
+                    let mut nonce = [0u8; 32];
+                    rand::rngs::OsRng.fill_bytes(&mut nonce);
+                    let mig_sk =
+                        human_money_core::services::l2_gateway::derive_anchor_root_signing_key(
+                            identity, &nonce,
+                        )?;
+                    Ok::<_, human_money_core::Error>((nonce, mig_sk.verifying_key().to_bytes()))
+                })
+                .map_err(FrontendError::from)?
+                .map_err(FrontendError::from)?;
+            let manifest = AnchorManifest {
+                server: chosen.server.clone(),
+                creator_root_pub,
+                issued_at_ms,
+                retain_until_quarter: req_quarter,
+            };
+            service
+                .register_l2_anchor_template_with_nonce(
+                    manifest,
+                    Vec::new(),
+                    Some(&anchor_nonce),
+                    password,
+                )
+                .map_err(FrontendError::from)
+        },
+    )?;
+    state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+        lock_refresh: true,
+        ..Default::default()
+    });
+    Ok(Some(AssembledSingleAnchor { anchor_id }))
 }
 
 /// Resolves or mints a single fixed `N = 1` Sync-Lock anchor for an unbound voucher.
@@ -416,18 +522,24 @@ pub(crate) async fn assemble_single_anchor_for_voucher(
             return Ok(Some(AssembledSingleAnchor { anchor_id: aid }));
         }
 
-        if let Some(minted) = mint_and_register_single_anchor(
-            state,
-            session,
-            &client,
-            req_quarter,
-            candidates,
-            password,
-        )
-        .await?
-        {
-            return Ok(Some(minted));
-        }
+        let is_online = state.sync_control_snapshot().is_online;
+        let saw_permanent_rejection = if is_online || force_reprobe {
+            let (minted_opt, rejected) = mint_and_register_single_anchor(
+                state,
+                session,
+                &client,
+                req_quarter,
+                candidates,
+                password,
+            )
+            .await?;
+            if let Some(minted) = minted_opt {
+                return Ok(Some(minted));
+            }
+            rejected
+        } else {
+            false
+        };
 
         if let Some(aid) = state.with_session_required(
             session,
@@ -453,6 +565,18 @@ pub(crate) async fn assemble_single_anchor_for_voucher(
             },
         )? {
             return Ok(Some(AssembledSingleAnchor { anchor_id: aid }));
+        }
+
+        if !saw_permanent_rejection {
+            if let Some(deferred) = assemble_deferred_offline_single_anchor(
+                state,
+                session,
+                req_quarter,
+                Some(target_pk),
+                password,
+            )? {
+                return Ok(Some(deferred));
+            }
         }
 
         return Err(FrontendError::with_code(
@@ -490,12 +614,24 @@ pub(crate) async fn assemble_single_anchor_for_voucher(
         return Ok(Some(AssembledSingleAnchor { anchor_id: aid }));
     }
 
-    if let Some(minted) =
-        mint_and_register_single_anchor(state, session, &client, req_quarter, candidates, password)
-            .await?
-    {
-        return Ok(Some(minted));
-    }
+    let is_online = state.sync_control_snapshot().is_online;
+    let saw_permanent_rejection = if is_online || force_reprobe {
+        let (minted_opt, rejected) = mint_and_register_single_anchor(
+            state,
+            session,
+            &client,
+            req_quarter,
+            candidates,
+            password,
+        )
+        .await?;
+        if let Some(minted) = minted_opt {
+            return Ok(Some(minted));
+        }
+        rejected
+    } else {
+        false
+    };
 
     let offline_reused = state.with_session_required(
         session,
@@ -520,7 +656,19 @@ pub(crate) async fn assemble_single_anchor_for_voucher(
             .map(|(aid, _)| aid))
         },
     )?;
-    Ok(offline_reused.map(|aid| AssembledSingleAnchor { anchor_id: aid }))
+    if let Some(aid) = offline_reused {
+        return Ok(Some(AssembledSingleAnchor { anchor_id: aid }));
+    }
+    if !saw_permanent_rejection {
+        return assemble_deferred_offline_single_anchor(
+            state,
+            session,
+            req_quarter,
+            None,
+            password,
+        );
+    }
+    Ok(None)
 }
 
 /// Assembles a fresh single-server `AnchorManifest` for a guaranteed voucher (`bound_root_slot`).
@@ -538,25 +686,75 @@ pub(crate) async fn assemble_bound_single_anchor_manifest(
     let req_quarter = required_retention_quarter(deletable_ms)?;
     let client = sync_client::create_sync_probe_client();
 
-    let candidates = gather_ordered_candidates(
-        state,
-        session,
-        &client,
-        req_quarter,
-        explicit_lock_pub,
-        force_reprobe,
-        password,
-    )
-    .await?;
-
-    let Some(chosen) = candidates.into_iter().next() else {
-        if explicit_lock_pub.is_some() {
-            return Err(FrontendError::with_code(
-                "error.voucher.selectedLockServerUnavailable",
-                "Selected protection server is unavailable or does not cover voucher lifetime",
-            ));
+    let is_online = state.sync_control_snapshot().is_online;
+    let mut offline_deferred = false;
+    let chosen = if !is_online && !force_reprobe {
+        let fallback = collect_ordered_candidates_from_cache(
+            state,
+            session,
+            req_quarter,
+            explicit_lock_pub,
+            true,
+            password,
+        )?
+        .into_iter()
+        .next();
+        match fallback {
+            Some(cached) => {
+                offline_deferred = true;
+                cached
+            }
+            None => {
+                if explicit_lock_pub.is_some() {
+                    return Err(FrontendError::with_code(
+                        "error.voucher.selectedLockServerUnavailable",
+                        "Selected protection server is unavailable or does not cover voucher lifetime",
+                    ));
+                }
+                return Ok(None);
+            }
         }
-        return Ok(None);
+    } else {
+        let candidates = gather_ordered_candidates(
+            state,
+            session,
+            &client,
+            req_quarter,
+            explicit_lock_pub,
+            force_reprobe,
+            password,
+        )
+        .await?;
+        match candidates.into_iter().next() {
+            Some(live) => live,
+            None => {
+                let fallback = collect_ordered_candidates_from_cache(
+                    state,
+                    session,
+                    req_quarter,
+                    explicit_lock_pub,
+                    true,
+                    password,
+                )?
+                .into_iter()
+                .next();
+                match fallback {
+                    Some(cached) => {
+                        offline_deferred = true;
+                        cached
+                    }
+                    None => {
+                        if explicit_lock_pub.is_some() {
+                            return Err(FrontendError::with_code(
+                                "error.voucher.selectedLockServerUnavailable",
+                                "Selected protection server is unavailable or does not cover voucher lifetime",
+                            ));
+                        }
+                        return Ok(None);
+                    }
+                }
+            }
+        }
     };
 
     let issued_at_ms = sync_client::current_unix_timestamp()
@@ -602,12 +800,20 @@ pub(crate) async fn assemble_bound_single_anchor_manifest(
         },
     )?;
 
+    if offline_deferred {
+        state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+            lock_refresh: true,
+            ..Default::default()
+        });
+    }
+
     Ok(Some(BoundSingleAnchorSetup {
         anchor_id,
         manifest,
         auth: chosen.auth,
         allow_pow_tickets: chosen.allow_pow_tickets,
         ticket_pow_bits: chosen.ticket_pow_bits,
+        offline_deferred,
     }))
 }
 
@@ -639,6 +845,10 @@ pub(crate) async fn fetch_and_register_bound_ticket_for_voucher(
     )
     .await
     else {
+        state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+            lock_refresh: true,
+            ..Default::default()
+        });
         return;
     };
 
@@ -697,6 +907,168 @@ pub(crate) async fn prewarm_offline_anchor_if_missing(
     let _ =
         mint_and_register_single_anchor(state, session, client, req_quarter, candidates, password)
             .await;
+}
+
+/// Fetches missing bound `GenesisTicket`s for creator-owned active/incomplete vouchers
+/// created offline without a ticket. Bounded to 10 vouchers per pass and 5s per fetch.
+/// Returns the number of vouchers that still need a ticket after this pass.
+pub(crate) async fn backfill_missing_genesis_tickets_for_owned_vouchers(
+    state: &AppState,
+    session: &crate::session::SessionToken,
+    client: &reqwest::Client,
+    password: Option<&str>,
+) -> usize {
+    const MAX_BACKFILL_PER_PASS: usize = 10;
+    let plan = state.with_session(session, |service| {
+        let policy = state
+            .get_or_load_security_policy(service, password)
+            .map_err(FrontendError::from)?;
+        let lifecycle = state
+            .get_or_load_internal_lifecycle(service, password)
+            .map_err(FrontendError::from)?;
+        let offenders = state.get_or_load_server_offender_list(service, password)?;
+        let own_desc_opt = state.get_or_load_own_sync_descriptor(service, password)?;
+        let own_sunset_opt = state
+            .get_or_load_own_sync_sunset_at(service, password)
+            .ok()
+            .flatten();
+
+        let pending = service
+            .with_wallet(|w| {
+                let mut seen_anchors = std::collections::HashSet::new();
+                let mut items = Vec::new();
+                for inst in w.voucher_store.vouchers.values() {
+                    if !matches!(
+                        inst.status,
+                        human_money_core::wallet::instance::VoucherStatus::Active
+                            | human_money_core::wallet::instance::VoucherStatus::Incomplete { .. }
+                    ) {
+                        continue;
+                    }
+                    let Some(anchor_id) = inst.voucher.layer2_anchor else {
+                        continue;
+                    };
+                    let anchor_hex = hex::encode(anchor_id);
+                    if !seen_anchors.insert(anchor_hex.clone()) {
+                        continue;
+                    }
+                    if !w.profile.l2_anchor_nonces.contains_key(&anchor_hex) {
+                        continue;
+                    }
+                    let Some(manifest) = w.profile.l2_anchor_manifests.get(&anchor_hex).cloned()
+                    else {
+                        continue;
+                    };
+                    let Some(init_tx) = inst.voucher.transactions.first() else {
+                        continue;
+                    };
+                    let Ok(ds) =
+                        human_money_core::services::l2_gateway::derive_challenge_tag_bytes(init_tx)
+                    else {
+                        continue;
+                    };
+                    let root_slot = human_money_core::humoco_proto::derive_slot(&anchor_id, &ds);
+                    let already_covered = w
+                        .profile
+                        .l2_genesis_tickets
+                        .get(&anchor_hex)
+                        .is_some_and(|tickets| {
+                            tickets.iter().any(|t| {
+                                human_money_core::services::l2_gateway::is_valid_genesis_ticket_for_manifest_and_slots(
+                                    t,
+                                    &anchor_id,
+                                    &manifest,
+                                    &[root_slot],
+                                )
+                            })
+                        });
+                    if already_covered {
+                        continue;
+                    }
+                    items.push((anchor_id, manifest, root_slot));
+                }
+                items
+            })
+            .map_err(FrontendError::from)?;
+
+        let mut deferred_offline_remaining = 0usize;
+        let mut runnable_jobs = Vec::new();
+        for (anchor_id, manifest, root_slot) in pending {
+            let lock_hex = hex::encode(manifest.server.lock_pub);
+            if crate::l2_lifecycle::is_server_key_revoked(
+                &offenders,
+                &manifest.server.lock_pub,
+                Some(&manifest.server.admin_pub),
+            ) {
+                continue;
+            }
+            let Some(probe) = lifecycle.l2_probe_cache.get(&lock_hex) else {
+                continue;
+            };
+            if is_probe_draining_or_revoked(probe, &policy, own_desc_opt.as_ref(), own_sunset_opt) {
+                continue;
+            }
+            if !probe.passed {
+                if probe.is_cached_offline_eligible() {
+                    deferred_offline_remaining += 1;
+                }
+                continue;
+            }
+            if !probe.delegation_valid {
+                continue;
+            }
+            let Ok(Some(auth)) = resolve_ticket_auth_for_server(service, &policy, probe, password)
+            else {
+                continue;
+            };
+            runnable_jobs.push((
+                anchor_id,
+                manifest,
+                root_slot,
+                auth,
+                probe.allow_pow_tickets,
+                probe.ticket_pow_bits,
+            ));
+        }
+        let runnable_total = runnable_jobs.len();
+        Ok::<_, FrontendError>((deferred_offline_remaining, runnable_total, runnable_jobs))
+    });
+
+    let Ok(Some((deferred_offline_remaining, runnable_total, runnable_jobs))) = plan else {
+        return 0;
+    };
+    let mut fetched = 0usize;
+    for (anchor_id, manifest, root_slot, auth, allow_pow, pow_bits) in
+        runnable_jobs.into_iter().take(MAX_BACKFILL_PER_PASS)
+    {
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            fetch_ticket_for_server(
+                client,
+                &manifest.server,
+                anchor_id,
+                manifest.retain_until_quarter,
+                Some(root_slot),
+                auth,
+                allow_pow,
+                pow_bits,
+            ),
+        )
+        .await;
+        if let Ok(Ok(ticket)) = res {
+            if matches!(
+                state.with_session(session, |service| {
+                    service
+                        .register_l2_genesis_tickets(anchor_id, vec![ticket], password)
+                        .map_err(FrontendError::from)
+                }),
+                Ok(Some(_))
+            ) {
+                fetched += 1;
+            }
+        }
+    }
+    deferred_offline_remaining.saturating_add(runnable_total.saturating_sub(fetched))
 }
 
 pub(crate) async fn prewarm_l2_checkout_impl(state: &AppState) -> Result<(), FrontendError> {

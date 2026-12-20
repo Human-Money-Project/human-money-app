@@ -2499,6 +2499,10 @@ fn test_sync_wake_request_is_empty_and_merge_each_flag() {
             sync_members: true,
             ..Default::default()
         },
+        super::SyncWakeRequest {
+            lock_refresh: true,
+            ..Default::default()
+        },
     ];
     for flag_req in single_flags {
         assert!(
@@ -2532,6 +2536,7 @@ fn test_sync_wake_request_is_empty_and_merge_each_flag() {
             market: true,
             market_force_upload: true,
             sync_members: true,
+            lock_refresh: true,
         }
     );
 
@@ -4334,8 +4339,7 @@ fn apply_revocation_notice_preserves_slot_id_only_on_same_drop_pub() {
         2500
     ));
     assert_eq!(
-        ab_diff.contacts["did:key:zDiff"].syncs[0].slot_id,
-        None,
+        ab_diff.contacts["did:key:zDiff"].syncs[0].slot_id, None,
         "different-drop_pub relocation must clear slot_id"
     );
 }

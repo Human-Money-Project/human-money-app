@@ -274,6 +274,7 @@ pub async fn probe_lock_server(
         max_entries_per_bucket: None,
         max_entries_per_bound_bucket: None,
         probed_at_secs: now_secs,
+        last_passed_at_secs: 0,
         delegation: None,
         sunset_at: None,
         error: None,
@@ -374,24 +375,40 @@ pub async fn probe_lock_server(
         failed.delegation = delegation;
     }
 
-    failed.waf_probe_passed = run_waf_lock_probe(client, &clean_write_url, &lock_pub).await;
-    failed.selftest_passed = run_selftest_probe(
-        client,
-        &clean_write_url,
-        &lock_pub,
-        lock_info.selftest.as_ref(),
-    )
-    .await;
-
-    if failed.delegation_valid {
-        failed.key_leak_safe = run_key_leak_probe(client, &failed.read_url).await;
-    }
+    let (waf_probe_passed, selftest_passed, key_leak_safe) = if failed.delegation_valid {
+        tokio::join!(
+            run_waf_lock_probe(client, &clean_write_url, &lock_pub),
+            run_selftest_probe(
+                client,
+                &clean_write_url,
+                &lock_pub,
+                lock_info.selftest.as_ref(),
+            ),
+            run_key_leak_probe(client, &failed.read_url),
+        )
+    } else {
+        let (waf, st) = tokio::join!(
+            run_waf_lock_probe(client, &clean_write_url, &lock_pub),
+            run_selftest_probe(
+                client,
+                &clean_write_url,
+                &lock_pub,
+                lock_info.selftest.as_ref(),
+            ),
+        );
+        (waf, st, false)
+    };
+    failed.waf_probe_passed = waf_probe_passed;
+    failed.selftest_passed = selftest_passed;
+    failed.key_leak_safe = key_leak_safe;
 
     failed.passed = failed.delegation_valid
         && failed.waf_probe_passed
         && failed.selftest_passed
         && failed.key_leak_safe;
-    if !failed.passed {
+    if failed.passed {
+        failed.last_passed_at_secs = now_secs.max(1);
+    } else {
         failed.error = Some(format!(
             "Lock server probe failed (delegation={}, waf_probe={}, selftest={}, key_leak_safe={})",
             failed.delegation_valid,

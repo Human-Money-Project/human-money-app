@@ -27,7 +27,7 @@ export interface LockServerItemDto {
     adminPub: string;
     lockPub: string;
     source: 'own' | 'circle' | 'public' | 'cache' | string;
-    status: 'ok' | 'unreachable' | 'no_lock' | 'unverified' | 'retention_too_short' | string;
+    status: 'ok' | 'cached_offline' | 'unreachable' | 'no_lock' | 'unverified' | 'retention_too_short' | string;
     trusted: boolean;
     allowPowTickets: boolean;
     maxRetentionQuarter: number;

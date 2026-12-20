@@ -505,6 +505,7 @@ mod tests {
             max_entries_per_bucket: None,
             max_entries_per_bound_bucket: None,
             probed_at_secs: issued_at,
+            last_passed_at_secs: issued_at,
             delegation: Some(del),
             sunset_at: None,
             error: None,

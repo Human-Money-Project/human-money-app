@@ -216,6 +216,7 @@ pub(super) async fn verify_and_cache_static_read_locator(
         used_inodes: lock_info.used_inodes,
         max_inodes: lock_info.max_inodes,
         probed_at_secs: sync_client::current_unix_timestamp(),
+        last_passed_at_secs: 0,
         delegation: Some(del),
         sunset_at: rev_sunset_at,
         error: None,

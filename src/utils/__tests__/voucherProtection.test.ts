@@ -187,6 +187,42 @@ describe('voucherProtection helpers', () => {
                 lockOverview: cachedOverview,
             }),
         ).toEqual({ kind: 'online_postbox', mode: 'cached', host: null });
+
+        const cachedOfflineServerOverview: LockProtectionOverviewDto = {
+            status: 'degraded',
+            readyTrustedCount: 0,
+            servers: [
+                {
+                    writeUrl: 'https://offline-postbox.example/sync.php',
+                    readUrl: 'https://offline-postbox.example/d',
+                    adminPub: 'aa'.repeat(32),
+                    lockPub: 'bb'.repeat(32),
+                    source: 'public',
+                    status: 'cached_offline',
+                    trusted: true,
+                    allowPowTickets: false,
+                    maxRetentionQuarter: 8250,
+                    probedAtSecs: 1_760_000_000,
+                },
+            ],
+            hasOfflineCachedAnchor: true,
+            expectedLockPub: 'bb'.repeat(32),
+            expectedSource: 'cached',
+            unresolvedIntentsCount: 0,
+            pendingRestoreReconciliation: false,
+        };
+
+        expect(
+            resolveCreationProtectionPreview({
+                allowOfflineOnly: false,
+                lockOverview: cachedOfflineServerOverview,
+                selectedLockPub: 'bb'.repeat(32),
+            }),
+        ).toEqual({
+            kind: 'online_postbox',
+            mode: 'cached',
+            host: 'offline-postbox.example',
+        });
     });
 
     it('classifies selected vouchers (including test vouchers) as none, all_offline, or mixed_with_offline', () => {

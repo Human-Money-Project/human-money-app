@@ -90,8 +90,7 @@ pub(crate) async fn create_new_voucher_impl(
             required_signatures: data.required_signatures,
         };
 
-        let auto_anchor_plan_opt = if explicit_anchor_bytes.is_none()
-            && !data.explicit_offline_only
+        let auto_anchor_plan_opt = if explicit_anchor_bytes.is_none() && !data.explicit_offline_only
         {
             let is_cosigned = v_data.required_signatures.values().any(|&c| c > 0)
                 || verified_standard
@@ -175,10 +174,7 @@ pub(crate) async fn create_new_voucher_impl(
         voucher_data.layer2_anchor = None;
     }
 
-    if anchor_bytes.is_none()
-        && !data.allow_offline_only
-        && !data.explicit_offline_only
-    {
+    if anchor_bytes.is_none() && !data.allow_offline_only && !data.explicit_offline_only {
         return Err(FrontendError::with_code(
             "error.voucher.l2AnchorUnavailable",
             "Online double-spend protection could not be established for this voucher.",
@@ -311,10 +307,12 @@ pub(crate) async fn create_new_voucher_impl(
     )?;
 
     if let (Some(setup), Some(init_t_id)) = (bound_single_setup, init_t_id_opt) {
-        crate::services::l2_anchor_service::fetch_and_register_bound_ticket_for_voucher(
-            state, &session, setup, &init_t_id, pw,
-        )
-        .await;
+        if !setup.offline_deferred {
+            crate::services::l2_anchor_service::fetch_and_register_bound_ticket_for_voucher(
+                state, &session, setup, &init_t_id, pw,
+            )
+            .await;
+        }
     }
 
     Ok(details_res)
@@ -792,6 +790,7 @@ pub(crate) async fn create_detached_signature_response_bundle_impl(
                         max_entries_per_bucket: None,
                         max_entries_per_bound_bucket: None,
                         probed_at_secs: now_secs,
+                        last_passed_at_secs: now_secs,
                         delegation: None,
                         sunset_at: None,
                         error: None,
@@ -1362,6 +1361,7 @@ mod tests {
                 used_inodes: 0,
                 max_inodes: 50_000,
                 probed_at_secs: issued_at,
+                last_passed_at_secs: issued_at,
                 delegation: Some(del),
                 sunset_at: None,
                 error: None,
@@ -3398,8 +3398,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_voucher_gets_l2_sync_lock_anchor_with_p7d_retention_and_fails_closed_without_server()
-    {
+    async fn test_voucher_gets_l2_sync_lock_anchor_with_p7d_retention_and_fails_closed_without_server(
+    ) {
         let pw = "pw-test-voucher-l2";
         let (dir_guard, mut svc, _, creator_id, _) =
             setup_creator_and_guarantor("vouchers_test_l2_p7d", pw);
@@ -3481,10 +3481,9 @@ mod tests {
             Some("test-postbox.example")
         );
 
-        let valid_until_dt =
-            chrono::DateTime::parse_from_rfc3339(&created.voucher.valid_until)
-                .unwrap()
-                .with_timezone(&chrono::Utc);
+        let valid_until_dt = chrono::DateTime::parse_from_rfc3339(&created.voucher.valid_until)
+            .unwrap()
+            .with_timezone(&chrono::Utc);
         let deletable_dt = chrono::DateTime::parse_from_rfc3339(
             created.voucher.transactions[0]
                 .deletable_at

@@ -60,6 +60,18 @@ function extractHost(writeUrl: string): string {
 }
 
 /**
+ * Checks whether a lock server can be selected for voucher creation (live `ok` or previously
+ * fully verified `cached_offline`).
+ */
+export function isSelectableLockServer(server: LockServerItemDto): boolean {
+    return (
+        server.trusted &&
+        (server.status === 'ok' || server.status === 'cached_offline') &&
+        Boolean(server.lockPub?.trim())
+    );
+}
+
+/**
  * Shared protection preview used by both the voucher creation form and its confirmation modal.
  */
 export function resolveCreationProtectionPreview(input: {
@@ -70,8 +82,11 @@ export function resolveCreationProtectionPreview(input: {
     const lockOverview = input.lockOverview ?? null;
     const hasLiveOnline = (lockOverview?.readyTrustedCount ?? 0) > 0;
     const hasOfflineCached = Boolean(lockOverview?.hasOfflineCachedAnchor);
+    const selectableTrustedServers: LockServerItemDto[] = (lockOverview?.servers ?? []).filter(
+        isSelectableLockServer,
+    );
 
-    if (!hasLiveOnline && !hasOfflineCached) {
+    if (!hasLiveOnline && !hasOfflineCached && selectableTrustedServers.length === 0) {
         return { kind: 'offline_only', reason: 'no_service' };
     }
 
@@ -79,16 +94,13 @@ export function resolveCreationProtectionPreview(input: {
         return { kind: 'offline_only', reason: 'manual_choice' };
     }
 
-    const readyTrustedServers: LockServerItemDto[] = (lockOverview?.servers ?? []).filter(
-        (s) => s.trusted && s.status === 'ok' && Boolean(s.lockPub?.trim()),
-    );
     const activeTargetPub =
         input.selectedLockPub?.trim() ||
         lockOverview?.expectedLockPub?.trim() ||
-        readyTrustedServers[0]?.lockPub?.trim() ||
+        selectableTrustedServers[0]?.lockPub?.trim() ||
         null;
     const selectedServer = activeTargetPub
-        ? (readyTrustedServers.find(
+        ? (selectableTrustedServers.find(
               (s) => s.lockPub.toLowerCase() === activeTargetPub.toLowerCase(),
           ) ?? null)
         : null;
@@ -96,7 +108,7 @@ export function resolveCreationProtectionPreview(input: {
     if (selectedServer) {
         return {
             kind: 'online_postbox',
-            mode: 'live',
+            mode: selectedServer.status === 'cached_offline' ? 'cached' : 'live',
             host: extractHost(selectedServer.writeUrl),
         };
     }

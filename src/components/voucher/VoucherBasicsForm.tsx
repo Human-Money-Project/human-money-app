@@ -11,6 +11,7 @@ import { Disclosure } from "../ui/Disclosure";
 import { VoucherStandardInfo, VoucherStandardDefinition, LockProtectionOverviewDto, LockServerItemDto } from "../../types";
 import { getStandardShortSummary } from "../../hooks/useVoucherCreation";
 import { translateSignatureRole } from "../../utils/signatureHints";
+import { isSelectableLockServer } from "../../utils/voucherProtection";
 import { formatIsoDuration } from "../../utils/standardI18n";
 import {
     getUnitInputBounds,
@@ -242,9 +243,17 @@ export function VoucherBasicsForm({
     const hasRetentionTooShortTrustedPostbox =
         !hasLiveOnline &&
         (lockOverview?.servers ?? []).some((s) => s.trusted && s.status === 'retention_too_short');
+    const hasUnverifiedTrustedPostbox =
+        !hasLiveOnline &&
+        (lockOverview?.servers ?? []).some((s) => s.trusted && s.status === 'unverified');
+    const hasNoLockTrustedPostbox =
+        !hasLiveOnline &&
+        (lockOverview?.servers ?? []).some((s) => s.trusted && s.status === 'no_lock');
     const readyTrustedServers: LockServerItemDto[] = (lockOverview?.servers ?? []).filter(
-        (s) => s.trusted && s.status === 'ok' && Boolean(s.lockPub?.trim())
+        isSelectableLockServer,
     );
+    const hasOnlineSelectable =
+        hasLiveOnline || hasOfflineCached || readyTrustedServers.length > 0;
     const activeTargetPub =
         selectedLockPub?.trim() ||
         lockOverview?.expectedLockPub?.trim() ||
@@ -256,6 +265,7 @@ export function VoucherBasicsForm({
                   (s) => s.lockPub.toLowerCase() === activeTargetPub.toLowerCase()
               ) ?? null)
             : null;
+    const isSelectedCachedOffline = effectiveSelectedServer?.status === 'cached_offline';
     const requiresCosignatures =
         minGuarantors > 0 || Object.values(requiredSignatures).some((count) => count > 0);
     const onlyOwnServersSelectedForCosigned =
@@ -268,18 +278,18 @@ export function VoucherBasicsForm({
         : null;
 
     const anchorSelectorSection = (
-        hasLiveOnline || hasOfflineCached ? (
+        hasOnlineSelectable ? (
             <div className="space-y-2 p-4 rounded-3xl border border-theme-subtle bg-white/70">
                 <div
                     data-testid="voucher-auto-lock-notice"
                     className={`rounded-xl p-2.5 border flex items-center justify-between gap-2 text-[11px] font-medium ${
-                        allowOfflineOnly
+                        allowOfflineOnly || isSelectedCachedOffline || !hasLiveOnline
                             ? 'text-amber-900 bg-amber-50 border-amber-200'
                             : 'text-emerald-900 bg-emerald-50 border-emerald-200'
                     }`}
                 >
                     <div className="flex items-center gap-2 min-w-0">
-                        {allowOfflineOnly ? (
+                        {allowOfflineOnly || isSelectedCachedOffline || !hasLiveOnline ? (
                             <WifiOff size={14} className="shrink-0 text-amber-600" />
                         ) : (
                             <ShieldCheck size={14} className="shrink-0 text-emerald-600" />
@@ -291,10 +301,16 @@ export function VoucherBasicsForm({
                                       'Online protection: None (offline-only)'
                                   )
                                 : selectedHost
-                                  ? t('voucher.basics.l2SelectedSingleLine', {
-                                        service: selectedHost,
-                                        defaultValue: 'Online protection: {{service}}',
-                                    })
+                                  ? isSelectedCachedOffline
+                                      ? t('voucher.basics.l2SelectedSingleLineCached', {
+                                            service: selectedHost,
+                                            defaultValue:
+                                                'Online protection: {{service}} (saved offline)',
+                                        })
+                                      : t('voucher.basics.l2SelectedSingleLine', {
+                                            service: selectedHost,
+                                            defaultValue: 'Online protection: {{service}}',
+                                        })
                                   : hasLiveOnline
                                     ? t(
                                           'voucher.basics.l2AutoProtectedLive',
@@ -329,6 +345,13 @@ export function VoucherBasicsForm({
                         className="text-[11px] text-amber-900 leading-snug px-1 font-medium"
                     >
                         {t('voucher.basics.l2ManualOfflineHint')}
+                    </p>
+                ) : isSelectedCachedOffline || !hasLiveOnline ? (
+                    <p
+                        data-testid="voucher-l2-cached-offline-hint"
+                        className="text-[11px] text-amber-900 leading-snug px-1 font-medium"
+                    >
+                        {t('voucher.basics.l2CachedOfflineHint')}
                     </p>
                 ) : (
                     <p
@@ -416,6 +439,11 @@ export function VoucherBasicsForm({
                                             <span className="font-semibold text-theme-primary truncate">
                                                 {extractServerHost(server.writeUrl)}
                                             </span>
+                                            {server.status === 'cached_offline' && (
+                                                <span className="shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                                                    {t('voucher.basics.l2SourceOfflineBadge', 'Offline')}
+                                                </span>
+                                            )}
                                         </span>
                                         <span className="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-700">
                                             {server.source === 'own'
@@ -511,27 +539,39 @@ export function VoucherBasicsForm({
                                 <p className="font-bold leading-snug">
                                     {hasRetentionTooShortTrustedPostbox
                                         ? t('voucher.basics.l2AnchorRetentionTooShortTitle')
-                                        : hasConfiguredTrustedPostbox
-                                            ? t('voucher.basics.l2AnchorUnreachableTitle')
-                                            : t('voucher.basics.l2AnchorOfflineOnlyTitle')}
+                                        : hasUnverifiedTrustedPostbox
+                                            ? t('voucher.basics.l2AnchorUnverifiedTitle')
+                                            : hasNoLockTrustedPostbox
+                                                ? t('voucher.basics.l2AnchorNoLockTitle')
+                                                : hasConfiguredTrustedPostbox
+                                                    ? t('voucher.basics.l2AnchorUnreachableTitle')
+                                                    : t('voucher.basics.l2AnchorOfflineOnlyTitle')}
                                 </p>
                                 <Advanced
                                     fallback={
                                         <p className="font-medium leading-relaxed">
                                             {hasRetentionTooShortTrustedPostbox
                                                 ? t('voucher.basics.l2AnchorRetentionTooShortSimple')
-                                                : hasConfiguredTrustedPostbox
-                                                    ? t('voucher.basics.l2AnchorUnreachableSimple')
-                                                    : t('voucher.basics.l2AnchorOfflineOnlySimple')}
+                                                : hasUnverifiedTrustedPostbox
+                                                    ? t('voucher.basics.l2AnchorUnverifiedSimple')
+                                                    : hasNoLockTrustedPostbox
+                                                        ? t('voucher.basics.l2AnchorNoLockSimple')
+                                                        : hasConfiguredTrustedPostbox
+                                                            ? t('voucher.basics.l2AnchorUnreachableSimple')
+                                                            : t('voucher.basics.l2AnchorOfflineOnlySimple')}
                                         </p>
                                     }
                                 >
                                     <p className="font-medium leading-relaxed">
                                         {hasRetentionTooShortTrustedPostbox
                                             ? t('voucher.basics.l2AnchorRetentionTooShortSimple')
-                                            : hasConfiguredTrustedPostbox
-                                                ? t('voucher.basics.l2AnchorUnreachableSimple')
-                                                : t('voucher.basics.l2AnchorOfflineOnlyWarning')}
+                                            : hasUnverifiedTrustedPostbox
+                                                ? t('voucher.basics.l2AnchorUnverifiedSimple')
+                                                : hasNoLockTrustedPostbox
+                                                    ? t('voucher.basics.l2AnchorNoLockSimple')
+                                                    : hasConfiguredTrustedPostbox
+                                                        ? t('voucher.basics.l2AnchorUnreachableSimple')
+                                                        : t('voucher.basics.l2AnchorOfflineOnlyWarning')}
                                     </p>
                                 </Advanced>
                                 {requiresCosignatures && (

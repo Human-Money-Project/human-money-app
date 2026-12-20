@@ -581,9 +581,7 @@ pub async fn start_background_pow_connect_impl(
 ) -> Result<FrontendSyncConnectStatus, FrontendError> {
     let auth = state.authorize_session(crate::state::RequiredAccess::Full, password.as_deref())?;
     let expected_generation = auth.generation();
-    let worker_pw = auth
-        .pw()
-        .map(|s| zeroize::Zeroizing::new(s.to_string()));
+    let worker_pw = auth.pw().map(|s| zeroize::Zeroizing::new(s.to_string()));
     let id_ctx = state.with_session_required(
         &auth.token,
         "Active wallet session changed before background sync connection",
@@ -651,6 +649,7 @@ pub async fn start_background_pow_connect_impl(
                         market: true,
                         post: true,
                         sync_backup: true,
+                        lock_refresh: true,
                         ..Default::default()
                     });
                     let _ = app.emit("humoco://sync-status-updated", serde_json::Value::Null);
@@ -918,7 +917,9 @@ struct SyncConnectAttemptGuard<'a> {
 impl Drop for SyncConnectAttemptGuard<'_> {
     fn drop(&mut self) {
         let snap = self.state.get_sync_connect_status();
-        let _ = self.state.finish_sync_connect_job(self.job_id, &self.token, snap);
+        let _ = self
+            .state
+            .finish_sync_connect_job(self.job_id, &self.token, snap);
     }
 }
 
@@ -934,8 +935,7 @@ pub(crate) async fn connect_sync_candidates_impl(
     let auth = state.authorize_session(crate::state::RequiredAccess::Full, password.as_deref())?;
     let expected_generation = auth.generation();
     let pw = auth.pw().map(str::to_string);
-    let (job_id, cancel_flag) =
-        state.begin_sync_connect_job(FrontendSyncConnectStatus::default());
+    let (job_id, cancel_flag) = state.begin_sync_connect_job(FrontendSyncConnectStatus::default());
     let _attempt_guard = SyncConnectAttemptGuard {
         state,
         job_id,
@@ -1159,6 +1159,7 @@ async fn connect_sync_candidates_ordered(
                     market: true,
                     post: true,
                     sync_backup: true,
+                    lock_refresh: true,
                     ..Default::default()
                 });
                 return Ok(saved);
@@ -1225,6 +1226,7 @@ async fn connect_sync_candidates_ordered(
                     market: true,
                     post: true,
                     sync_backup: true,
+                    lock_refresh: true,
                     ..Default::default()
                 });
                 return Ok(saved);
@@ -1843,7 +1845,8 @@ mod tests {
                 pow_difficulty_bits: Some(POW_HARD_REJECT_BITS),
             }),
         };
-        let (gates, bits) = crate::services::sync_engine::channel_reader::usable_registration_gates(&info);
+        let (gates, bits) =
+            crate::services::sync_engine::channel_reader::usable_registration_gates(&info);
         assert_eq!(gates, vec!["email".to_string(), "code".to_string()]);
         assert_eq!(bits, Some(POW_HARD_REJECT_BITS));
     }
@@ -1878,7 +1881,10 @@ mod tests {
 
         // Explicit cancel marks job2 token
         let cancelled = state.cancel_active_sync_connect();
-        assert_eq!(cancelled.as_ref().map(|s| s.phase.as_str()), Some("cancelled"));
+        assert_eq!(
+            cancelled.as_ref().map(|s| s.phase.as_str()),
+            Some("cancelled")
+        );
         assert!(tok2.load(Ordering::SeqCst));
 
         // Logout reset clears status back to idle

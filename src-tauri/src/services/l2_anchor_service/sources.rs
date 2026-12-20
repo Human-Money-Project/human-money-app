@@ -422,11 +422,9 @@ pub(super) fn estimate_deletable_ms(
     } else {
         human_money_core::DEFAULT_L2_HISTORY_RETENTION
     };
-    let deletable_dt = human_money_core::services::utils::add_iso8601_duration(
-        valid_until_dt,
-        retention,
-    )
-    .unwrap_or(valid_until_dt);
+    let deletable_dt =
+        human_money_core::services::utils::add_iso8601_duration(valid_until_dt, retention)
+            .unwrap_or(valid_until_dt);
     u64::try_from(deletable_dt.timestamp_millis().max(0)).unwrap_or(fallback_ms)
 }
 
@@ -494,6 +492,7 @@ pub(super) fn select_expected_candidates_from_lifecycle(
     offenders: &humoco_wot::ServerOffenderList,
     sources: &[KnownSyncSource],
     req_quarter: u16,
+    allow_cached_offline: bool,
     password: Option<&str>,
 ) -> Result<Vec<(ServerEntry, FrontendLockServerProbeResult)>, FrontendError> {
     let own_desc_opt = state.get_or_load_own_sync_descriptor(service, password)?;
@@ -520,9 +519,13 @@ pub(super) fn select_expected_candidates_from_lifecycle(
     let mut entries: Vec<(u8, u64, ServerEntry, FrontendLockServerProbeResult)> = Vec::new();
     for probe in lifecycle.l2_probe_cache.values() {
         let trust_override = lock_admin_trust_override(policy, &probe.admin_pub);
+        let probe_usable = if allow_cached_offline {
+            (probe.passed && probe.delegation_valid) || probe.is_cached_offline_eligible()
+        } else {
+            probe.passed && probe.delegation_valid
+        };
         if is_probe_draining_or_revoked(probe, policy, own_desc_opt.as_ref(), own_sunset_opt)
-            || !probe.passed
-            || !probe.delegation_valid
+            || !probe_usable
             || probe.max_retention_quarter < req_quarter
             || trust_override == LockAdminTrustOverride::ExplicitlyDistrusted
         {

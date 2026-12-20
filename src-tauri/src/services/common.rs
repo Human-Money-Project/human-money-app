@@ -400,6 +400,9 @@ pub(crate) fn upsert_verified_lock_probe(
         .min(human_money_core::humoco_proto::crypto::MAX_LOCK_POW_BITS);
 
     let Some(existing) = cache.get_mut(&lock_key) else {
+        if probe.passed && probe.last_passed_at_secs == 0 {
+            probe.last_passed_at_secs = probe.probed_at_secs.max(1);
+        }
         cache.insert(lock_key, probe);
         return true;
     };
@@ -419,6 +422,21 @@ pub(crate) fn upsert_verified_lock_probe(
         incoming_del_valid
             || (!probe.delegation_valid && probe.probed_at_secs >= existing.probed_at_secs)
     };
+
+    let server_responded_with_failure = !probe.passed
+        && (!probe.read_url.trim().is_empty()
+            || !probe.drop_pub.trim().is_empty()
+            || probe.sunset_at.is_some()
+            || probe.error.as_deref().is_some_and(|e| {
+                let lower = e.to_ascii_lowercase();
+                lower.contains("revoked")
+                    || lower.contains("not enabled")
+                    || [
+                        "http 400", "http 401", "http 403", "http 404", "http 410", "http 422",
+                    ]
+                    .iter()
+                    .any(|code| lower.contains(code))
+            }));
 
     if update_delegation {
         if !probe.write_url.trim().is_empty() {
@@ -467,7 +485,14 @@ pub(crate) fn upsert_verified_lock_probe(
         }
         existing.probed_at_secs = probe.probed_at_secs;
         existing.sunset_at = probe.sunset_at;
-        existing.error = probe.error;
+        existing.error = probe.error.clone();
+        if probe.passed {
+            existing.last_passed_at_secs = existing
+                .last_passed_at_secs
+                .max(probe.last_passed_at_secs.max(probe.probed_at_secs.max(1)));
+        } else if server_responded_with_failure {
+            existing.last_passed_at_secs = 0;
+        }
     }
 
     *existing != before
@@ -970,6 +995,7 @@ mod tests {
             used_inodes: 1,
             max_inodes: 100,
             probed_at_secs,
+            last_passed_at_secs: 0,
             delegation,
             sunset_at: None,
             error: None,

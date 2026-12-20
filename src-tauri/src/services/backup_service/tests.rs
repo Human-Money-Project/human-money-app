@@ -601,7 +601,13 @@ fn test_compute_backup_status_dto_combined() {
 
     // 1. Not configured
     let dto = super::compute_backup_status_dto(
-        &policy, &lifecycle, false, false, false, Some("h1"), None,
+        &policy,
+        &lifecycle,
+        false,
+        false,
+        false,
+        Some("h1"),
+        None,
     );
     assert_eq!(dto.status, "notConfigured");
     assert_eq!(dto.backup_mode, "none");
@@ -613,7 +619,13 @@ fn test_compute_backup_status_dto_combined() {
     lifecycle.last_sync_backup_at = Some(chrono::Utc::now().to_rfc3339());
     lifecycle.backup_dirty = false;
     let dto_ghost = super::compute_backup_status_dto(
-        &policy, &lifecycle, false, false, false, Some("h1"), None,
+        &policy,
+        &lifecycle,
+        false,
+        false,
+        false,
+        Some("h1"),
+        None,
     );
     assert!(!dto_ghost.has_authorized_sync_backup_target);
     assert_eq!(dto_ghost.backup_mode, "none");
@@ -657,7 +669,8 @@ fn test_compute_backup_status_dto_combined() {
     );
 
     // 3c. Outdated (> 14 days) overrides pending dirty changes when no explicit error code is set
-    lifecycle.last_sync_backup_at = Some((chrono::Utc::now() - chrono::Duration::days(15)).to_rfc3339());
+    lifecycle.last_sync_backup_at =
+        Some((chrono::Utc::now() - chrono::Duration::days(15)).to_rfc3339());
     let dto_outdated_dirty =
         super::compute_backup_status_dto(&policy, &lifecycle, true, false, false, Some("h1"), None);
     assert_eq!(dto_outdated_dirty.status, "outdated");
@@ -675,7 +688,13 @@ fn test_compute_backup_status_dto_combined() {
     policy.backup_sync_folder = Some("/non/existent/path/for/humoco/test".to_string());
     policy.sync_backup_enabled = false;
     let dto = super::compute_backup_status_dto(
-        &policy, &lifecycle, false, false, false, Some("h1"), None,
+        &policy,
+        &lifecycle,
+        false,
+        false,
+        false,
+        Some("h1"),
+        None,
     );
     assert_eq!(dto.status, "disconnected");
     assert_eq!(dto.backup_mode, "localFolder");
@@ -685,17 +704,15 @@ fn test_compute_backup_status_dto_combined() {
     policy.backup_sync_folder = Some(temp_dir.0.to_string_lossy().into_owned());
     lifecycle.last_backup_at = Some(chrono::Utc::now().to_rfc3339());
     lifecycle.last_local_backup_seal_hash = Some("h1".to_string());
-    let dto_local = super::compute_backup_status_dto(
-        &policy, &lifecycle, false, true, false, Some("h1"), None,
-    );
+    let dto_local =
+        super::compute_backup_status_dto(&policy, &lifecycle, false, true, false, Some("h1"), None);
     assert_eq!(dto_local.status, "ok");
     assert_eq!(dto_local.backup_mode, "localFolder");
     assert!(!dto_local.has_unsaved_changes);
 
     // 6b. Local folder becomes pending immediately after seal hash advances
-    let dto_local_dirty = super::compute_backup_status_dto(
-        &policy, &lifecycle, false, true, false, Some("h2"), None,
-    );
+    let dto_local_dirty =
+        super::compute_backup_status_dto(&policy, &lifecycle, false, true, false, Some("h2"), None);
     assert_eq!(dto_local_dirty.status, "pending");
     assert!(dto_local_dirty.has_unsaved_changes);
 }
@@ -1403,6 +1420,7 @@ async fn setup_authorized_backup_mirror(
                         used_inodes: 0,
                         max_inodes: 1000,
                         probed_at_secs: 1_760_000_000,
+                        last_passed_at_secs: 1_760_000_000,
                         delegation: None,
                         sunset_at: None,
                         error: None,
@@ -3958,6 +3976,7 @@ async fn setup_unreachable_anchored_wallet(
                 max_entries_per_bucket: None,
                 max_entries_per_bound_bucket: None,
                 probed_at_secs: 1_760_000_000,
+                last_passed_at_secs: 1_760_000_000,
                 delegation: Some(crate::sync_client::SyncLockDelegationDto {
                     admin_pub,
                     lock_pub,
@@ -4513,6 +4532,7 @@ async fn setup_post_gc_and_fresh_anchored_wallet(pw: &str) -> PostGcSetup {
                 max_entries_per_bucket: None,
                 max_entries_per_bound_bucket: None,
                 probed_at_secs: 1_760_000_000,
+                last_passed_at_secs: 1_760_000_000,
                 delegation: Some(crate::sync_client::SyncLockDelegationDto {
                     admin_pub,
                     lock_pub,

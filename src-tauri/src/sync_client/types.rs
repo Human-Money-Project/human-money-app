@@ -371,6 +371,8 @@ pub struct FrontendLockServerProbeResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_entries_per_bound_bucket: Option<u32>,
     pub probed_at_secs: u64,
+    #[serde(default)]
+    pub last_passed_at_secs: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation: Option<SyncLockDelegationDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -379,6 +381,14 @@ pub struct FrontendLockServerProbeResult {
 }
 
 impl FrontendLockServerProbeResult {
+    pub fn is_cached_offline_eligible(&self) -> bool {
+        !self.passed
+            && self.delegation_valid
+            && self.last_passed_at_secs > 0
+            && self.sunset_at.is_none()
+            && self.to_server_entry().is_some()
+    }
+
     pub fn to_server_entry(&self) -> Option<ServerEntry> {
         if !self.delegation_valid {
             return None;
@@ -638,6 +648,7 @@ mod to_server_entry_tests {
             used_inodes: 0,
             max_inodes: 50_000,
             probed_at_secs: 1_760_000_000,
+            last_passed_at_secs: 1_760_000_000,
             delegation: Some(del.clone()),
             sunset_at: None,
             error: None,

@@ -740,6 +740,102 @@ describe('VoucherBasicsForm', () => {
         expect(screen.getByTestId('voucher-setup-postbox-btn')).toHaveTextContent(/Check postbox|Online-Postfach prüfen/i);
     });
 
+    it('distinguishes unverified and no_lock postboxes from unreachable, and allows selecting cached_offline postbox', () => {
+        const baseServer = {
+            lockPub: '11'.repeat(32),
+            adminPub: '22'.repeat(32),
+            writeUrl: 'https://postbox.example/sync.php',
+            readUrl: 'https://postbox.example/d',
+            source: 'public' as const,
+            trusted: true,
+            allowPowTickets: false,
+            maxRetentionQuarter: 8250,
+            probedAtSecs: 1_760_000_000,
+        };
+        const baseProps = {
+            standards: mockStandardsWithNames,
+            selectedStandardId: 'freetaler_v1',
+            onStandardChange: () => {},
+            parsedStandard: mockParsedStandard,
+            amount: '10',
+            onAmountChange: () => {},
+            validityValue: 1,
+            onValidityValueChange: () => {},
+            validityUnit: 'Y' as const,
+            onValidityUnitChange: () => {},
+            nonRedeemable: false,
+            onNonRedeemableChange: () => {},
+            isLoading: false,
+            errors: {},
+            standardRef: { current: null },
+            amountRef: { current: null },
+            onAllowOfflineOnlyChange: vi.fn(),
+            isLoadingLockOverview: false,
+        };
+
+        const { rerender } = render(
+            <UiModeProvider>
+                <VoucherBasicsForm
+                    {...baseProps}
+                    lockOverview={{
+                        status: 'degraded',
+                        readyTrustedCount: 0,
+                        hasOfflineCachedAnchor: false,
+                        expectedSource: 'none',
+                        unresolvedIntentsCount: 0,
+                        pendingRestoreReconciliation: false,
+                        servers: [{ ...baseServer, status: 'unverified' }],
+                    }}
+                />
+            </UiModeProvider>,
+        );
+        const unverifiedNotice = screen.getByTestId('voucher-offline-only-notice');
+        expect(unverifiedNotice).toHaveTextContent(/Online protection not verified|Online-Schutz noch nicht bestätigt/i);
+        expect(unverifiedNotice).not.toHaveTextContent(/currently unreachable|derzeit nicht erreichbar/i);
+
+        rerender(
+            <UiModeProvider>
+                <VoucherBasicsForm
+                    {...baseProps}
+                    lockOverview={{
+                        status: 'degraded',
+                        readyTrustedCount: 0,
+                        hasOfflineCachedAnchor: false,
+                        expectedSource: 'none',
+                        unresolvedIntentsCount: 0,
+                        pendingRestoreReconciliation: false,
+                        servers: [{ ...baseServer, status: 'no_lock' }],
+                    }}
+                />
+            </UiModeProvider>,
+        );
+        const noLockNotice = screen.getByTestId('voucher-offline-only-notice');
+        expect(noLockNotice).toHaveTextContent(/no online protection|ohne Online-Schutz/i);
+        expect(noLockNotice).not.toHaveTextContent(/currently unreachable|derzeit nicht erreichbar/i);
+
+        rerender(
+            <UiModeProvider>
+                <VoucherBasicsForm
+                    {...baseProps}
+                    selectedLockPub={baseServer.lockPub}
+                    lockOverview={{
+                        status: 'degraded',
+                        readyTrustedCount: 0,
+                        hasOfflineCachedAnchor: true,
+                        expectedLockPub: baseServer.lockPub,
+                        expectedSource: 'cached',
+                        unresolvedIntentsCount: 0,
+                        pendingRestoreReconciliation: false,
+                        servers: [{ ...baseServer, status: 'cached_offline' }],
+                    }}
+                />
+            </UiModeProvider>,
+        );
+        expect(screen.queryByTestId('voucher-offline-only-notice')).not.toBeInTheDocument();
+        expect(screen.getByTestId('voucher-auto-lock-notice')).toHaveTextContent(/postbox\.example/i);
+        expect(screen.getByTestId('voucher-l2-cached-offline-hint')).toBeInTheDocument();
+    });
+
     it('auto-expands validity controls even in Simple mode on validity error and shows range hint', () => {
         const boundedStandard: VoucherStandardDefinition = {
             ...mockParsedStandard,

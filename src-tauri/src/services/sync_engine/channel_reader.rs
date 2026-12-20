@@ -482,11 +482,15 @@ pub(crate) async fn check_revocations(
                             if normalize_sync_url(&d.read_url) == norm_target
                                 && drop_pub_matches(&d.drop_pub, &notice.drop_pub)
                             {
-                                let was_dep_or_rev = crate::services::sync_endpoints::is_endpoint_deprecating(&d.status)
-                                    || is_endpoint_revoked(&d.status);
+                                let was_dep_or_rev =
+                                    crate::services::sync_endpoints::is_endpoint_deprecating(
+                                        &d.status,
+                                    ) || is_endpoint_revoked(&d.status);
                                 apply_revocation_notice(d, &notice, now_secs);
                                 if !was_dep_or_rev
-                                    && crate::services::sync_endpoints::is_endpoint_deprecating(&d.status)
+                                    && crate::services::sync_endpoints::is_endpoint_deprecating(
+                                        &d.status,
+                                    )
                                 {
                                     newly_deprecating = true;
                                 }
@@ -498,11 +502,15 @@ pub(crate) async fn check_revocations(
                             if normalize_sync_url(&ps.read_url) == norm_target
                                 && drop_pub_matches(&ps.drop_pub, &notice.drop_pub)
                             {
-                                let was_dep_or_rev = crate::services::sync_endpoints::is_endpoint_deprecating(&ps.status)
-                                    || is_endpoint_revoked(&ps.status);
+                                let was_dep_or_rev =
+                                    crate::services::sync_endpoints::is_endpoint_deprecating(
+                                        &ps.status,
+                                    ) || is_endpoint_revoked(&ps.status);
                                 apply_revocation_notice(ps, &notice, now_secs);
                                 if !was_dep_or_rev
-                                    && crate::services::sync_endpoints::is_endpoint_deprecating(&ps.status)
+                                    && crate::services::sync_endpoints::is_endpoint_deprecating(
+                                        &ps.status,
+                                    )
                                 {
                                     newly_deprecating = true;
                                 }
@@ -2347,6 +2355,13 @@ pub async fn save_public_sync_with_metadata_for_generation_impl(
         }
     }
 
+    if final_enabled && state.is_generation_current(auth.generation()) {
+        state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+            lock_refresh: true,
+            ..Default::default()
+        });
+    }
+
     if state.is_generation_current(auth.generation()) {
         let _ = enqueue_guardian_locator_updates_if_configured(state, &auth.token, pw).await;
     }
@@ -2450,24 +2465,16 @@ pub async fn recheck_pending_public_syncs_impl(
             continue;
         };
 
-        let mut is_now_authorized = sync_client::head_slot_capability(
-            &client,
-            &canonical_url,
-            &pubkey,
-            "post",
-        )
-        .await
-        .is_ok_and(|cap| cap.authorized);
+        let mut is_now_authorized =
+            sync_client::head_slot_capability(&client, &canonical_url, &pubkey, "post")
+                .await
+                .is_ok_and(|cap| cap.authorized);
 
         if !is_now_authorized && state.is_generation_current(expected_generation) {
-            is_now_authorized = sync_client::head_slot_capability(
-                &client,
-                &canonical_url,
-                &pubkey,
-                "card",
-            )
-            .await
-            .is_ok_and(|cap| cap.authorized);
+            is_now_authorized =
+                sync_client::head_slot_capability(&client, &canonical_url, &pubkey, "card")
+                    .await
+                    .is_ok_and(|cap| cap.authorized);
         }
 
         if !is_now_authorized || !state.is_generation_current(expected_generation) {
@@ -2573,6 +2580,7 @@ pub async fn recheck_pending_public_syncs_impl(
             market: true,
             post: true,
             sync_backup: true,
+            lock_refresh: true,
             ..Default::default()
         });
         emit_sync_status_updated_event(app);
@@ -5072,6 +5080,7 @@ mod tests {
                     max_entries_per_bucket: None,
                     max_entries_per_bound_bucket: None,
                     probed_at_secs: 1_760_000_000,
+                    last_passed_at_secs: 1_760_000_000,
                     delegation: None,
                     sunset_at: None,
                     error: None,
@@ -5145,7 +5154,9 @@ mod tests {
     async fn recheck_pending_public_syncs_activates_in_unlocked_mode_and_preserves_metadata() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let dir = TempDirGuard(crate::test_support::temp_test_dir("recheck_pending_public_syncs"));
+        let dir = TempDirGuard(crate::test_support::temp_test_dir(
+            "recheck_pending_public_syncs",
+        ));
         let pw = "test-pw-recheck";
         let (mut svc, _) = human_money_core::test_utils::setup_service_with_profile(
             &dir.0,
@@ -5245,8 +5256,12 @@ mod tests {
         assert!(activated[0].is_starter_sync);
         assert_eq!(activated[0].registration_mode.as_deref(), Some("email"));
         assert_eq!(activated[0].backup_ttl_days, Some(90));
-        assert!(activated[0].authorized_channels.contains(&"post".to_string()));
-        assert!(activated[0].authorized_channels.contains(&"card".to_string()));
+        assert!(activated[0]
+            .authorized_channels
+            .contains(&"post".to_string()));
+        assert!(activated[0]
+            .authorized_channels
+            .contains(&"card".to_string()));
 
         let mut s = state.lock_service().unwrap();
         let policy = state.get_or_load_security_policy(&mut s, Some(pw)).unwrap();
