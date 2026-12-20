@@ -557,4 +557,54 @@ describe('QuickContactModal Component', () => {
         expect(onClose).toHaveBeenCalledTimes(1);
         expect(onNavigate).toHaveBeenCalledWith({ view: 'marketplace', initialTab: 'mine' });
     });
+
+    it('shows compact postbox warning banner when sharing without own postbox and lets user navigate to sync settings or still share QR', async () => {
+        vi.mocked(profileService.getMyQuickContact).mockResolvedValueOnce({
+            did: 'did:key:z6MkpTHR8VNsBxYqzFoH1oMrY',
+            name: 'Alice Offline',
+            syncUrls: [],
+            uri: 'humoco://contact?did=did%3Akey%3Az6MkpTHR8VNsBxYqzFoH1oMrY&name=Alice%20Offline',
+            qrSvg: '<svg data-testid="qr-svg-offline"></svg>',
+        });
+        const onClose = vi.fn();
+        const onNavigate = vi.fn();
+
+        const { unmount } = render(
+            <QuickContactModal
+                isOpen={true}
+                onClose={onClose}
+                onNavigate={onNavigate}
+            />
+        );
+
+        const banner = await screen.findByTestId('quick-contact-no-sync-banner');
+        expect(banner).toHaveAttribute('role', 'status');
+        expect(screen.getByTestId('quick-contact-qr-svg')).toBeInTheDocument();
+        expect(screen.getByTestId('quick-contact-copy-button')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByTestId('quick-contact-setup-sync-btn'));
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(onNavigate).toHaveBeenCalledWith({ view: 'settings', initialSection: 'sync' });
+        unmount();
+
+        // Negative case: when an own postbox is configured, the warning banner must not render
+        vi.mocked(profileService.getMyQuickContact).mockResolvedValueOnce({
+            did: 'did:key:z6MkpTHR8VNsBxYqzFoH1oMrY',
+            name: 'Alice Online',
+            syncUrls: ['https://sync1.example.org/sync.php'],
+            uri: 'humoco://contact?did=did%3Akey%3Az6MkpTHR8VNsBxYqzFoH1oMrY&name=Alice%20Online&sync=https%3A%2F%2Fsync1.example.org%2Fsync.php',
+            qrSvg: '<svg data-testid="qr-svg-online"></svg>',
+        });
+
+        render(
+            <QuickContactModal
+                isOpen={true}
+                onClose={vi.fn()}
+                onNavigate={vi.fn()}
+            />
+        );
+
+        await screen.findByText('Alice Online');
+        expect(screen.queryByTestId('quick-contact-no-sync-banner')).not.toBeInTheDocument();
+    });
 });

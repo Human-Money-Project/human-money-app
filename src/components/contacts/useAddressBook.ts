@@ -87,6 +87,7 @@ export function useAddressBook({
     const [initialAddProfile, setInitialAddProfile] = useState<Partial<PublicProfile> | undefined>(undefined);
     const [initialAddSyncUrls, setInitialAddSyncUrls] = useState<string[] | undefined>(undefined);
     const [initialAddSyncs, setInitialAddSyncs] = useState<FrontendSyncDescriptor[] | undefined>(undefined);
+    const [mergedSyncCountFromScan, setMergedSyncCountFromScan] = useState(0);
     const [knownCards, setKnownCards] = useState<FrontendKnownCardSummary[]>([]);
     const [isAddContactModalOpen, setIsAddContactModalOpen] = useState(initialOpenAddModal || false);
     const [isQuickContactModalOpen, setIsQuickContactModalOpen] = useState(false);
@@ -234,6 +235,7 @@ export function useAddressBook({
             const existing = did ? contacts.find((c) => isExactSameUserId(c.did, did)) : undefined;
             if (existing) {
                 const mergedSyncs = [...(existing.syncs || [])].slice(0, 3);
+                let addedSyncCount = 0;
                 const pushUniqueSync = (candidate: FrontendSyncDescriptor) => {
                     if (mergedSyncs.length >= 3) return;
                     const normWrite = (
@@ -259,6 +261,7 @@ export function useAddressBook({
                             writeUrl: normWrite || candidate.writeUrl,
                             readUrl: normRead || candidate.readUrl,
                         });
+                        addedSyncCount += 1;
                     }
                 };
                 for (const d of syncs || []) {
@@ -276,12 +279,14 @@ export function useAddressBook({
                     });
                 }
                 setEditingContact({ ...existing, syncs: mergedSyncs });
+                setMergedSyncCountFromScan(addedSyncCount);
                 setInitialAddDid(undefined);
                 setInitialAddProfile(undefined);
                 setInitialAddSyncUrls(undefined);
                 setInitialAddSyncs(undefined);
             } else {
                 setEditingContact(null);
+                setMergedSyncCountFromScan(0);
                 setInitialAddDid(did);
                 setInitialAddProfile(profile);
                 setInitialAddSyncUrls(syncUrls);
@@ -702,11 +707,13 @@ export function useAddressBook({
 
     const openEditContactDialog = (contact: Contact) => {
         setEditingContact(contact);
+        setMergedSyncCountFromScan(0);
         setIsDialogOpen(true);
     };
 
     const closeContactDialog = () => {
         setIsDialogOpen(false);
+        setMergedSyncCountFromScan(0);
         setInitialAddDid(undefined);
         setInitialAddProfile(undefined);
         setInitialAddSyncUrls(undefined);
@@ -859,6 +866,7 @@ export function useAddressBook({
         setInitialAddProfile,
         setInitialAddSyncUrls,
         setInitialAddSyncs,
+        mergedSyncCountFromScan,
         setIsDialogOpen,
     };
 }

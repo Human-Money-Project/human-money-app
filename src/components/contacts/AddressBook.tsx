@@ -387,6 +387,7 @@ const AddressBook: React.FC<AddressBookProps> = ({
                 initialProfile={state.initialAddProfile}
                 initialSyncUrls={state.initialAddSyncUrls}
                 initialSyncs={state.initialAddSyncs}
+                mergedSyncCount={state.mergedSyncCountFromScan}
                 onMessageContact={handleMessageContact}
             />
 

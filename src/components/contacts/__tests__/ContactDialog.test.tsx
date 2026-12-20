@@ -752,4 +752,148 @@ describe('ContactDialog Component', () => {
       Element.prototype.scrollIntoView = originalScrollIntoView;
     }
   });
+
+  it('shows postbox warning only for new contacts with a recognized non-self DID and no postbox, while still allowing save', async () => {
+    const validDid = 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK';
+
+    // Empty form: no warning
+    const { rerender } = render(
+      <UiModeProvider initialMode="simple">
+        <ContactDialog
+          isOpen={true}
+          onClose={mockOnClose}
+          onSave={mockOnSave}
+        />
+      </UiModeProvider>
+    );
+    expect(screen.queryByTestId('contact-no-sync-banner')).not.toBeInTheDocument();
+
+    // Partial invalid DID input: no layout-jumping warning
+    const didInput = screen.getByTestId('contact-did-input');
+    fireEvent.change(didInput, { target: { value: 'd' } });
+    expect(screen.queryByTestId('contact-no-sync-banner')).not.toBeInTheDocument();
+
+    // Non-contact URI (e.g. humoco://sync?...): must not trigger missing-postbox warning
+    fireEvent.change(didInput, {
+      target: { value: 'humoco://sync?url=https%3A%2F%2Fsync.example.org' },
+    });
+    expect(screen.queryByTestId('contact-no-sync-banner')).not.toBeInTheDocument();
+
+    // Recognized DID without sync URL: warning visible in Simple Mode with role="status"
+    fireEvent.change(didInput, { target: { value: validDid } });
+    const banner = await screen.findByTestId('contact-no-sync-banner');
+    expect(banner).toHaveAttribute('role', 'status');
+
+    // Saving offline without a postbox remains possible
+    fireEvent.click(screen.getByTestId('trust-level-2'));
+    fireEvent.click(screen.getByRole('button', { name: /contacts\.saveContact|Kontakt speichern|Save Contact/i }));
+    await waitFor(() => {
+      expect(mockOnSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          did: validDid,
+          syncs: [],
+          trustLevel: 2,
+        })
+      );
+    });
+
+    // New contact with initialSyncUrls: no warning
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <ContactDialog
+          isOpen={true}
+          onClose={mockOnClose}
+          onSave={mockOnSave}
+          initialDid={validDid}
+          initialSyncUrls={['https://sync.example.org/sync.php']}
+        />
+      </UiModeProvider>
+    );
+    expect(screen.queryByTestId('contact-no-sync-banner')).not.toBeInTheDocument();
+
+    // Existing contact without syncs: no new-contact warning
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <ContactDialog
+          isOpen={true}
+          onClose={mockOnClose}
+          onSave={mockOnSave}
+          existingContact={{
+            did: validDid,
+            profile: { id: validDid, firstName: 'Alice' },
+            tags: [],
+            addedAt: '2026-01-01',
+            trustLevel: 2,
+            syncs: [],
+          }}
+        />
+      </UiModeProvider>
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId('contact-no-sync-banner')).not.toBeInTheDocument();
+    });
+  });
+
+  it('shows merged postbox banner only for existing contacts with newly merged syncs and hides it when deleted or count is 0', async () => {
+    const validDid = 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK';
+    const existingWithSync: Contact = {
+      did: validDid,
+      profile: { id: validDid, firstName: 'Alice' },
+      tags: [],
+      addedAt: '2026-01-01',
+      trustLevel: 2,
+      syncs: [
+        {
+          writeUrl: 'https://new.example.org/sync.php',
+          readUrl: '',
+          dropPub: '',
+          failCount: 0,
+          status: 'unverified',
+        },
+      ],
+    };
+
+    const { rerender } = render(
+      <UiModeProvider initialMode="simple">
+        <ContactDialog
+          isOpen={true}
+          onClose={mockOnClose}
+          onSave={mockOnSave}
+          existingContact={existingWithSync}
+          mergedSyncCount={1}
+        />
+      </UiModeProvider>
+    );
+
+    const mergedBanner = await screen.findByTestId('contact-merged-sync-banner');
+    expect(mergedBanner).toHaveAttribute('role', 'status');
+
+    // Normal edit (mergedSyncCount = 0): banner hidden
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <ContactDialog
+          isOpen={true}
+          onClose={mockOnClose}
+          onSave={mockOnSave}
+          existingContact={existingWithSync}
+          mergedSyncCount={0}
+        />
+      </UiModeProvider>
+    );
+    expect(screen.queryByTestId('contact-merged-sync-banner')).not.toBeInTheDocument();
+
+    // Existing contact with mergedSyncCount > 0 but all syncs removed: banner hidden
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <ContactDialog
+          isOpen={true}
+          onClose={mockOnClose}
+          onSave={mockOnSave}
+          existingContact={{ ...existingWithSync, syncs: [] }}
+          mergedSyncCount={1}
+        />
+      </UiModeProvider>
+    );
+    expect(screen.queryByTestId('contact-merged-sync-banner')).not.toBeInTheDocument();
+  });
 });

@@ -420,6 +420,42 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
                                     </div>
                                 </div>
 
+                                {quickContact.syncUrls.length === 0 && (
+                                    <AlertBanner
+                                        variant="warning"
+                                        role="status"
+                                        data-testid="quick-contact-no-sync-banner"
+                                        className="p-3 sm:p-3.5"
+                                        title={t(
+                                            'contacts.shareNoSyncTitle',
+                                            'Noch kein Online-Postfach eingerichtet'
+                                        )}
+                                        actions={
+                                            onNavigate ? (
+                                                <Button
+                                                    type="button"
+                                                    variant="primary"
+                                                    size="sm"
+                                                    data-testid="quick-contact-setup-sync-btn"
+                                                    onClick={() => {
+                                                        onClose();
+                                                        onNavigate({ view: 'settings', initialSection: 'sync' });
+                                                    }}
+                                                >
+                                                    {t('contacts.setupSyncNowBtn', 'Online-Postfach einrichten')}
+                                                </Button>
+                                            ) : undefined
+                                        }
+                                    >
+                                        <p className="text-xs leading-snug">
+                                            {t(
+                                                'contacts.shareNoSyncDesc',
+                                                'Ohne Online-Postfach können dir Kontakte keine Zahlungen oder Nachrichten automatisch schicken und müssten dich später erneut scannen.'
+                                            )}
+                                        </p>
+                                    </AlertBanner>
+                                )}
+
                                 <SegmentedTabs<ShareTab>
                                     tabs={shareTabs}
                                     activeTab={activeTab}

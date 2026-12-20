@@ -46,6 +46,7 @@ vi.mock('../ContactDialog', () => ({
     existingContact,
     initialDid,
     initialSyncUrls,
+    mergedSyncCount,
   }: {
     isOpen: boolean;
     onClose: () => void;
@@ -53,6 +54,7 @@ vi.mock('../ContactDialog', () => ({
     existingContact?: Contact | null;
     initialDid?: string;
     initialSyncUrls?: string[];
+    mergedSyncCount?: number;
   }) => {
     if (!isOpen) return null;
     return (
@@ -62,6 +64,7 @@ vi.mock('../ContactDialog', () => ({
         data-edit-notes={existingContact?.notes ?? ''}
         data-edit-syncs={JSON.stringify((existingContact?.syncs ?? []).map((s) => s.writeUrl))}
         data-initial-sync-urls={JSON.stringify(initialSyncUrls ?? [])}
+        data-merged-sync-count={String(mergedSyncCount ?? 0)}
       >
         <button onClick={() => onSave({ did: 'did:key:z789', profile: { id: 'did:key:z789', firstName: 'New', lastName: 'Contact' }, tags: [], addedAt: '2024-01-03' })}>Save</button>
         <button onClick={onClose}>Cancel</button>
@@ -1149,6 +1152,40 @@ describe('AddressBook Component', () => {
       'data-edit-syncs',
       JSON.stringify(['https://old.example/s', 'https://new.example/s/sync.php']),
     );
+    expect(dialog).toHaveAttribute('data-merged-sync-count', '1');
+  });
+
+  it('passes mergedSyncCount=0 when re-importing only an already-known syncUrl or editing normally', async () => {
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_contacts') {
+        return Promise.resolve([
+          {
+            did: 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK',
+            profile: {
+              id: 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK',
+              firstName: 'Alice',
+              lastName: 'Alt',
+            },
+            tags: ['verein'],
+            notes: 'Keep this note',
+            trustLevel: 2,
+            addedAt: '2026-01-01',
+            syncs: [{ readUrl: 'https://old.example/d', writeUrl: 'https://old.example/s', dropPub: 'PubOld' }],
+          },
+        ]);
+      }
+      if (cmd === 'get_post_inbox_summary') {
+        return Promise.resolve({ pendingWotHandshakes: [] });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    const duplicatePayload =
+      'humoco://contact?did=did%3Akey%3Az6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK&name=Alice%20Alt&sync=https%3A%2F%2Fold.example%2Fs&v=1';
+    render(<AddressBook onBack={mockOnBack} initialContactPayload={duplicatePayload} />);
+
+    const dialog = await screen.findByTestId('contact-dialog');
+    expect(dialog).toHaveAttribute('data-merged-sync-count', '0');
   });
 
   it('merges syncUrls into existing contact when re-importing humoco://contact via AddContactModal', async () => {
@@ -1201,6 +1238,7 @@ describe('AddressBook Component', () => {
       'data-edit-syncs',
       JSON.stringify(['https://old.example/s', 'https://extra.example/s/sync.php']),
     );
+    expect(dialog).toHaveAttribute('data-merged-sync-count', '1');
   });
 
   it('translates raw backend error codes in AddressBook sync feedback', async () => {

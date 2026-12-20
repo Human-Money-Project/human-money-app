@@ -14,6 +14,7 @@ import { Advanced } from '../ui/Advanced';
 import { TechId } from '../ui/TechId';
 import { ModalShell } from '../ui/ModalShell';
 import { Disclosure } from '../ui/Disclosure';
+import { AlertBanner } from '../ui/AlertBanner';
 import { TrustLevelRadioCards } from './TrustLevelRadioCards';
 import { localizeContactTag } from './contactTagUtils';
 import { readFromClipboard } from '../../utils/clipboard';
@@ -33,6 +34,7 @@ interface ContactDialogProps {
     initialDid?: string;
     initialSyncUrls?: string[];
     initialSyncs?: FrontendSyncDescriptor[];
+    mergedSyncCount?: number;
     onMessageContact?: (contact: Contact) => void;
 }
 
@@ -45,6 +47,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
     initialDid,
     initialSyncUrls,
     initialSyncs,
+    mergedSyncCount = 0,
     onMessageContact,
 }) => {
     const { t } = useTranslation();
@@ -444,6 +447,12 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
         (s) => s.status !== 'revoked' && Boolean((s.writeUrl || s.readUrl || '').trim()),
     );
     const hasMessageSync = activeMessageSyncs.length > 0;
+    const parsedDidInput = parseHumocoInput(did.trim());
+    const hasRecognizedDid =
+        parsedDidInput?.kind === 'did' || parsedDidInput?.kind === 'contact';
+    const showNewContactNoSyncHint =
+        !existingContact && hasRecognizedDid && !isExactSelf && !hasMessageSync && !isResolvingCard;
+    const showMergedSyncHint = Boolean(existingContact) && mergedSyncCount > 0 && syncs.length > 0;
     const contactDisplayName =
         `${firstName} ${lastName}`.trim() || organization || did;
 
@@ -545,6 +554,25 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
             }
         >
             <div className="space-y-4 py-2">
+                    {showMergedSyncHint && (
+                        <AlertBanner
+                            variant="success"
+                            role="status"
+                            className="p-3 sm:p-3.5"
+                            data-testid="contact-merged-sync-banner"
+                            title={t(
+                                'contacts.mergedSyncFoundTitle',
+                                'Kontakt bereits vorhanden – Online-Postfach erkannt',
+                            )}
+                        >
+                            <p className="text-xs leading-snug">
+                                {t(
+                                    'contacts.mergedSyncFoundDesc',
+                                    'Tippe unten auf „Kontakt aktualisieren“, um das neue Online-Postfach zu übernehmen.',
+                                )}
+                            </p>
+                        </AlertBanner>
+                    )}
                     {(() => {
                         const didField = (
                             <div>
@@ -650,6 +678,26 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                             className="w-full bg-white border border-theme-subtle rounded-xl px-4 py-2.5 text-theme-secondary placeholder:text-theme-placeholder focus:outline-none focus:ring-2 focus:ring-theme-primary/20 shadow-sm"
                         />
                     </div>
+
+                    {showNewContactNoSyncHint && (
+                        <AlertBanner
+                            variant="warning"
+                            role="status"
+                            className="p-3 sm:p-3.5"
+                            data-testid="contact-no-sync-banner"
+                            title={t(
+                                'contacts.addContactNoSyncTitle',
+                                'Dieser Kontakt hat noch kein Online-Postfach',
+                            )}
+                        >
+                            <p className="text-xs leading-snug">
+                                {t(
+                                    'contacts.addContactNoSyncDesc',
+                                    'Zahlungen und Nachrichten kommen so nicht automatisch an, sondern müssen vor Ort per QR-Code oder Datei getauscht werden. Am besten richtet dein Gegenüber erst ein Online-Postfach ein – du kannst den Kontakt aber trotzdem speichern.',
+                                )}
+                            </p>
+                        </AlertBanner>
+                    )}
 
                     {/* Sync endpoints (Direct Sync Services) */}
                     <Advanced>
