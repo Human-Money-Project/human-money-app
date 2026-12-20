@@ -24,6 +24,7 @@ import { ToleranceConfirmationModal } from '../../transfer/receive/ToleranceConf
 import { recoveryService } from '../../../services/recoveryService';
 import { useOptionalSession } from '../../../context/SessionContext';
 import { formatAmount, formatUtcCalendarDate } from '../../../utils/format';
+import { VOUCHER_EXPIRING_SOON_DAYS } from '../../../utils/walletEvents';
 import { evaluateWalletSyncAlert } from '../../../utils/walletSyncAlert';
 import type { useNavigation } from '../../../context/NavigationContext';
 import type {
@@ -45,6 +46,9 @@ interface DashboardBannersProps {
     firstIncompleteVoucherId?: string | null;
     quarantinedCount: number;
     expiringSoonCount: number;
+    expiryWarningDays?: number;
+    expiringSoonDismissed?: boolean;
+    onDismissExpiringSoon?: () => void;
     pendingSignRequests: FrontendPendingSignRequest[];
     pendingWotHandshakes: FrontendPendingWotHandshake[];
     pendingTolerancePayments?: FrontendPendingTolerancePayment[];
@@ -84,6 +88,9 @@ export function DashboardBanners({
     firstIncompleteVoucherId = null,
     quarantinedCount,
     expiringSoonCount,
+    expiryWarningDays = VOUCHER_EXPIRING_SOON_DAYS,
+    expiringSoonDismissed = false,
+    onDismissExpiringSoon,
     pendingSignRequests,
     pendingWotHandshakes,
     pendingTolerancePayments = [],
@@ -1034,31 +1041,52 @@ export function DashboardBanners({
                 </Card>
             )}
 
-            {expiringSoonCount > 0 && (
+            {expiringSoonCount > 0 && expiryWarningDays > 0 && !expiringSoonDismissed && (
                 <Card
                     variant="glass"
-                    className="py-2 px-4 flex items-center justify-between border-l-4 border-l-amber-500 cursor-pointer"
+                    className="p-0 flex items-stretch border-l-4 border-l-amber-500 overflow-hidden"
                     hover
-                    onClick={() =>
-                        onNavigate({
-                            view: 'wallet',
-                            initialStatusFilter: 'active',
-                            initialFilter: 'expiringSoon',
-                        })
-                    }
                 >
-                    <div className="flex items-center gap-4">
-                        <div className="p-2 rounded-xl bg-amber-500 text-white">
-                            <Clock size={20} />
+                    <button
+                        type="button"
+                        data-testid="dashboard-expiring-soon-banner-btn"
+                        onClick={() =>
+                            onNavigate({
+                                view: 'wallet',
+                                initialStatusFilter: 'active',
+                                initialFilter: 'expiringSoon',
+                                initialExpiringDays: expiryWarningDays,
+                            })
+                        }
+                        className="flex-1 min-w-0 py-2 px-4 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-amber-50/40 transition-colors"
+                    >
+                        <div className="flex items-center gap-4 min-w-0">
+                            <div className="p-2 rounded-xl bg-amber-500 text-white shrink-0">
+                                <Clock size={20} />
+                            </div>
+                            <div className="min-w-0">
+                                <p className="font-bold text-sm text-theme-secondary">
+                                    {t('dashboard.expiringSoonTitle', { count: expiringSoonCount })}
+                                </p>
+                                <p className="text-xs opacity-70">
+                                    {t('dashboard.expiringSoonDesc', { days: expiryWarningDays })}
+                                </p>
+                            </div>
                         </div>
-                        <div>
-                            <p className="font-bold text-sm text-theme-secondary">
-                                {t('dashboard.expiringSoonTitle', { count: expiringSoonCount })}
-                            </p>
-                            <p className="text-xs opacity-70">{t('dashboard.expiringSoonDesc')}</p>
-                        </div>
-                    </div>
-                    <ArrowUpRight size={18} className="opacity-30" />
+                        <ArrowUpRight size={18} className="opacity-30 shrink-0" />
+                    </button>
+                    {onDismissExpiringSoon && (
+                        <button
+                            type="button"
+                            data-testid="dashboard-expiring-soon-dismiss-btn"
+                            aria-label={t('dashboard.expiringSoonDismiss')}
+                            title={t('dashboard.expiringSoonDismiss')}
+                            onClick={onDismissExpiringSoon}
+                            className="px-3 flex items-center justify-center border-l border-theme-subtle/40 text-theme-light hover:text-theme-secondary hover:bg-amber-50/60 transition-colors cursor-pointer shrink-0"
+                        >
+                            <X size={16} />
+                        </button>
+                    )}
                 </Card>
             )}
 

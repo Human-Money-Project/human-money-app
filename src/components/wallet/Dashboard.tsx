@@ -43,6 +43,9 @@ export function Dashboard() {
                     firstIncompleteVoucherId={data.firstIncompleteVoucherId}
                     quarantinedCount={data.quarantinedCount}
                     expiringSoonCount={data.expiringSoonCount}
+                    expiryWarningDays={data.expiryWarningDays}
+                    expiringSoonDismissed={data.expiringSoonDismissed}
+                    onDismissExpiringSoon={data.handleDismissExpiringSoon}
                     pendingSignRequests={data.pendingSignRequests}
                     pendingWotHandshakes={data.pendingWotHandshakes}
                     pendingTolerancePayments={data.pendingTolerancePayments}

@@ -87,6 +87,11 @@ impl Default for StoredPublicSync {
 }
 
 pub const MAX_MUTED_MARKET_DIDS: usize = 500;
+pub const DEFAULT_EXPIRY_WARNING_DAYS: u16 = 180;
+pub const MAX_EXPIRY_WARNING_DAYS: u16 = 3650;
+pub const DEFAULT_EXPIRY_WARNING_SNOOZE_DAYS: u16 = 30;
+pub const MIN_EXPIRY_WARNING_SNOOZE_DAYS: u16 = 1;
+pub const MAX_EXPIRY_WARNING_SNOOZE_DAYS: u16 = 365;
 
 /// UI and market/sync usability preferences editable under `DailyPay`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -120,6 +125,12 @@ pub struct UiPreferences {
     pub post_payment_intake_policy: String,
     #[serde(default)]
     pub muted_market_dids: Vec<String>,
+    #[serde(default = "default_expiry_warning_days")]
+    pub expiry_warning_days: u16,
+    #[serde(default = "default_expiry_warning_snooze_days")]
+    pub expiry_warning_snooze_days: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expiry_warning_snoozed_until_unix: Option<u64>,
 }
 
 impl Default for UiPreferences {
@@ -139,6 +150,9 @@ impl Default for UiPreferences {
             media_auto_load_max_hops: default_media_auto_load_max_hops(),
             post_payment_intake_policy: default_post_payment_intake_policy(),
             muted_market_dids: Vec::new(),
+            expiry_warning_days: default_expiry_warning_days(),
+            expiry_warning_snooze_days: default_expiry_warning_snooze_days(),
+            expiry_warning_snoozed_until_unix: None,
         }
     }
 }
@@ -346,9 +360,52 @@ pub struct UiPreferencesPatch {
     pub media_auto_load_max_hops: Option<u8>,
     pub post_payment_intake_policy: Option<String>,
     pub muted_market_dids: Option<Vec<String>>,
+    pub expiry_warning_days: Option<u16>,
+    pub expiry_warning_snooze_days: Option<u16>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub expiry_warning_snoozed_until_unix: Option<Option<u64>>,
 }
 
 impl UiPreferencesPatch {
+    pub fn is_expiry_snooze_only(&self) -> bool {
+        let Self {
+            ui_mode,
+            last_used_directory,
+            balance_view_mode,
+            market_show_unknown,
+            max_stored_cards,
+            market_send_card_on_payment,
+            market_sync_enabled,
+            share_min_level,
+            market_poll_wifi_only,
+            wot_share_via_sync,
+            post_accept_from_contacts,
+            media_auto_load_max_hops,
+            post_payment_intake_policy,
+            muted_market_dids,
+            expiry_warning_days,
+            expiry_warning_snooze_days,
+            expiry_warning_snoozed_until_unix,
+        } = self;
+        expiry_warning_snoozed_until_unix.is_some()
+            && ui_mode.is_none()
+            && last_used_directory.is_none()
+            && balance_view_mode.is_none()
+            && market_show_unknown.is_none()
+            && max_stored_cards.is_none()
+            && market_send_card_on_payment.is_none()
+            && market_sync_enabled.is_none()
+            && share_min_level.is_none()
+            && market_poll_wifi_only.is_none()
+            && wot_share_via_sync.is_none()
+            && post_accept_from_contacts.is_none()
+            && media_auto_load_max_hops.is_none()
+            && post_payment_intake_policy.is_none()
+            && muted_market_dids.is_none()
+            && expiry_warning_days.is_none()
+            && expiry_warning_snooze_days.is_none()
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if let Some(ref v) = self.post_payment_intake_policy {
             let trimmed = v.trim();
@@ -455,6 +512,27 @@ impl UiPreferencesPatch {
                 }
             }
             target.muted_market_dids = normalized;
+        }
+        let mut reset_expiry_snooze = false;
+        if let Some(days) = self.expiry_warning_days {
+            let clamped = days.min(MAX_EXPIRY_WARNING_DAYS);
+            if clamped != target.expiry_warning_days {
+                target.expiry_warning_days = clamped;
+                reset_expiry_snooze = true;
+            }
+        }
+        if let Some(snooze_days) = self.expiry_warning_snooze_days {
+            let clamped =
+                snooze_days.clamp(MIN_EXPIRY_WARNING_SNOOZE_DAYS, MAX_EXPIRY_WARNING_SNOOZE_DAYS);
+            if clamped != target.expiry_warning_snooze_days {
+                target.expiry_warning_snooze_days = clamped;
+                reset_expiry_snooze = true;
+            }
+        }
+        if let Some(snoozed_until) = self.expiry_warning_snoozed_until_unix {
+            target.expiry_warning_snoozed_until_unix = snoozed_until.filter(|&ts| ts > 0);
+        } else if reset_expiry_snooze {
+            target.expiry_warning_snoozed_until_unix = None;
         }
     }
 }
@@ -613,6 +691,14 @@ fn default_post_payment_intake_policy() -> String {
     "standard".to_string()
 }
 
+fn default_expiry_warning_days() -> u16 {
+    DEFAULT_EXPIRY_WARNING_DAYS
+}
+
+fn default_expiry_warning_snooze_days() -> u16 {
+    DEFAULT_EXPIRY_WARNING_SNOOZE_DAYS
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -682,6 +768,78 @@ mod tests {
         assert_eq!(prefs.share_min_level, 3);
         assert_eq!(prefs.media_auto_load_max_hops, 3);
         assert_eq!(prefs.last_used_directory.as_deref(), Some("/tmp/exports"));
+    }
+
+    #[test]
+    fn test_expiry_warning_preferences_defaults_clamping_and_snooze_reset() {
+        let mut prefs = UiPreferences::default();
+        assert_eq!(prefs.expiry_warning_days, 180);
+        assert_eq!(prefs.expiry_warning_snooze_days, 30);
+        assert_eq!(prefs.expiry_warning_snoozed_until_unix, None);
+
+        let from_empty: UiPreferences = serde_json::from_str(r#"{}"#).unwrap();
+        assert_eq!(from_empty.expiry_warning_days, 180);
+        assert_eq!(from_empty.expiry_warning_snooze_days, 30);
+        assert_eq!(from_empty.expiry_warning_snoozed_until_unix, None);
+
+        let snooze_patch: UiPreferencesPatch =
+            serde_json::from_str(r#"{"expiryWarningSnoozedUntilUnix": 1900000000}"#).unwrap();
+        assert!(snooze_patch.is_expiry_snooze_only());
+        snooze_patch.apply_to(&mut prefs);
+        assert_eq!(prefs.expiry_warning_snoozed_until_unix, Some(1_900_000_000));
+
+        // Unrelated patch must preserve snooze and not count as snooze-only.
+        let unrelated_patch: UiPreferencesPatch =
+            serde_json::from_str(r#"{"uiMode": "expert"}"#).unwrap();
+        assert!(!unrelated_patch.is_expiry_snooze_only());
+        unrelated_patch.apply_to(&mut prefs);
+        assert_eq!(prefs.expiry_warning_snoozed_until_unix, Some(1_900_000_000));
+
+        // Combined patch with snooze + threshold is not snooze-only.
+        let combined_patch: UiPreferencesPatch = serde_json::from_str(
+            r#"{"expiryWarningDays": 180, "expiryWarningSnoozedUntilUnix": 1900000100}"#,
+        )
+        .unwrap();
+        assert!(!combined_patch.is_expiry_snooze_only());
+        combined_patch.apply_to(&mut prefs);
+        assert_eq!(prefs.expiry_warning_snoozed_until_unix, Some(1_900_000_100));
+
+        // Changing threshold clamps high values and clears active snooze.
+        let threshold_patch: UiPreferencesPatch =
+            serde_json::from_str(r#"{"expiryWarningDays": 9999}"#).unwrap();
+        threshold_patch.apply_to(&mut prefs);
+        assert_eq!(prefs.expiry_warning_days, 3650);
+        assert_eq!(prefs.expiry_warning_snoozed_until_unix, None);
+
+        // Set snooze again, then change snooze_days to verify clamping & auto-clear.
+        snooze_patch.apply_to(&mut prefs);
+        assert_eq!(prefs.expiry_warning_snoozed_until_unix, Some(1_900_000_000));
+        let clamp_low_snooze: UiPreferencesPatch =
+            serde_json::from_str(r#"{"expiryWarningSnoozeDays": 0}"#).unwrap();
+        clamp_low_snooze.apply_to(&mut prefs);
+        assert_eq!(prefs.expiry_warning_snooze_days, 1);
+        assert_eq!(prefs.expiry_warning_snoozed_until_unix, None);
+
+        let clamp_high_snooze: UiPreferencesPatch =
+            serde_json::from_str(r#"{"expiryWarningSnoozeDays": 999}"#).unwrap();
+        clamp_high_snooze.apply_to(&mut prefs);
+        assert_eq!(prefs.expiry_warning_snooze_days, 365);
+
+        // Explicit 0 disables warning days cleanly.
+        let disable_patch: UiPreferencesPatch =
+            serde_json::from_str(r#"{"expiryWarningDays": 0}"#).unwrap();
+        disable_patch.apply_to(&mut prefs);
+        assert_eq!(prefs.expiry_warning_days, 0);
+
+        // Explicit null clears snooze via double-option deserialization.
+        snooze_patch.apply_to(&mut prefs);
+        assert_eq!(prefs.expiry_warning_snoozed_until_unix, Some(1_900_000_000));
+        let clear_patch: UiPreferencesPatch =
+            serde_json::from_str(r#"{"expiryWarningSnoozedUntilUnix": null}"#).unwrap();
+        assert!(clear_patch.is_expiry_snooze_only());
+        assert_eq!(clear_patch.expiry_warning_snoozed_until_unix, Some(None));
+        clear_patch.apply_to(&mut prefs);
+        assert_eq!(prefs.expiry_warning_snoozed_until_unix, None);
     }
 
     #[test]

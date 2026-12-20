@@ -16,7 +16,10 @@ import {
     formatSignedNetBalance,
     formatRelativeExpiry,
     isVoucherExpiringSoon,
+    isExpiryWarningSnoozed,
+    computeExpiryWarningSnoozedUntilUnix,
     VOUCHER_EXPIRING_SOON_DAYS,
+    DEFAULT_EXPIRY_WARNING_SNOOZE_DAYS,
 } from '../walletEvents';
 import type { TransactionRecord, WalletEvent } from '../../types';
 
@@ -431,6 +434,30 @@ describe('walletEvents utilities', () => {
         expect(isVoucherExpiringSoon(new Date(now + 1).toISOString(), now)).toBe(true);
         expect(isVoucherExpiringSoon(new Date(now + 180 * dayMs).toISOString(), now)).toBe(true);
         expect(isVoucherExpiringSoon(new Date(now + 180 * dayMs + 1).toISOString(), now)).toBe(false);
+
+        // Custom threshold boundary and disabled (0) state
+        expect(isVoucherExpiringSoon(new Date(now + 60 * dayMs).toISOString(), now, 60)).toBe(true);
+        expect(isVoucherExpiringSoon(new Date(now + 60 * dayMs + 1).toISOString(), now, 60)).toBe(false);
+        expect(isVoucherExpiringSoon(new Date(now + 1).toISOString(), now, 0)).toBe(false);
+        expect(isVoucherExpiringSoon(new Date(now + 1).toISOString(), now, -5)).toBe(false);
+    });
+
+    it('validates expiry warning snooze bounds and guards against clock rollbacks', () => {
+        const now = Date.UTC(2026, 5, 1, 12, 0, 0);
+        const nowSec = Math.floor(now / 1000);
+        expect(DEFAULT_EXPIRY_WARNING_SNOOZE_DAYS).toBe(30);
+
+        const snoozedUntil = computeExpiryWarningSnoozedUntilUnix(30, now);
+        expect(snoozedUntil).toBe(nowSec + 30 * 86_400);
+
+        expect(isExpiryWarningSnoozed(null, 30, now)).toBe(false);
+        expect(isExpiryWarningSnoozed(undefined, 30, now)).toBe(false);
+        expect(isExpiryWarningSnoozed(0, 30, now)).toBe(false);
+        expect(isExpiryWarningSnoozed(nowSec, 30, now)).toBe(false);
+        expect(isExpiryWarningSnoozed(nowSec + 1, 30, now)).toBe(true);
+        expect(isExpiryWarningSnoozed(snoozedUntil, 30, now)).toBe(true);
+        // Clock rollback guard: snooze beyond configured horizon is ignored
+        expect(isExpiryWarningSnoozed(snoozedUntil + 1, 30, now)).toBe(false);
     });
 
     it('collapses multi-voucher sent and received payments into single transaction items while preserving lifecycle events', () => {

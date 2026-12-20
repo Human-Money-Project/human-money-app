@@ -284,7 +284,124 @@ describe('Dashboard Component', () => {
             view: 'wallet',
             initialStatusFilter: 'active',
             initialFilter: 'expiringSoon',
+            initialExpiringDays: 180,
         });
+    });
+
+    it('dismisses expiring soon banner without navigating and persists snooze timestamp', async () => {
+        const nowSec = Math.floor(Date.now() / 1000);
+        vi.mocked(settingsService.patchUiPreferences).mockImplementation(async (patch) => ({
+            ...mockConfig.uiPreferences,
+            ...patch,
+        }));
+
+        render(<Dashboard />);
+        const dismissBtn = await screen.findByTestId('dashboard-expiring-soon-dismiss-btn');
+        fireEvent.click(dismissBtn);
+
+        await waitFor(() => {
+            expect(screen.queryByTestId('dashboard-expiring-soon-banner-btn')).not.toBeInTheDocument();
+        });
+        expect(mockNavigate).not.toHaveBeenCalled();
+        const snoozeCall = vi.mocked(settingsService.patchUiPreferences).mock.calls[0][0];
+        expect(snoozeCall.expiryWarningSnoozedUntilUnix).toBeGreaterThanOrEqual(nowSec + 30 * 86_400 - 5);
+        expect(snoozeCall.expiryWarningSnoozedUntilUnix).toBeLessThanOrEqual(nowSec + 30 * 86_400 + 5);
+    });
+
+    it('keeps expiring soon banner visible when saving dismiss snooze fails', async () => {
+        vi.mocked(settingsService.patchUiPreferences).mockRejectedValueOnce(new Error('save failed'));
+
+        render(<Dashboard />);
+        const dismissBtn = await screen.findByTestId('dashboard-expiring-soon-dismiss-btn');
+        fireEvent.click(dismissBtn);
+
+        await waitFor(() => {
+            expect(settingsService.patchUiPreferences).toHaveBeenCalledTimes(1);
+        });
+        expect(screen.getByTestId('dashboard-expiring-soon-banner-btn')).toBeInTheDocument();
+    });
+
+    it('dismisses expiring soon banner even when initial getConfig fails and appConfig is null', async () => {
+        const nowSec = Math.floor(Date.now() / 1000);
+        vi.mocked(settingsService.getConfig).mockRejectedValueOnce(new Error('config unavailable'));
+        vi.mocked(settingsService.patchUiPreferences).mockImplementationOnce(async (patch) => ({
+            ...mockConfig.uiPreferences,
+            ...patch,
+        }));
+
+        render(<Dashboard />);
+        const dismissBtn = await screen.findByTestId('dashboard-expiring-soon-dismiss-btn');
+        fireEvent.click(dismissBtn);
+
+        await waitFor(() => {
+            expect(screen.queryByTestId('dashboard-expiring-soon-banner-btn')).not.toBeInTheDocument();
+        });
+        expect(mockNavigate).not.toHaveBeenCalled();
+        const snoozeCall = vi.mocked(settingsService.patchUiPreferences).mock.calls[0][0];
+        expect(snoozeCall.expiryWarningSnoozedUntilUnix).toBeGreaterThanOrEqual(nowSec + 30 * 86_400 - 5);
+        expect(snoozeCall.expiryWarningSnoozedUntilUnix).toBeLessThanOrEqual(nowSec + 30 * 86_400 + 5);
+    });
+
+    it('respects custom expiryWarningDays, disabled 0, and active snooze from uiPreferences', async () => {
+        const dayMs = 24 * 60 * 60 * 1000;
+        vi.mocked(voucherService.getSummaries).mockResolvedValue([
+            {
+                ...mockVouchers[0],
+                localInstanceId: 'inst-30d',
+                validUntil: new Date(Date.now() + 30 * dayMs).toISOString(),
+            },
+            {
+                ...mockVouchers[0],
+                localInstanceId: 'inst-120d',
+                validUntil: new Date(Date.now() + 120 * dayMs).toISOString(),
+            },
+        ]);
+        vi.mocked(settingsService.getConfig).mockResolvedValueOnce({
+            ...mockConfig,
+            uiPreferences: { ...mockConfig.uiPreferences, expiryWarningDays: 60 },
+        });
+
+        const { unmount } = render(<Dashboard />);
+        await waitFor(() => {
+            expect(screen.getByText('dashboard.expiringSoonTitle:1')).toBeInTheDocument();
+        });
+        fireEvent.click(screen.getByTestId('dashboard-expiring-soon-banner-btn'));
+        expect(mockNavigate).toHaveBeenCalledWith({
+            view: 'wallet',
+            initialStatusFilter: 'active',
+            initialFilter: 'expiringSoon',
+            initialExpiringDays: 60,
+        });
+        unmount();
+
+        // Disabled (0) hides banner even with expiring vouchers
+        vi.mocked(settingsService.getConfig).mockResolvedValueOnce({
+            ...mockConfig,
+            uiPreferences: { ...mockConfig.uiPreferences, expiryWarningDays: 0 },
+        });
+        const { unmount: unmountDisabled } = render(<Dashboard />);
+        await waitFor(() => {
+            expect(screen.getByText(/700[.,]00/)).toBeInTheDocument();
+        });
+        expect(screen.queryByTestId('dashboard-expiring-soon-banner-btn')).not.toBeInTheDocument();
+        unmountDisabled();
+
+        // Active snooze hides banner
+        const futureSnooze = Math.floor(Date.now() / 1000) + 10 * 86_400;
+        vi.mocked(settingsService.getConfig).mockResolvedValueOnce({
+            ...mockConfig,
+            uiPreferences: {
+                ...mockConfig.uiPreferences,
+                expiryWarningDays: 180,
+                expiryWarningSnoozeDays: 30,
+                expiryWarningSnoozedUntilUnix: futureSnooze,
+            },
+        });
+        render(<Dashboard />);
+        await waitFor(() => {
+            expect(screen.getByText(/700[.,]00/)).toBeInTheDocument();
+        });
+        expect(screen.queryByTestId('dashboard-expiring-soon-banner-btn')).not.toBeInTheDocument();
     });
 
     it('counts active vouchers expiring within 180 days (120d included, 200d excluded) in dashboard banner', async () => {

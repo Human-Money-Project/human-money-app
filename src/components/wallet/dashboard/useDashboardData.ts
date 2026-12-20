@@ -20,7 +20,11 @@ import {
 import { deriveHasVoucher, hasRatedContacts } from '../../../utils/setupChecklist';
 import {
     buildRecentDashboardActivities,
+    computeExpiryWarningSnoozedUntilUnix,
+    DEFAULT_EXPIRY_WARNING_SNOOZE_DAYS,
+    isExpiryWarningSnoozed,
     isVoucherExpiringSoon,
+    VOUCHER_EXPIRING_SOON_DAYS,
     type DashboardActivityItem,
 } from '../../../utils/walletEvents';
 import { useNavigation } from '../../../context/NavigationContext';
@@ -74,6 +78,7 @@ export function useDashboardData() {
     const [unsupportedMessages, setUnsupportedMessages] = useState<FrontendUnsupportedPostItem[]>([]);
     const [isOpeningSignRequest, setIsOpeningSignRequest] = useState<string | null>(null);
     const [expiringSoonCount, setExpiringSoonCount] = useState(0);
+    const [expiringSoonSnoozedUntil, setExpiringSoonSnoozedUntil] = useState<number | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [voucherCountsByStandard, setVoucherCountsByStandard] = useState<Record<string, number>>({});
     const [hasProtectionRisk, setHasProtectionRisk] = useState(false);
@@ -193,13 +198,22 @@ export function useDashboardData() {
             );
 
             const nowMs = Date.now();
+            const configuredExpiryDays =
+                userSettings?.uiPreferences.expiryWarningDays ?? VOUCHER_EXPIRING_SOON_DAYS;
             setExpiringSoonCount(
-                allSummaries.filter(
-                    (v: VoucherSummary) => v.status === 'active' && isVoucherExpiringSoon(v.validUntil, nowMs),
-                ).length,
+                configuredExpiryDays <= 0
+                    ? 0
+                    : allSummaries.filter(
+                          (v: VoucherSummary) =>
+                              v.status === 'active' &&
+                              isVoucherExpiringSoon(v.validUntil, nowMs, configuredExpiryDays),
+                      ).length,
             );
 
             setAppConfig(userSettings);
+            setExpiringSoonSnoozedUntil(
+                userSettings?.uiPreferences.expiryWarningSnoozedUntilUnix ?? null,
+            );
             const initialMode =
                 (userSettings?.uiPreferences.balanceViewMode as 'spendable' | 'net') ||
                 'spendable';
@@ -516,6 +530,43 @@ export function useDashboardData() {
         [fetchData, protectAction, t],
     );
 
+    const isDismissingExpiringSoonRef = useRef(false);
+    const expiryWarningDays =
+        appConfig?.uiPreferences.expiryWarningDays ?? VOUCHER_EXPIRING_SOON_DAYS;
+    const expiryWarningSnoozeDays =
+        appConfig?.uiPreferences.expiryWarningSnoozeDays ?? DEFAULT_EXPIRY_WARNING_SNOOZE_DAYS;
+    const expiringSoonDismissed = isExpiryWarningSnoozed(
+        expiringSoonSnoozedUntil,
+        expiryWarningSnoozeDays,
+    );
+
+    const handleDismissExpiringSoon = useCallback(async () => {
+        if (isDismissingExpiringSoonRef.current) return;
+        isDismissingExpiringSoonRef.current = true;
+        try {
+            const snoozedUntil = computeExpiryWarningSnoozedUntilUnix(expiryWarningSnoozeDays);
+            const updatedUi = await protectAction(
+                async (pwd) => {
+                    return await settingsService.patchUiPreferences(
+                        { expiryWarningSnoozedUntilUnix: snoozedUntil },
+                        pwd || undefined,
+                    );
+                },
+                protectCommandOptions('patch_ui_preferences'),
+            );
+            if (updatedUi) {
+                setExpiringSoonSnoozedUntil(
+                    updatedUi.expiryWarningSnoozedUntilUnix ?? snoozedUntil,
+                );
+                setAppConfig((prev) => (prev ? { ...prev, uiPreferences: updatedUi } : prev));
+            }
+        } catch (e) {
+            logger.warn(`Failed to dismiss expiry warning banner: ${stringifyError(e)}`);
+        } finally {
+            isDismissingExpiringSoonRef.current = false;
+        }
+    }, [expiryWarningSnoozeDays, protectAction]);
+
     const handleViewModeChange = useCallback(
         async (mode: 'spendable' | 'net') => {
             setBalanceViewMode(mode);
@@ -623,6 +674,9 @@ export function useDashboardData() {
         unsupportedMessages,
         isOpeningSignRequest,
         expiringSoonCount,
+        expiryWarningDays,
+        expiringSoonDismissed,
+        handleDismissExpiringSoon,
         isLoading,
         voucherCountsByStandard,
         hasProtectionRisk,

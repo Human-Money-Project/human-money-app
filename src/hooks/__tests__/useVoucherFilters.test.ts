@@ -149,6 +149,20 @@ describe('useVoucherFilters', () => {
         expect(result.current.filteredVouchers.map((v) => v.localInstanceId)).toEqual(['inst-1', 'inst-2']);
     });
 
+    it('filters by custom expiringSoonDays threshold', () => {
+        const { result } = renderHook(() =>
+            useVoucherFilters({
+                vouchers: mockVouchers,
+                ownUserId: 'did:key:user-own',
+                initialFilter: 'expiringSoon',
+                expiringSoonDays: 60,
+            }),
+        );
+
+        // inst-1 (active, 10 days) matches <= 60 days; inst-2 (active, 90 days) is excluded
+        expect(result.current.filteredVouchers.map((v) => v.localInstanceId)).toEqual(['inst-1']);
+    });
+
     it('searches by free-text case-insensitive', () => {
         const { result } = renderHook(() => useVoucherFilters({ vouchers: mockVouchers, ownUserId: 'did:key:user-own' }));
 

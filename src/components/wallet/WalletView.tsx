@@ -21,6 +21,7 @@ import {
 
 import { useNavigation } from "../../context/NavigationContext";
 import { useVoucherFilters } from "../../hooks/useVoucherFilters";
+import { VOUCHER_EXPIRING_SOON_DAYS } from "../../utils/walletEvents";
 import { VoucherFilterBar } from "../voucher/VoucherFilterBar";
 
 export function WalletView() {
@@ -41,6 +42,11 @@ export function WalletView() {
     const initialStatusFilter = appState.view === 'wallet' ? appState.initialStatusFilter : undefined;
     const initialStandardFilter = appState.view === 'wallet' ? appState.initialStandardFilter : undefined;
     const initialFilter = appState.view === 'wallet' ? appState.initialFilter : undefined;
+    const initialExpiringDays = appState.view === 'wallet' ? appState.initialExpiringDays : undefined;
+    const expiringSoonDays =
+        initialExpiringDays && initialExpiringDays > 0
+            ? initialExpiringDays
+            : VOUCHER_EXPIRING_SOON_DAYS;
 
     const {
         statusFilters,
@@ -67,7 +73,8 @@ export function WalletView() {
         ownUserId,
         initialStatusFilter, 
         initialStandardFilter,
-        initialFilter
+        initialFilter,
+        expiringSoonDays,
     });
 
     const fetchSeqRef = useRef(0);
@@ -232,6 +239,7 @@ export function WalletView() {
                     setModeFilter={setModeFilter}
                     expiringSoonOnly={expiringSoonOnly}
                     setExpiringSoonOnly={setExpiringSoonOnly}
+                    expiringSoonDays={expiringSoonDays}
                     sortOption={sortOption}
                     setSortOption={setSortOption}
                     statusCounts={statusCounts}

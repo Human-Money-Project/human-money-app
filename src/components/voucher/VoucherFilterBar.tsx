@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Filter, ChevronDown, History, X, Search, ArrowUpDown, Clock } from "lucide-react";
 import { Card } from "../ui/Card";
 import { VoucherOriginFilter, VoucherModeFilter, VoucherSortOption } from "../../hooks/useVoucherFilters";
+import { VOUCHER_EXPIRING_SOON_DAYS } from "../../utils/walletEvents";
 
 interface VoucherFilterBarProps {
     statusFilters: string[];
@@ -16,6 +17,7 @@ interface VoucherFilterBarProps {
     setModeFilter: (mode: VoucherModeFilter) => void;
     expiringSoonOnly: boolean;
     setExpiringSoonOnly: (val: boolean | ((prev: boolean) => boolean)) => void;
+    expiringSoonDays?: number;
     sortOption: VoucherSortOption;
     setSortOption: (sort: VoucherSortOption) => void;
     statusCounts: Record<string, number>;
@@ -39,6 +41,7 @@ export function VoucherFilterBar({
     setModeFilter,
     expiringSoonOnly,
     setExpiringSoonOnly,
+    expiringSoonDays = VOUCHER_EXPIRING_SOON_DAYS,
     sortOption,
     setSortOption,
     statusCounts,
@@ -209,7 +212,7 @@ export function VoucherFilterBar({
                                 }`}
                             >
                                 <Clock size={13} />
-                                <span>{t('voucher.filter.expiringSoon')}</span>
+                                <span>{t('voucher.filter.expiringSoon', { days: expiringSoonDays })}</span>
                             </button>
                         </div>
                     </div>

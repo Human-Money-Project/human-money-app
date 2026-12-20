@@ -189,11 +189,12 @@ pub fn patch_ui_preferences_impl(
             patch.apply_to(prefs);
             let wifi_unlocked = was_wifi_only && !prefs.market_poll_wifi_only;
             let muted_changed = prefs.muted_market_dids != prev_muted;
+            let trigger_backup = !patch.is_expiry_snooze_only();
             wake = crate::state::SyncWakeRequest {
                 seal: wifi_unlocked,
-                local_backup: has_local_auto_backup,
-                sync_backup: wifi_unlocked || has_active_sync_backup,
-                sync_backup_force: has_active_sync_backup,
+                local_backup: trigger_backup && has_local_auto_backup,
+                sync_backup: wifi_unlocked || (trigger_backup && has_active_sync_backup),
+                sync_backup_force: trigger_backup && has_active_sync_backup,
                 market: wifi_unlocked
                     || muted_changed
                     || (!was_market && prefs.market_sync_enabled)
@@ -1008,6 +1009,61 @@ mod tests {
         assert!(wake_wifi.sync_backup);
         assert!(wake_wifi.market);
         assert!(wake_wifi.post);
+    }
+
+    #[test]
+    fn test_patch_ui_preferences_expiry_snooze_skips_backup_wake() {
+        let (dir_guard, state, pw) = setup_s11_settings_fixture("expiry_snooze_no_wake");
+        assert!(dir_guard.0.exists());
+        let backup_dir = dir_guard.0.join("local_backups");
+        std::fs::create_dir_all(&backup_dir).unwrap();
+
+        patch_security_policy_impl(
+            SecurityPolicyPatch {
+                auto_backup_enabled: Some(true),
+                backup_sync_folder: Some(Some(backup_dir.to_string_lossy().to_string())),
+                ..Default::default()
+            },
+            Some(pw.clone()),
+            &state,
+        )
+        .unwrap();
+
+        reset_wake(&state);
+        let updated = patch_ui_preferences_impl(
+            UiPreferencesPatch {
+                expiry_warning_snoozed_until_unix: Some(Some(1_900_000_000)),
+                ..Default::default()
+            },
+            Some(pw.clone()),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(
+            updated.expiry_warning_snoozed_until_unix,
+            Some(1_900_000_000)
+        );
+        let snooze_wake = state.sync_control_snapshot().pending_wake;
+        assert!(
+            snooze_wake.is_empty(),
+            "snooze-only patch must not wake backup or sync lanes, got {:?}",
+            snooze_wake
+        );
+
+        reset_wake(&state);
+        let updated_threshold = patch_ui_preferences_impl(
+            UiPreferencesPatch {
+                expiry_warning_days: Some(60),
+                ..Default::default()
+            },
+            Some(pw),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(updated_threshold.expiry_warning_days, 60);
+        assert_eq!(updated_threshold.expiry_warning_snoozed_until_unix, None);
+        let threshold_wake = state.sync_control_snapshot().pending_wake;
+        assert!(threshold_wake.local_backup);
     }
 
     #[test]

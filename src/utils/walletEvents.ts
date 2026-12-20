@@ -517,20 +517,59 @@ export function formatSignedNetBalance(amountStr?: string): string {
 }
 
 export const VOUCHER_EXPIRING_SOON_DAYS = 180;
+export const DEFAULT_EXPIRY_WARNING_SNOOZE_DAYS = 30;
+export const EXPIRY_WARNING_DAY_OPTIONS = [0, 30, 60, 90, 180, 365] as const;
+export const EXPIRY_WARNING_SNOOZE_DAY_OPTIONS = [7, 14, 30, 60, 90] as const;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const DAY_SEC = 86_400;
 
 /**
  * Returns true if the voucher has a valid expiry strictly in the future and
- * within `VOUCHER_EXPIRING_SOON_DAYS` (180 days) from `referenceTimeMs`.
+ * within `thresholdDays` (default 180 days) from `referenceTimeMs`.
+ * Returns false when `thresholdDays <= 0`.
  */
 export function isVoucherExpiringSoon(
     validUntil: string | undefined,
     referenceTimeMs: number = Date.now(),
+    thresholdDays: number = VOUCHER_EXPIRING_SOON_DAYS,
 ): boolean {
-    if (!validUntil) return false;
+    if (!validUntil || !Number.isFinite(thresholdDays) || thresholdDays <= 0) return false;
     const expiryMs = new Date(validUntil).getTime();
     if (Number.isNaN(expiryMs)) return false;
-    return expiryMs > referenceTimeMs && expiryMs <= referenceTimeMs + VOUCHER_EXPIRING_SOON_DAYS * DAY_MS;
+    return expiryMs > referenceTimeMs && expiryMs <= referenceTimeMs + thresholdDays * DAY_MS;
+}
+
+/**
+ * Returns true while an expiry-warning snooze timestamp is strictly in the future
+ * and within `snoozeDays` of `referenceTimeMs` (guards against clock rollbacks).
+ */
+export function isExpiryWarningSnoozed(
+    snoozedUntilUnix: number | null | undefined,
+    snoozeDays: number = DEFAULT_EXPIRY_WARNING_SNOOZE_DAYS,
+    referenceTimeMs: number = Date.now(),
+): boolean {
+    if (typeof snoozedUntilUnix !== 'number' || !Number.isFinite(snoozedUntilUnix) || snoozedUntilUnix <= 0) {
+        return false;
+    }
+    const nowSec = Math.floor(referenceTimeMs / 1000);
+    const clampedDays = Number.isFinite(snoozeDays)
+        ? Math.max(1, Math.min(365, Math.floor(snoozeDays)))
+        : DEFAULT_EXPIRY_WARNING_SNOOZE_DAYS;
+    const maxHorizonSec = clampedDays * DAY_SEC;
+    return snoozedUntilUnix > nowSec && snoozedUntilUnix <= nowSec + maxHorizonSec;
+}
+
+/**
+ * Computes the Unix timestamp (seconds) until which the expiry warning stays hidden.
+ */
+export function computeExpiryWarningSnoozedUntilUnix(
+    snoozeDays: number = DEFAULT_EXPIRY_WARNING_SNOOZE_DAYS,
+    referenceTimeMs: number = Date.now(),
+): number {
+    const clampedDays = Number.isFinite(snoozeDays)
+        ? Math.max(1, Math.min(365, Math.floor(snoozeDays)))
+        : DEFAULT_EXPIRY_WARNING_SNOOZE_DAYS;
+    return Math.floor(referenceTimeMs / 1000) + clampedDays * DAY_SEC;
 }
 
 export function formatRelativeExpiry(

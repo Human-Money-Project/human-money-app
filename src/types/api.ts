@@ -107,6 +107,9 @@ export interface UiPreferences {
     mediaAutoLoadMaxHops: number;
     postPaymentIntakePolicy?: 'standard' | 'strict' | string;
     mutedMarketDids?: string[];
+    expiryWarningDays?: number;
+    expiryWarningSnoozeDays?: number;
+    expiryWarningSnoozedUntilUnix?: number | null;
 }
 
 export interface SecurityPolicy {
@@ -172,6 +175,9 @@ export interface UiPreferencesPatch {
     mediaAutoLoadMaxHops?: number;
     postPaymentIntakePolicy?: 'standard' | 'strict' | string;
     mutedMarketDids?: string[];
+    expiryWarningDays?: number;
+    expiryWarningSnoozeDays?: number;
+    expiryWarningSnoozedUntilUnix?: number | null;
 }
 
 export interface SecurityPolicyPatch {
@@ -279,7 +285,7 @@ export type AppState =
     | { view: "sign_request"; voucherData: VoucherDetails; requestMsgId?: string; senderDid?: string; anchorManifestJson?: string; anchorDelegationsJson?: string }
     | { view: "conflict_details"; proofId: string; previousView?: AppState }
     | { view: "conflict_list" }
-    | { view: "wallet"; initialStatusFilter?: string; initialStandardFilter?: string; initialFilter?: 'all' | 'received' | 'own' | 'expiringSoon' }
+    | { view: "wallet"; initialStatusFilter?: string; initialStandardFilter?: string; initialFilter?: 'all' | 'received' | 'own' | 'expiringSoon'; initialExpiringDays?: number }
     | { view: "marketplace"; selectedDid?: string; initialTab?: 'board' | 'people' | 'mine'; initialOpenEditor?: boolean }
     | { view: "messages"; initialThreadId?: string; initialFilterAdId?: string }
     | { view: "help_center"; topic?: HelpTopicId; previousView?: AppState };

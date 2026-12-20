@@ -2,7 +2,7 @@
 import { useState, useMemo } from 'react';
 import { VoucherSummary } from '../types';
 import { isSameIdentity } from '../utils/userIdHelper';
-import { isVoucherExpiringSoon } from '../utils/walletEvents';
+import { isVoucherExpiringSoon, VOUCHER_EXPIRING_SOON_DAYS } from '../utils/walletEvents';
 
 export type VoucherOriginFilter = 'all' | 'received' | 'own';
 export type VoucherModeFilter = 'all' | 'real' | 'test';
@@ -14,6 +14,7 @@ interface UseVoucherFiltersProps {
     initialStatusFilter?: string;
     initialStandardFilter?: string;
     initialFilter?: 'all' | 'received' | 'own' | 'expiringSoon';
+    expiringSoonDays?: number;
 }
 
 export function useVoucherFilters({ 
@@ -21,7 +22,8 @@ export function useVoucherFilters({
     ownUserId,
     initialStatusFilter, 
     initialStandardFilter,
-    initialFilter
+    initialFilter,
+    expiringSoonDays = VOUCHER_EXPIRING_SOON_DAYS,
 }: UseVoucherFiltersProps) {
     const [statusFilters, setStatusFilters] = useState<string[]>(initialStatusFilter ? [initialStatusFilter] : []);
     const [standardFilters, setStandardFilters] = useState<string[]>(initialStandardFilter ? [initialStandardFilter] : []);
@@ -76,10 +78,10 @@ export function useVoucherFilters({
             if (modeFilter === 'real' && v.isTestVoucher) return false;
             if (modeFilter === 'test' && !v.isTestVoucher) return false;
 
-            // 5. Expiring soon filter (< 180 days)
+            // 5. Expiring soon filter (< expiringSoonDays)
             if (expiringSoonOnly) {
                 if (statusName !== 'active') return false;
-                if (!isVoucherExpiringSoon(v.validUntil, referenceTime)) return false;
+                if (!isVoucherExpiringSoon(v.validUntil, referenceTime, expiringSoonDays)) return false;
             }
 
             // 6. Search Query
@@ -128,7 +130,7 @@ export function useVoucherFilters({
                     return 0;
             }
         });
-    }, [vouchers, statusFilters, standardFilters, originFilter, modeFilter, expiringSoonOnly, searchQuery, sortOption, ownUserId, referenceTime]);
+    }, [vouchers, statusFilters, standardFilters, originFilter, modeFilter, expiringSoonOnly, expiringSoonDays, searchQuery, sortOption, ownUserId, referenceTime]);
 
     const activeFilterCount = statusFilters.length + 
         standardFilters.length + 

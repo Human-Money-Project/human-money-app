@@ -2,6 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+    Clock,
     Fingerprint,
     Globe,
     User,
@@ -24,8 +25,15 @@ import { useSession } from '../../context/SessionContext';
 import { useOptionalNavigation } from '../../context/NavigationContext';
 import { AppConfigDto, PrivacyDefault, SecurityPolicyPatch } from '../../types';
 import { settingsService } from '../../services/settingsService';
+import { protectCommandOptions } from '../../services/commandPolicy';
 import { logger } from '../../utils/log';
 import { stringifyError, translateError } from '../../utils/errorHelper';
+import {
+    DEFAULT_EXPIRY_WARNING_SNOOZE_DAYS,
+    EXPIRY_WARNING_DAY_OPTIONS,
+    EXPIRY_WARNING_SNOOZE_DAY_OPTIONS,
+    VOUCHER_EXPIRING_SOON_DAYS,
+} from '../../utils/walletEvents';
 
 export interface ProfileTabProps {
     userId: string;
@@ -52,14 +60,82 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
     const [marketSendCardOnPayment, setMarketSendCardOnPayment] = useState<boolean>(
         config?.uiPreferences.marketSendCardOnPayment ?? false,
     );
+    const [expiryWarningDays, setExpiryWarningDays] = useState<number>(
+        config?.uiPreferences.expiryWarningDays ?? VOUCHER_EXPIRING_SOON_DAYS,
+    );
+    const [expiryWarningSnoozeDays, setExpiryWarningSnoozeDays] = useState<number>(
+        config?.uiPreferences.expiryWarningSnoozeDays ?? DEFAULT_EXPIRY_WARNING_SNOOZE_DAYS,
+    );
+    const [isSavingExpiryWarning, setIsSavingExpiryWarning] = useState(false);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
     const privacyDefault = config?.securityPolicy.privacyDefault;
 
     useEffect(() => {
         if (config) {
             setMarketSendCardOnPayment(config.uiPreferences.marketSendCardOnPayment ?? false);
+            setExpiryWarningDays(
+                config.uiPreferences.expiryWarningDays ?? VOUCHER_EXPIRING_SOON_DAYS,
+            );
+            setExpiryWarningSnoozeDays(
+                config.uiPreferences.expiryWarningSnoozeDays ?? DEFAULT_EXPIRY_WARNING_SNOOZE_DAYS,
+            );
         }
     }, [config]);
+
+    const handleSaveExpiryWarning = async (patch: {
+        expiryWarningDays?: number;
+        expiryWarningSnoozeDays?: number;
+    }) => {
+        if (isSavingExpiryWarning) return;
+        const prevDays = expiryWarningDays;
+        const prevSnooze = expiryWarningSnoozeDays;
+        if (patch.expiryWarningDays !== undefined) {
+            setExpiryWarningDays(patch.expiryWarningDays);
+        }
+        if (patch.expiryWarningSnoozeDays !== undefined) {
+            setExpiryWarningSnoozeDays(patch.expiryWarningSnoozeDays);
+        }
+        setIsSavingExpiryWarning(true);
+        setErrorMsg(null);
+        try {
+            const updatedUi = await protectAction(
+                async (pwd) => {
+                    return await settingsService.patchUiPreferences(patch, pwd || undefined);
+                },
+                protectCommandOptions('patch_ui_preferences'),
+            );
+            if (!updatedUi) {
+                setExpiryWarningDays(prevDays);
+                setExpiryWarningSnoozeDays(prevSnooze);
+                return;
+            }
+            setExpiryWarningDays(updatedUi.expiryWarningDays ?? VOUCHER_EXPIRING_SOON_DAYS);
+            setExpiryWarningSnoozeDays(
+                updatedUi.expiryWarningSnoozeDays ?? DEFAULT_EXPIRY_WARNING_SNOOZE_DAYS,
+            );
+            if (config && onConfigUpdated) {
+                onConfigUpdated({ ...config, uiPreferences: updatedUi });
+            }
+        } catch (err) {
+            logger.error(`Failed to save expiry warning settings: ${stringifyError(err)}`);
+            setExpiryWarningDays(prevDays);
+            setExpiryWarningSnoozeDays(prevSnooze);
+            setErrorMsg(translateError(err, t));
+        } finally {
+            setIsSavingExpiryWarning(false);
+        }
+    };
+
+    const expiryDayOptions: number[] = (EXPIRY_WARNING_DAY_OPTIONS as readonly number[]).includes(
+        expiryWarningDays,
+    )
+        ? [...EXPIRY_WARNING_DAY_OPTIONS]
+        : [...EXPIRY_WARNING_DAY_OPTIONS, expiryWarningDays].sort((a, b) => a - b);
+    const expirySnoozeOptions: number[] = (
+        EXPIRY_WARNING_SNOOZE_DAY_OPTIONS as readonly number[]
+    ).includes(expiryWarningSnoozeDays)
+        ? [...EXPIRY_WARNING_SNOOZE_DAY_OPTIONS]
+        : [...EXPIRY_WARNING_SNOOZE_DAY_OPTIONS, expiryWarningSnoozeDays].sort((a, b) => a - b);
 
     const handleSaveSendCardToggle = async (val: boolean) => {
         const prev = marketSendCardOnPayment;
@@ -94,14 +170,18 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                 <div className="space-y-4">
                     <MyProfileCard compact showSkills={false} />
 
+                    {errorMsg && (
+                        <div
+                            role="alert"
+                            className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl flex items-center justify-between"
+                        >
+                            <span>{errorMsg}</span>
+                            <button type="button" onClick={() => setErrorMsg(null)} className="text-rose-500 hover:text-rose-700 font-bold ml-2">×</button>
+                        </div>
+                    )}
+
                     {/* Marketplace Send Card On Payment Toggle (Expert only) */}
                     <Advanced>
-                        {errorMsg && (
-                            <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl flex items-center justify-between">
-                                <span>{errorMsg}</span>
-                                <button type="button" onClick={() => setErrorMsg(null)} className="text-rose-500 hover:text-rose-700 font-bold ml-2">×</button>
-                            </div>
-                        )}
                         <div className="flex items-start gap-3 p-3 bg-white border border-theme-subtle rounded-xl hover:border-theme-primary/40 transition-colors pt-3">
                             <input
                                 type="checkbox"
@@ -133,6 +213,76 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                             </span>
                         </div>
                         <LanguageSelector variant="select" />
+                    </div>
+
+                    {/* Voucher Expiry Warning (compact one-liner visible in Simple and Expert modes) */}
+                    <div className="pt-3 border-t border-theme-subtle/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-2 shrink-0">
+                            <Clock size={15} className="text-theme-primary shrink-0" />
+                            <span className="text-xs font-bold text-theme-secondary">
+                                {t('settings.expiryWarningLabel')}
+                            </span>
+                            <HelpIcon topic="voucherExpiry" size={14} />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-theme-light">
+                            <label
+                                htmlFor="expiryWarningDaysSelect"
+                                className="inline-flex items-center gap-1.5"
+                            >
+                                <span>{t('settings.expiryWarningUnder')}</span>
+                                <select
+                                    id="expiryWarningDaysSelect"
+                                    data-testid="expiry-warning-days-select"
+                                    value={expiryWarningDays}
+                                    disabled={isSavingExpiryWarning}
+                                    onChange={(e) =>
+                                        void handleSaveExpiryWarning({
+                                            expiryWarningDays: Number(e.target.value),
+                                        })
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-theme-subtle bg-white text-xs font-semibold text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer disabled:opacity-50"
+                                >
+                                    {expiryDayOptions.map((days) => (
+                                        <option key={days} value={days}>
+                                            {days === 0
+                                                ? t('settings.expiryWarningOff')
+                                                : days === VOUCHER_EXPIRING_SOON_DAYS
+                                                  ? t('settings.expiryWarningDaysDefaultOption', { days })
+                                                  : t('settings.expiryWarningDaysOption', { days })}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                            <span className="text-theme-light/50" aria-hidden="true">·</span>
+                            <label
+                                htmlFor="expiryWarningSnoozeSelect"
+                                className={`inline-flex items-center gap-1.5 ${
+                                    expiryWarningDays === 0 ? 'opacity-50' : ''
+                                }`}
+                            >
+                                <span>{t('settings.expiryWarningRepeat')}</span>
+                                <select
+                                    id="expiryWarningSnoozeSelect"
+                                    data-testid="expiry-warning-snooze-select"
+                                    value={expiryWarningSnoozeDays}
+                                    disabled={isSavingExpiryWarning || expiryWarningDays === 0}
+                                    onChange={(e) =>
+                                        void handleSaveExpiryWarning({
+                                            expiryWarningSnoozeDays: Number(e.target.value),
+                                        })
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-theme-subtle bg-white text-xs font-semibold text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                >
+                                    {expirySnoozeOptions.map((days) => (
+                                        <option key={days} value={days}>
+                                            {days === DEFAULT_EXPIRY_WARNING_SNOOZE_DAYS
+                                                ? t('settings.expiryWarningDaysDefaultOption', { days })
+                                                : t('settings.expiryWarningDaysOption', { days })}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                        </div>
                     </div>
 
                     {/* User ID (DID) stays hidden in Simple mode */}

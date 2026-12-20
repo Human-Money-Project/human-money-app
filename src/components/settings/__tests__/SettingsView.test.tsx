@@ -1231,4 +1231,59 @@ describe('SettingsView Component', () => {
     await waitFor(() => expect(toggle).not.toBeDisabled());
     expect(toggle).toBeChecked();
   });
+
+  it('renders and persists one-line expiry warning controls in simple mode with error rollback', async () => {
+    const user = userEvent.setup();
+    renderSettingsView('simple');
+
+    const daysSelect = await screen.findByTestId('expiry-warning-days-select');
+    const snoozeSelect = screen.getByTestId('expiry-warning-snooze-select');
+    expect(daysSelect).toHaveValue('180');
+    expect(snoozeSelect).toHaveValue('30');
+    expect(snoozeSelect).not.toBeDisabled();
+
+    await user.selectOptions(daysSelect, '60');
+    await waitFor(() => {
+      expect(settingsService.patchUiPreferences).toHaveBeenCalledWith(
+        { expiryWarningDays: 60 },
+        'test-password',
+      );
+    });
+    expect(daysSelect).toHaveValue('60');
+
+    await user.selectOptions(snoozeSelect, '60');
+    await waitFor(() => {
+      expect(settingsService.patchUiPreferences).toHaveBeenCalledWith(
+        { expiryWarningSnoozeDays: 60 },
+        'test-password',
+      );
+    });
+    expect(snoozeSelect).toHaveValue('60');
+
+    // Disabling warning days disables repeat interval selector
+    await user.selectOptions(daysSelect, '0');
+    await waitFor(() => {
+      expect(settingsService.patchUiPreferences).toHaveBeenCalledWith(
+        { expiryWarningDays: 0 },
+        'test-password',
+      );
+    });
+    expect(snoozeSelect).toBeDisabled();
+
+    // Cancelling auth prompt rolls back selection without showing an error alert
+    mockProtectAction.mockResolvedValueOnce(undefined);
+    await user.selectOptions(daysSelect, '90');
+    await waitFor(() => {
+      expect(daysSelect).toHaveValue('0');
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    // Failed patch rolls back selection and shows accessible alert in simple mode
+    vi.mocked(settingsService.patchUiPreferences).mockRejectedValueOnce(new Error('Disk full'));
+    await user.selectOptions(daysSelect, '90');
+    await waitFor(() => {
+      expect(daysSelect).toHaveValue('0');
+      expect(screen.getByRole('alert')).toHaveTextContent(/Disk full/i);
+    });
+  });
 });
