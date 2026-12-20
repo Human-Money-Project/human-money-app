@@ -99,7 +99,8 @@ export function computeSha256Sums(artifactsDir) {
                 d.isFile() &&
                 d.name !== 'SHA256SUMS.txt' &&
                 d.name !== 'humoco-release-manifest.json' &&
-                d.name !== 'humoco-release-manifest.draft.json',
+                d.name !== 'humoco-release-manifest.draft.json' &&
+                !d.name.endsWith('.idsig'),
         )
         .map((d) => d.name)
         .sort();

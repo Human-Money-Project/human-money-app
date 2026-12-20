@@ -168,13 +168,14 @@ function makeSamplePayload(filename = 'Human-Money-App_1.0.0_amd64.AppImage') {
     assert.equal(verified.app.version, '1.0.0');
 }
 
-// 4. computeSha256Sums ignores manifest, draft manifest, and sums files
+// 4. computeSha256Sums ignores manifest, draft manifest, sums, and .idsig sidecar files
 {
     const dir = makeTempDir();
     try {
         fs.writeFileSync(path.join(dir, 'SHA256SUMS.txt'), 'old', 'utf8');
         fs.writeFileSync(path.join(dir, 'humoco-release-manifest.json'), '{}', 'utf8');
         fs.writeFileSync(path.join(dir, 'humoco-release-manifest.draft.json'), '{}', 'utf8');
+        fs.writeFileSync(path.join(dir, 'human-money-app_0.11.8_android-universal.apk.idsig'), 'idsig', 'utf8');
         fs.writeFileSync(path.join(dir, 'installer.exe'), Buffer.from('exe'), 'utf8');
         const { byName } = computeSha256Sums(dir);
         assert.deepEqual([...byName.keys()], ['installer.exe']);

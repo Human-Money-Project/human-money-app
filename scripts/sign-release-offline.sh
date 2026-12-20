@@ -190,6 +190,7 @@ elif [[ "${#UNSIGNED_APKS[@]}" -eq 1 ]]; then
         --ks-key-alias "$KS_ALIAS" \
         --ks-pass "env:${KS_PASS_ENV}" \
         --key-pass "env:${KEY_PASS_ENV}" \
+        --v4-signing-enabled false \
         --out "$SIGNED_APK" \
         "${TMP_DIR}/aligned.apk"
 
@@ -197,7 +198,7 @@ elif [[ "${#UNSIGNED_APKS[@]}" -eq 1 ]]; then
     "$ZIPALIGN" -c -P 16 4 "$SIGNED_APK"
     "$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK"
 
-    rm -f "$UNSIGNED_APK"
+    rm -f "$UNSIGNED_APK" "${SIGNED_APK}.idsig"
     echo "Signed APK verified and unsigned copy removed: ${SIGNED_APK}"
 fi
 
