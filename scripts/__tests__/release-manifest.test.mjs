@@ -361,4 +361,136 @@ function makeSamplePayload(filename = 'Human-Money-App_1.0.0_amd64.AppImage') {
     );
 }
 
+// 4. External --sync-php-zip and --sync-php-zip-sha256 keep human-money-postbox-php.zip out of SHA256SUMS.txt
+{
+    const dir = makeTempDir();
+    try {
+        const keyPath = path.join(dir, 'release-v1.key.json');
+        const artifactsDir = path.join(dir, 'artifacts');
+        const externalDir = path.join(dir, 'external');
+        fs.mkdirSync(artifactsDir);
+        fs.mkdirSync(externalDir);
+
+        const appImageBytes = Buffer.from('appimage-bytes-v0118');
+        const phpZipBytes = Buffer.from('postbox-php-zip-bytes-v0414');
+        const expectedZipSha = crypto.createHash('sha256').update(phpZipBytes).digest('hex');
+
+        fs.writeFileSync(path.join(artifactsDir, 'human-money-app_0.11.8_linux-x86_64.AppImage'), appImageBytes);
+        const externalZipPath = path.join(externalDir, 'human-money-postbox-php.zip');
+        fs.writeFileSync(externalZipPath, phpZipBytes);
+
+        const env = { ...process.env, TEST_REL_PW: 'correct-horse-battery-staple' };
+        const genOut = JSON.parse(
+            execFileSync(
+                process.execPath,
+                [CLI_PATH, 'generate-key', '--out', keyPath, '--key-id', 'release-v1', '--passphrase-env', 'TEST_REL_PW'],
+                { env, encoding: 'utf8' },
+            ),
+        );
+
+        // init-draft with --sync-php-zip-sha256 embeds real hash directly
+        const draftWithShaPath = path.join(dir, 'draft-with-sha.json');
+        execFileSync(
+            process.execPath,
+            [
+                CLI_PATH,
+                'init-draft',
+                '--artifacts-dir', artifactsDir,
+                '--version', '0.11.8',
+                '--tag', 'v0.11.8',
+                '--sync-version', '0.4.14',
+                '--sync-php-zip-sha256', `sha256:${expectedZipSha.toUpperCase()}`,
+                '--out', draftWithShaPath,
+            ],
+            { env, encoding: 'utf8' },
+        );
+        const draftWithSha = JSON.parse(fs.readFileSync(draftWithShaPath, 'utf8'));
+        assert.equal(draftWithSha.sync.php_zip_sha256, expectedZipSha);
+
+        // Draft with all-zero placeholder + sign-manifest --sync-php-zip (external)
+        const draftZeroPath = path.join(dir, 'draft-zero.json');
+        execFileSync(
+            process.execPath,
+            [
+                CLI_PATH,
+                'init-draft',
+                '--artifacts-dir', artifactsDir,
+                '--version', '0.11.8',
+                '--tag', 'v0.11.8',
+                '--sync-version', '0.4.14',
+                '--out', draftZeroPath,
+            ],
+            { env, encoding: 'utf8' },
+        );
+        assert.equal(JSON.parse(fs.readFileSync(draftZeroPath, 'utf8')).sync.php_zip_sha256, '00'.repeat(32));
+
+        const manifestFromZip = path.join(dir, 'manifest-zip.json');
+        const sumsPath = path.join(artifactsDir, 'SHA256SUMS.txt');
+        execFileSync(
+            process.execPath,
+            [
+                CLI_PATH,
+                'sign-manifest',
+                '--key', keyPath,
+                '--input', draftZeroPath,
+                '--out', manifestFromZip,
+                '--artifacts-dir', artifactsDir,
+                '--sums-out', sumsPath,
+                '--sync-php-zip', externalZipPath,
+                '--passphrase-env', 'TEST_REL_PW',
+            ],
+            { env, encoding: 'utf8' },
+        );
+        const verifiedFromZip = verifyReleaseManifest({
+            envelope: JSON.parse(fs.readFileSync(manifestFromZip, 'utf8')),
+            activePubkeyHex: genOut.public_key_hex,
+        });
+        assert.equal(verifiedFromZip.sync.php_zip_sha256, expectedZipSha);
+        assert.doesNotMatch(fs.readFileSync(sumsPath, 'utf8'), /human-money-postbox-php\.zip/);
+
+        // sign-manifest --sync-php-zip-sha256 overrides all-zero placeholder
+        const manifestFromHex = path.join(dir, 'manifest-hex.json');
+        execFileSync(
+            process.execPath,
+            [
+                CLI_PATH,
+                'sign-manifest',
+                '--key', keyPath,
+                '--input', draftZeroPath,
+                '--out', manifestFromHex,
+                '--artifacts-dir', artifactsDir,
+                '--sync-php-zip-sha256', expectedZipSha,
+                '--passphrase-env', 'TEST_REL_PW',
+            ],
+            { env, encoding: 'utf8' },
+        );
+        const verifiedFromHex = verifyReleaseManifest({
+            envelope: JSON.parse(fs.readFileSync(manifestFromHex, 'utf8')),
+            activePubkeyHex: genOut.public_key_hex,
+        });
+        assert.equal(verifiedFromHex.sync.php_zip_sha256, expectedZipSha);
+
+        // Rejects all-zero or malformed --sync-php-zip-sha256
+        assert.throws(
+            () =>
+                execFileSync(
+                    process.execPath,
+                    [
+                        CLI_PATH,
+                        'sign-manifest',
+                        '--key', keyPath,
+                        '--input', draftZeroPath,
+                        '--out', path.join(dir, 'bad.json'),
+                        '--sync-php-zip-sha256', '00'.repeat(32),
+                        '--passphrase-env', 'TEST_REL_PW',
+                    ],
+                    { env, encoding: 'utf8', stdio: 'pipe' },
+                ),
+            /must be 64 non-zero lowercase hex characters/,
+        );
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
 console.log('All release-manifest CLI tests passed.');

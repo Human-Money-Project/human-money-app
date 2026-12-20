@@ -389,13 +389,33 @@ jobs:
 
       - name: Generate release manifest draft
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
         run: |
-          node human-money-app/scripts/release-manifest.mjs init-draft \
-            --artifacts-dir release-assets \
-            --version "$APP_VERSION" \
-            --tag "${{ steps.get_version.outputs.release_tag }}" \
-            --sync-version "$POSTBOX_VERSION" \
+          INIT_ARGS=(
+            --artifacts-dir release-assets
+            --version "$APP_VERSION"
+            --tag "${{ steps.get_version.outputs.release_tag }}"
+            --sync-version "$POSTBOX_VERSION"
             --out release-assets/humoco-release-manifest.draft.json
+          )
+          POSTBOX_DIGEST="$(gh release view "v${POSTBOX_VERSION}" --repo Human-Money-Project/human-money-postbox --json assets 2>/dev/null \
+            | node -e "
+              const fs = require('node:fs');
+              const raw = fs.readFileSync(0, 'utf8').trim();
+              if (!raw) process.exit(0);
+              const data = JSON.parse(raw);
+              const asset = (data.assets || []).find((a) => a.name === 'human-money-postbox-php.zip');
+              const d = asset && asset.digest ? String(asset.digest).replace(/^sha256:/i, '').toLowerCase() : '';
+              if (/^[0-9a-f]{64}$/.test(d) && !/^0+$/.test(d)) console.log(d);
+            " 2>/dev/null || true)"
+          if [ -n "$POSTBOX_DIGEST" ]; then
+            echo "Embedded sync.php_zip_sha256 from human-money-postbox v${POSTBOX_VERSION}: $POSTBOX_DIGEST"
+            INIT_ARGS+=(--sync-php-zip-sha256 "$POSTBOX_DIGEST")
+          else
+            echo "No published/draft human-money-postbox-php.zip digest found yet for v${POSTBOX_VERSION}; publish-release.sh will resolve it offline."
+          fi
+          node human-money-app/scripts/release-manifest.mjs init-draft "${INIT_ARGS[@]}"
 
       - name: Create Draft GitHub Release (never live without offline signature)
         uses: softprops/action-gh-release@v2

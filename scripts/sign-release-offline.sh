@@ -17,6 +17,8 @@ KEYSTORE=""
 KS_ALIAS="${HUMOCO_ANDROID_KEY_ALIAS:-}"
 KS_PASS_ENV="HUMOCO_ANDROID_KEYSTORE_PASSWORD"
 KEY_PASS_ENV="HUMOCO_ANDROID_KEY_PASSWORD"
+SYNC_PHP_ZIP_SHA256=""
+SYNC_PHP_ZIP=""
 
 usage() {
     cat <<'EOF'
@@ -29,6 +31,8 @@ Required:
 Options:
   --draft <draft.json>            Manifest draft path (default: <artifacts-dir>/humoco-release-manifest.draft.json)
   --manifest-passphrase-env <ENV> Env var holding manifest key passphrase (default: HUMOCO_RELEASE_KEY_PASSPHRASE)
+  --sync-php-zip-sha256 <hex>     Explicit 64-char SHA-256 for sync.php_zip_sha256 (keeps PHP zip out of SHA256SUMS.txt)
+  --sync-php-zip <path>           External human-money-postbox-php.zip to hash for sync.php_zip_sha256
   --keystore <path>               Android release keystore (required if *-unsigned.apk is present)
   --ks-alias <alias>              Android keystore key alias (default: $HUMOCO_ANDROID_KEY_ALIAS)
   --ks-pass-env <ENV>             Env var holding Android keystore password (default: HUMOCO_ANDROID_KEYSTORE_PASSWORD)
@@ -53,6 +57,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         --manifest-passphrase-env)
             MANIFEST_PW_ENV="${2:-}"
+            shift 2
+            ;;
+        --sync-php-zip-sha256)
+            SYNC_PHP_ZIP_SHA256="${2:-}"
+            shift 2
+            ;;
+        --sync-php-zip)
+            SYNC_PHP_ZIP="${2:-}"
             shift 2
             ;;
         --keystore)
@@ -193,13 +205,21 @@ fi
 MANIFEST_OUT="${ARTIFACTS_DIR}/humoco-release-manifest.json"
 SUMS_OUT="${ARTIFACTS_DIR}/SHA256SUMS.txt"
 
-node "${SCRIPT_DIR}/release-manifest.mjs" sign-manifest \
-    --key "$MANIFEST_KEY" \
-    --input "$DRAFT_JSON" \
-    --out "$MANIFEST_OUT" \
-    --artifacts-dir "$ARTIFACTS_DIR" \
-    --sums-out "$SUMS_OUT" \
+SIGN_MANIFEST_ARGS=(
+    --key "$MANIFEST_KEY"
+    --input "$DRAFT_JSON"
+    --out "$MANIFEST_OUT"
+    --artifacts-dir "$ARTIFACTS_DIR"
+    --sums-out "$SUMS_OUT"
     --passphrase-env "$MANIFEST_PW_ENV"
+)
+if [[ -n "$SYNC_PHP_ZIP_SHA256" ]]; then
+    SIGN_MANIFEST_ARGS+=(--sync-php-zip-sha256 "$SYNC_PHP_ZIP_SHA256")
+elif [[ -n "$SYNC_PHP_ZIP" ]]; then
+    SIGN_MANIFEST_ARGS+=(--sync-php-zip "$SYNC_PHP_ZIP")
+fi
+
+node "${SCRIPT_DIR}/release-manifest.mjs" sign-manifest "${SIGN_MANIFEST_ARGS[@]}"
 
 # Step 3: Verify the freshly signed manifest against pinned public keys in release_keys.rs.
 RELEASE_KEYS_RS="${SCRIPT_DIR}/../src-tauri/src/services/release_keys.rs"

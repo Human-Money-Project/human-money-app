@@ -11,10 +11,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 REPO="Human-Money-Project/human-money-app"
+POSTBOX_REPO="Human-Money-Project/human-money-postbox"
 KEYS_DIR="${HUMOCO_KEYS_DIR:-$HOME/humoco-keys}"
 MANIFEST_KEY=""
 KEYSTORE=""
 KS_ALIAS="${HUMOCO_ANDROID_KEY_ALIAS:-humoco-release}"
+SYNC_PHP_ZIP_SHA256=""
+SYNC_PHP_ZIP=""
 KEEP_DIR=""
 AUTO_PUBLISH=1
 FORCE_IPV4=1
@@ -30,6 +33,9 @@ Arguments:
 
 Options:
   --repo <owner/name>      GitHub repository (default: Human-Money-Project/human-money-app)
+  --postbox-repo <o/r>     Postbox GitHub repository for sync.php_zip_sha256 lookup (default: Human-Money-Project/human-money-postbox)
+  --sync-php-zip-sha256 <hex> Override sync.php_zip_sha256 explicitly (64 hex chars)
+  --sync-php-zip <path>    Override sync.php_zip_sha256 by hashing this local PHP zip
   --keys-dir <dir>         Directory holding private release keys (default: $HUMOCO_KEYS_DIR or ~/humoco-keys)
   --manifest-key <path>    Encrypted Ed25519 manifest key JSON (default: <keys-dir>/release-v1.key.json)
   --keystore <path>        Android release keystore (default: <keys-dir>/humoco-release.keystore)
@@ -46,6 +52,18 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --repo)
             REPO="${2:-}"
+            shift 2
+            ;;
+        --postbox-repo)
+            POSTBOX_REPO="${2:-}"
+            shift 2
+            ;;
+        --sync-php-zip-sha256)
+            SYNC_PHP_ZIP_SHA256="${2:-}"
+            shift 2
+            ;;
+        --sync-php-zip)
+            SYNC_PHP_ZIP="${2:-}"
             shift 2
             ;;
         --keys-dir)
@@ -207,6 +225,7 @@ if [[ -n "$UNSIGNED_ASSET_LIST" ]]; then
 fi
 
 WORK_DIR=""
+POSTBOX_TMP_DIR=""
 REMOVE_WORK_DIR=0
 DOWNLOAD_PIDS=()
 
@@ -215,6 +234,9 @@ cleanup() {
         kill "${DOWNLOAD_PIDS[@]}" 2>/dev/null || true
     fi
     unset GH_AUTH_TOKEN HUMOCO_RELEASE_KEY_PASSPHRASE HUMOCO_ANDROID_KEYSTORE_PASSWORD HUMOCO_ANDROID_KEY_PASSWORD
+    if [[ -n "$POSTBOX_TMP_DIR" && -d "$POSTBOX_TMP_DIR" ]]; then
+        rm -rf "$POSTBOX_TMP_DIR"
+    fi
     if [[ "$REMOVE_WORK_DIR" -eq 1 && -n "$WORK_DIR" && -d "$WORK_DIR" ]]; then
         rm -rf "$WORK_DIR"
     fi
@@ -366,10 +388,98 @@ elif [[ "${#UNSIGNED_APKS[@]}" -ne 0 ]]; then
     exit 1
 fi
 
+DRAFT_JSON_PATH="${WORK_DIR}/humoco-release-manifest.draft.json"
+RESOLVED_SYNC_SHA="${SYNC_PHP_ZIP_SHA256}"
+DRAFT_SYNC_INFO="$(node -e "
+  const fs = require('node:fs');
+  const p = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+  const ver = String(p.sync?.latest_version || '').trim();
+  const sha = String(p.sync?.php_zip_sha256 || '').trim().toLowerCase();
+  console.log(ver + '\t' + sha);
+" "$DRAFT_JSON_PATH")"
+IFS=$'\t' read -r SYNC_VERSION DRAFT_SYNC_SHA <<< "$DRAFT_SYNC_INFO"
+
+if [[ -z "$RESOLVED_SYNC_SHA" && -n "$SYNC_PHP_ZIP" ]]; then
+    if [[ ! -f "$SYNC_PHP_ZIP" ]]; then
+        echo "ERROR: --sync-php-zip file not found: ${SYNC_PHP_ZIP}" >&2
+        exit 1
+    fi
+    RESOLVED_SYNC_SHA="$(node -e "
+      const fs = require('node:fs');
+      const crypto = require('node:crypto');
+      console.log(crypto.createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'));
+    " "$SYNC_PHP_ZIP")"
+fi
+
+if [[ -z "$RESOLVED_SYNC_SHA" && "$DRAFT_SYNC_SHA" =~ ^[0-9a-f]{64}$ && ! "$DRAFT_SYNC_SHA" =~ ^0+$ ]]; then
+    RESOLVED_SYNC_SHA="$DRAFT_SYNC_SHA"
+fi
+
+if [[ -z "$RESOLVED_SYNC_SHA" && -n "$SYNC_VERSION" ]]; then
+    POSTBOX_TAG="v${SYNC_VERSION}"
+    POSTBOX_RELEASE_JSON="$(gh release view "$POSTBOX_TAG" --repo "$POSTBOX_REPO" --json isDraft,assets 2>/dev/null || true)"
+    if [[ -n "$POSTBOX_RELEASE_JSON" ]]; then
+        read -r POSTBOX_IS_DRAFT POSTBOX_ASSET_SHA POSTBOX_HAS_ZIP < <(printf '%s' "$POSTBOX_RELEASE_JSON" | node -e "
+          const fs = require('node:fs');
+          const data = JSON.parse(fs.readFileSync(0, 'utf8'));
+          const asset = (data.assets || []).find((a) => a.name === 'human-money-postbox-php.zip');
+          const rawDigest = asset && asset.digest ? String(asset.digest).replace(/^sha256:/i, '').toLowerCase() : '';
+          const valid = /^[0-9a-f]{64}$/.test(rawDigest) && !/^0+$/.test(rawDigest) ? rawDigest : '';
+          console.log(String(data.isDraft) + ' ' + (valid || '-') + ' ' + (asset ? '1' : '0'));
+        ")
+        if [[ "$POSTBOX_ASSET_SHA" != "-" ]]; then
+            RESOLVED_SYNC_SHA="$POSTBOX_ASSET_SHA"
+            echo "  Postbox PHP-ZIP SHA-256 aus ${POSTBOX_REPO}@${POSTBOX_TAG} übernommen."
+        elif [[ "$POSTBOX_HAS_ZIP" == "1" ]]; then
+            POSTBOX_TMP_DIR="$(mktemp -d -t humoco-postbox-zip-XXXXXX)"
+            gh release download "$POSTBOX_TAG" --repo "$POSTBOX_REPO" --dir "$POSTBOX_TMP_DIR" --clobber -p "human-money-postbox-php.zip"
+            RESOLVED_SYNC_SHA="$(node -e "
+              const fs = require('node:fs');
+              const crypto = require('node:crypto');
+              console.log(crypto.createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'));
+            " "${POSTBOX_TMP_DIR}/human-money-postbox-php.zip")"
+            echo "  Postbox PHP-ZIP aus ${POSTBOX_REPO}@${POSTBOX_TAG} heruntergeladen und gehasht."
+        fi
+        if [[ "$POSTBOX_IS_DRAFT" == "true" ]]; then
+            echo "  Hinweis: ${POSTBOX_REPO} ${POSTBOX_TAG} ist noch ein Entwurf – bitte ebenfalls veröffentlichen, damit die Download-URL erreichbar ist."
+        fi
+    fi
+
+    if [[ -z "$RESOLVED_SYNC_SHA" ]]; then
+        SIBLING_POSTBOX="${APP_DIR}/../human-money-postbox"
+        if [[ -f "${SIBLING_POSTBOX}/scripts/build-php-release.sh" && -f "${SIBLING_POSTBOX}/php/sync.php" ]]; then
+            LOCAL_POSTBOX_VER="$(sed -n "s/^define('HUMOCO_SYNC_SERVER_VERSION', '\([^']*\)');/\1/p" "${SIBLING_POSTBOX}/php/sync.php" | head -n 1)"
+            if [[ "$LOCAL_POSTBOX_VER" == "$SYNC_VERSION" ]]; then
+                POSTBOX_TMP_DIR="$(mktemp -d -t humoco-postbox-zip-XXXXXX)"
+                bash "${SIBLING_POSTBOX}/scripts/build-php-release.sh" "${POSTBOX_TMP_DIR}/human-money-postbox-php.zip" >/dev/null
+                RESOLVED_SYNC_SHA="$(node -e "
+                  const fs = require('node:fs');
+                  const crypto = require('node:crypto');
+                  console.log(crypto.createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'));
+                " "${POSTBOX_TMP_DIR}/human-money-postbox-php.zip")"
+                echo "  Postbox PHP-ZIP lokal aus ${SIBLING_POSTBOX} (${SYNC_VERSION}) gebaut und gehasht."
+                echo "  Hinweis: human-money-postbox ${POSTBOX_TAG} noch auf GitHub veröffentlichen, damit die Download-URL im Manifest erreichbar ist."
+            else
+                echo "  Warnung: Lokales human-money-postbox hat Version '${LOCAL_POSTBOX_VER}', erwartet wird '${SYNC_VERSION}'." >&2
+            fi
+        fi
+    fi
+fi
+
+if [[ -z "$RESOLVED_SYNC_SHA" ]]; then
+    echo "ERROR: Konnte sync.php_zip_sha256 für human-money-postbox v${SYNC_VERSION:-?} nicht automatisch ermitteln." >&2
+    echo "  Möglichkeiten:" >&2
+    echo "    1. Release v${SYNC_VERSION:-?} in ${POSTBOX_REPO} auf GitHub erstellen/bauen lassen" >&2
+    echo "    2. Lokales Repo ../human-money-postbox auf Version ${SYNC_VERSION:-?} auschecken" >&2
+    echo "    3. Explizit --sync-php-zip-sha256 <64-hex> oder --sync-php-zip <pfad> übergeben" >&2
+    exit 1
+fi
+
 echo "==> 3/5 Signiere lokal via sign-release-offline.sh..."
 SIGN_ARGS=(
     --artifacts-dir "$WORK_DIR"
     --manifest-key "$MANIFEST_KEY"
+    --sync-php-zip-sha256 "$RESOLVED_SYNC_SHA"
 )
 if [[ "$HAS_UNSIGNED_APK" -eq 1 ]]; then
     SIGN_ARGS+=(

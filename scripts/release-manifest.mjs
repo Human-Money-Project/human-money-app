@@ -172,12 +172,28 @@ function validateManifestPayload(payload) {
     }
 }
 
+export function normalizeNonZeroSha256(raw, label = 'sha256') {
+    const cleaned = String(raw || '')
+        .trim()
+        .replace(/^sha256:/i, '')
+        .toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(cleaned) || /^0+$/.test(cleaned)) {
+        throw new Error(`${label} must be 64 non-zero lowercase hex characters.`);
+    }
+    return cleaned;
+}
+
+export function sha256File(filePath) {
+    return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
 export function buildDraftManifest({
     version,
     tag,
     artifactsDir,
     manifestSeq = 1,
     syncVersion = '0.4.2',
+    syncPhpZipSha256,
     publishedAt,
 }) {
     if (typeof version !== 'string' || !version.trim()) {
@@ -249,7 +265,9 @@ export function buildDraftManifest({
             min_protocol_version: 1,
             security: false,
             php_zip_url: `https://github.com/Human-Money-Project/human-money-postbox/releases/download/v${syncVersion}/human-money-postbox-php.zip`,
-            php_zip_sha256: '00'.repeat(32),
+            php_zip_sha256: syncPhpZipSha256
+                ? normalizeNonZeroSha256(syncPhpZipSha256, 'sync.php_zip_sha256')
+                : '00'.repeat(32),
             release_url: `https://github.com/Human-Money-Project/human-money-postbox/releases/tag/v${syncVersion}`,
         },
     };
@@ -360,12 +378,22 @@ function main() {
         if (!args['artifacts-dir'] || !args.version || !args.tag || !args.out) {
             throw new Error('--artifacts-dir, --version, --tag, and --out are required.');
         }
+        let syncPhpZipSha256;
+        if (args['sync-php-zip-sha256']) {
+            syncPhpZipSha256 = normalizeNonZeroSha256(
+                args['sync-php-zip-sha256'],
+                '--sync-php-zip-sha256',
+            );
+        } else if (args['sync-php-zip']) {
+            syncPhpZipSha256 = sha256File(args['sync-php-zip']);
+        }
         const draft = buildDraftManifest({
             version: args.version,
             tag: args.tag,
             artifactsDir: args['artifacts-dir'],
             manifestSeq: args['manifest-seq'] ?? 1,
             syncVersion: args['sync-version'] ?? '0.4.2',
+            syncPhpZipSha256,
         });
         fs.mkdirSync(path.dirname(path.resolve(args.out)), { recursive: true });
         fs.writeFileSync(args.out, `${JSON.stringify(draft, null, 2)}\n`, 'utf8');
@@ -382,6 +410,21 @@ function main() {
         const privateKey = decryptPrivateKey(keyData, passphrase);
         const payload = JSON.parse(fs.readFileSync(args.input, 'utf8'));
 
+        if (args['sync-php-zip-sha256']) {
+            payload.sync = {
+                ...payload.sync,
+                php_zip_sha256: normalizeNonZeroSha256(
+                    args['sync-php-zip-sha256'],
+                    '--sync-php-zip-sha256',
+                ),
+            };
+        } else if (args['sync-php-zip']) {
+            payload.sync = {
+                ...payload.sync,
+                php_zip_sha256: sha256File(args['sync-php-zip']),
+            };
+        }
+
         if (args['artifacts-dir']) {
             const { byName, text } = computeSha256Sums(args['artifacts-dir']);
             for (const [key, artifact] of Object.entries(payload.app?.artifacts || {})) {
@@ -394,7 +437,7 @@ function main() {
                 artifact.sha256 = match.sha256;
                 artifact.bytes = match.bytes;
             }
-            if (payload.sync?.php_zip_url) {
+            if (!args['sync-php-zip-sha256'] && !args['sync-php-zip'] && payload.sync?.php_zip_url) {
                 const zipName = path.basename(payload.sync.php_zip_url.split('?')[0]);
                 const zipMatch = byName.get(zipName);
                 if (zipMatch) {
