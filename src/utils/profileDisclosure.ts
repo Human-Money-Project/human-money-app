@@ -21,6 +21,15 @@ export interface DisclosedFieldItem {
     value: string;
 }
 
+export function isInlineImageDataUri(value?: string | null): boolean {
+    return typeof value === 'string' && /^data:image\//i.test(value.trim());
+}
+
+function sanitizeVoucherPictureUrl(value?: string | null): string {
+    const trimmed = value?.trim() || '';
+    return isInlineImageDataUri(trimmed) ? '' : trimmed;
+}
+
 export function createEmptyIdentity(): CreatorData {
     return {
         firstName: '',
@@ -94,7 +103,7 @@ export function prefillCreatorFromProfile(
         email: allowEmail ? profile.email?.trim() || '' : '',
         phone: allowPhone ? profile.phone?.trim() || '' : '',
         url: allowUrl ? profile.url?.trim() || '' : '',
-        pictureUrl: allowPicture ? profile.pictureUrl?.trim() || '' : '',
+        pictureUrl: allowPicture ? sanitizeVoucherPictureUrl(profile.pictureUrl) : '',
         serviceOffer: deriveServiceOfferFallback(profile, marketProfile),
         needs: profile.needs?.trim() || '',
         geo: allowCoords && profile.geo && profile.geo.length > 0 ? normalizeGeoList(profile.geo) : [],
@@ -166,7 +175,7 @@ export function fillAllFromProfile(
         email: profile.email?.trim() || '',
         phone: profile.phone?.trim() || '',
         url: profile.url?.trim() || '',
-        pictureUrl: profile.pictureUrl?.trim() || '',
+        pictureUrl: sanitizeVoucherPictureUrl(profile.pictureUrl),
         serviceOffer: deriveServiceOfferFallback(profile, marketProfile),
         needs: profile.needs?.trim() || '',
         geo: profile.geo && profile.geo.length > 0 ? normalizeGeoList(profile.geo) : [],

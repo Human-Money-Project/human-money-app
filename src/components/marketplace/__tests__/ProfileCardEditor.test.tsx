@@ -1313,4 +1313,34 @@ describe('ProfileCardEditor Component', () => {
     expect(screen.queryByTestId('card-sharing-options-panel')).not.toBeInTheDocument();
     expect(screen.getByTestId('toggle-sharing-options-btn')).toHaveAttribute('aria-expanded', 'false');
   });
+
+  it('triggers avatar file input when clicking the circular avatar preview and renders geo region before optional fields', () => {
+    render(
+      <ProfileCardEditor
+        isOpen={true}
+        onClose={vi.fn()}
+        myProfile={mockMyProfile}
+        onSave={vi.fn()}
+      />,
+    );
+
+    const fileInput = screen.getByTestId('avatar-file-input');
+    const clickSpy = vi.spyOn(fileInput, 'click');
+    try {
+      fireEvent.click(screen.getByTestId('avatar-upload-trigger'));
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      clickSpy.mockRestore();
+    }
+
+    const geoSection = screen.getByTestId('profile-geo-section');
+    const orgInput = screen.getByDisplayValue('Mustermann Holz');
+    const communityInput = screen.getByDisplayValue('Zimmerer e.V.');
+    const genderSelect = screen.getByTestId('profile-gender-select');
+
+    // Geo region MUST precede optional fields in document order
+    expect(geoSection.compareDocumentPosition(orgInput) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(geoSection.compareDocumentPosition(communityInput) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(geoSection.compareDocumentPosition(genderSelect) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
 });

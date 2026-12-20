@@ -15,6 +15,7 @@ import {
     detectCardPreset,
     useProfileCardEditor,
 } from './useProfileCardEditor';
+import { GeoRegionEditor } from '../geo/GeoRegionEditor';
 import { ProfileCardVisibilitySection } from './ProfileCardVisibilitySection';
 import { ProfileCardMediaSection } from './ProfileCardMediaSection';
 import { ProfileCardContactSection } from './ProfileCardContactSection';
@@ -196,6 +197,21 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
                             onProfileChange={setProfile}
                             onCycleVisibility={cycleVisibility}
                             onAvatarFile={handleAvatarFile}
+                            geoSlot={
+                                <div className="space-y-2 pt-1">
+                                    <GeoRegionEditor
+                                        geo={profile.geo || []}
+                                        onChange={handleGeoChange}
+                                        addressForShortcut={profile.address}
+                                    />
+                                    <p className="text-[11px] text-theme-light leading-snug">
+                                        {t(
+                                            'marketplace.geoCardPrimaryRegionHint',
+                                            'Diese Region zeigt anderen, wo du aktiv bist. Für die genaue Umkreissuche unten optional einen Ort setzen.',
+                                        )}
+                                    </p>
+                                </div>
+                            }
                         />
 
                         <ProfileCardContactSection
@@ -210,7 +226,6 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
                             onProfileChange={setProfile}
                             onCycleVisibility={cycleVisibility}
                             onPrecisionChange={handlePrecisionChange}
-                            onGeoChange={handleGeoChange}
                             onCoordinatesChange={handleCoordinatesChange}
                             onFetchGps={handleFetchGps}
                             onGeocodeAddress={handleGeocodeAddress}

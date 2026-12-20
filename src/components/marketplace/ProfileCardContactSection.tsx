@@ -7,7 +7,6 @@ import { Advanced } from '../ui/Advanced';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { CoordinatePrecision } from '../../utils/geoUtils';
-import { GeoRegionEditor } from '../geo/GeoRegionEditor';
 import { FieldVisibilityIndicator } from './ProfileCardVisibilitySection';
 import type { CoordNotice } from './useProfileCardEditor';
 import type { ReachHops } from '../settings/ReachChainSelector';
@@ -24,7 +23,6 @@ export interface ProfileCardContactSectionProps {
     onProfileChange: React.Dispatch<React.SetStateAction<FrontendUserProfile>>;
     onCycleVisibility: (key: keyof CardFieldVisibility) => void;
     onPrecisionChange: (precision: CoordinatePrecision) => void;
-    onGeoChange: (nextGeo: string[]) => void;
     onCoordinatesChange?: (coordinates: string) => void;
     onFetchGps: () => void;
     onGeocodeAddress: () => void;
@@ -32,7 +30,7 @@ export interface ProfileCardContactSectionProps {
 }
 
 /**
- * Prominent address-independent GeoRegionEditor, Address (incl. country), Expert GPS coordinate lookup, and contact section.
+ * Address (incl. country), Expert GPS coordinate lookup, and contact section for the profile card editor.
  */
 export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps> = ({
     profile,
@@ -46,7 +44,6 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
     onProfileChange,
     onCycleVisibility,
     onPrecisionChange,
-    onGeoChange,
     onCoordinatesChange,
     onFetchGps,
     onGeocodeAddress,
@@ -57,19 +54,7 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
     return (
         <>
             <div className="space-y-4 pt-4 border-t border-theme-subtle/60">
-                <GeoRegionEditor
-                    geo={profile.geo || []}
-                    onChange={onGeoChange}
-                    addressForShortcut={profile.address}
-                />
-                <p className="text-[11px] text-theme-light leading-snug">
-                    {t(
-                        'marketplace.geoCardPrimaryRegionHint',
-                        'Diese Region zeigt anderen, wo du aktiv bist. Für die genaue Umkreissuche unten optional einen Ort setzen.',
-                    )}
-                </p>
-
-                <div className="flex items-center justify-between border-b border-theme-subtle pb-2 pt-2">
+                <div className="flex items-center justify-between border-b border-theme-subtle pb-2">
                     <h3 className="text-xs font-black uppercase tracking-wider text-theme-secondary flex items-center gap-2">
                         <MapPin size={14} className="text-theme-primary" />
                         <span>{t('marketplace.sectionAddress', 'Adresse')}</span>

@@ -513,7 +513,8 @@ describe('MarketplaceView Component', () => {
     // Clicking "Inserat aufgeben" opens editor directly without forcing card publish
     fireEvent.click(screen.getByTestId('create-ad-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('ad-publish-now-checkbox')).toBeDisabled();
+      expect(screen.getByTestId('ad-card-unpublished-notice')).toBeInTheDocument();
+      expect(screen.queryByTestId('ad-publish-now-checkbox')).not.toBeInTheDocument();
     });
     fireEvent.click(screen.getByRole('button', { name: /^Abbrechen$|^Cancel$/i }));
 

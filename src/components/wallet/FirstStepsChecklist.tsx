@@ -8,9 +8,7 @@ import {
     HardDrive,
     ShieldCheck,
     UserSquare2,
-    MapPin,
     UserPlus,
-    Ticket,
     Cloud,
     KeyRound,
     ArrowRight,
@@ -18,12 +16,17 @@ import {
 } from "lucide-react";
 import { Card } from "../ui/Card";
 import { Button } from "../ui/Button";
-import { AlertBanner } from "../ui/AlertBanner";
 import { useNavigation } from "../../context/NavigationContext";
 import { PublicProfile } from "../../types";
-import { openOwnProfileEditor, openSetupChecklist } from "../../utils/syncEvents";
+import {
+    openOwnProfileEditor,
+    openQuickContactModal,
+    openSetupChecklist,
+} from "../../utils/syncEvents";
 import {
     evaluateSetupChecklist,
+    isOfflineStartChosen,
+    setOfflineStartChosen,
     SetupChecklistAction,
     SetupChecklistStep,
     SetupChecklistStepId,
@@ -36,19 +39,34 @@ export const SETUP_STEP_ICONS: Record<
     backup: HardDrive,
     recovery: ShieldCheck,
     profileCard: UserSquare2,
-    location: MapPin,
     contact: UserPlus,
-    voucher: Ticket,
     sync: Cloud,
     quickPin: KeyRound,
 };
 
+export interface ExecuteChecklistOptions {
+    onConnectStarterSync?: () => void;
+}
+
 export function executeSetupChecklistAction(
     action: SetupChecklistAction,
     navigate: ReturnType<typeof useNavigation>["navigate"],
+    options?: ExecuteChecklistOptions,
 ): void {
     if (action.kind === "open_profile_editor") {
         openOwnProfileEditor();
+        return;
+    }
+    if (action.kind === "open_quick_contact") {
+        openQuickContactModal("share");
+        return;
+    }
+    if (action.kind === "connect_starter_sync") {
+        if (options?.onConnectStarterSync) {
+            options.onConnectStarterSync();
+        } else {
+            navigate({ view: "settings", initialSection: "sync" });
+        }
         return;
     }
     navigate(action.target);
@@ -123,7 +141,7 @@ export const SetupChecklistStepRow: React.FC<SetupChecklistStepRowProps> = ({
                     </p>
                     {step.hintKey && (
                         <p className="text-[11px] font-medium text-amber-700 leading-snug mt-1">
-                            {t(step.hintKey)}
+                            {t(step.hintKey, step.hintParams)}
                         </p>
                     )}
                 </div>
@@ -150,16 +168,21 @@ export interface FirstStepsChecklistProps {
     profileScope?: string;
     onDismiss?: () => void;
     onOpenFullChecklist?: () => void;
-    showZeroSyncQuickStart?: boolean;
     onConnectStarterSync?: () => void;
+    isStarterSyncOnly?: boolean;
+    starterBackupTtlDays?: number | null;
 }
 
 const FIRST_STEPS_DISMISSED_PREFIX = "humoco_first_steps_dismissed_";
+const START_TOUR_DISMISSED_PREFIX = "humoco_start_tour_dismissed_";
+const SECURITY_TOUR_DISMISSED_PREFIX = "humoco_security_tour_dismissed_";
 
 export function clearFirstStepsDismissed(scope?: string | null): void {
     if (!scope) return;
     try {
         localStorage.removeItem(`${FIRST_STEPS_DISMISSED_PREFIX}${scope}`);
+        localStorage.removeItem(`${START_TOUR_DISMISSED_PREFIX}${scope}`);
+        localStorage.removeItem(`${SECURITY_TOUR_DISMISSED_PREFIX}${scope}`);
     } catch {
         // ignore best-effort storage
     }
@@ -180,30 +203,55 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
     profileScope,
     onDismiss,
     onOpenFullChecklist,
-    showZeroSyncQuickStart = false,
     onConnectStarterSync,
+    isStarterSyncOnly = false,
+    starterBackupTtlDays = null,
 }) => {
     const { t } = useTranslation();
     const { navigate } = useNavigation();
 
     const scope = userId || profileScope;
-    const storageKey = scope ? `${FIRST_STEPS_DISMISSED_PREFIX}${scope}` : "humoco_first_steps_dismissed";
+    const offlineScope = profileScope || userId;
+    const startDismissKey = scope
+        ? `${START_TOUR_DISMISSED_PREFIX}${scope}`
+        : "humoco_start_tour_dismissed";
+    const securityDismissKey = scope
+        ? `${SECURITY_TOUR_DISMISSED_PREFIX}${scope}`
+        : "humoco_security_tour_dismissed";
 
-    const [isDismissed, setIsDismissed] = useState<boolean>(() => {
+    const [isStartDismissed, setIsStartDismissed] = useState<boolean>(() => {
         try {
-            return localStorage.getItem(storageKey) === "true";
+            return localStorage.getItem(startDismissKey) === "true";
         } catch {
             return false;
         }
     });
 
+    const [isSecurityDismissed, setIsSecurityDismissed] = useState<boolean>(() => {
+        try {
+            return localStorage.getItem(securityDismissKey) === "true";
+        } catch {
+            return false;
+        }
+    });
+
+    const [offlineModeChosen, setOfflineModeChosen] = useState<boolean>(() =>
+        isOfflineStartChosen(offlineScope),
+    );
+
     useEffect(() => {
         try {
-            setIsDismissed(localStorage.getItem(storageKey) === "true");
+            setIsStartDismissed(localStorage.getItem(startDismissKey) === "true");
+            setIsSecurityDismissed(localStorage.getItem(securityDismissKey) === "true");
         } catch {
-            setIsDismissed(false);
+            setIsStartDismissed(false);
+            setIsSecurityDismissed(false);
         }
-    }, [storageKey]);
+    }, [startDismissKey, securityDismissKey]);
+
+    useEffect(() => {
+        setOfflineModeChosen(isOfflineStartChosen(offlineScope));
+    }, [offlineScope]);
 
     if (isLoading) {
         return null;
@@ -221,25 +269,41 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
         hasRatedContact: resolvedHasRatedContact,
         hasVoucher,
         syncConnectedCount: hasSync ? 1 : 0,
+        offlineModeChosen,
+        isStarterSyncOnly,
+        starterBackupTtlDays,
     });
 
-    const handleDismiss = () => {
-        setIsDismissed(true);
-        try {
-            localStorage.setItem(storageKey, "true");
-        } catch {
-            // ignore best-effort storage
+    const showPhase1 = !evaluation.startDone && !isStartDismissed && evaluation.nextStartStep !== null;
+    const showPhase2 = !showPhase1 && hasVoucher && !evaluation.securityCoreDone && !isSecurityDismissed;
+
+    if (!showPhase1 && !showPhase2) {
+        return null;
+    }
+
+    const handleDismissPhase = () => {
+        if (showPhase1) {
+            setIsStartDismissed(true);
+            try {
+                localStorage.setItem(startDismissKey, "true");
+            } catch {
+                // ignore best-effort storage
+            }
+        } else {
+            setIsSecurityDismissed(true);
+            try {
+                localStorage.setItem(securityDismissKey, "true");
+            } catch {
+                // ignore best-effort storage
+            }
         }
         onDismiss?.();
     };
 
-    if (isDismissed || evaluation.coreDone) {
-        return null;
-    }
-
-    const progressPercent = Math.round(
-        (evaluation.completedCount / Math.max(evaluation.totalCount, 1)) * 100,
-    );
+    const handleSkipSyncOffline = () => {
+        setOfflineStartChosen(offlineScope, true);
+        setOfflineModeChosen(true);
+    };
 
     const handleOpenAll = () => {
         if (onOpenFullChecklist) {
@@ -249,15 +313,33 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
         openSetupChecklist();
     };
 
-    const visiblePreviewSteps = showZeroSyncQuickStart
-        ? [
-              ...evaluation.coreSteps.filter((step) => !step.done),
-              ...evaluation.extraSteps.filter((step) => !step.done && step.id !== "sync"),
-          ].slice(0, 3)
-        : evaluation.dashboardPreviewSteps;
+    const securityCoreSteps = evaluation.securitySteps.filter(
+        (step) => step.tier === "core" && !step.done,
+    );
+    const securityCoreDoneCount = evaluation.securitySteps.filter(
+        (step) => step.tier === "core" && step.done,
+    ).length;
+    const securityCoreTotalCount = evaluation.securitySteps.filter(
+        (step) => step.tier === "core",
+    ).length;
+
+    const activeCompleted = showPhase1
+        ? evaluation.startCompletedCount
+        : securityCoreDoneCount;
+    const activeTotal = showPhase1
+        ? evaluation.startTotalCount
+        : securityCoreTotalCount;
+    const progressPercent = Math.round(
+        (activeCompleted / Math.max(activeTotal, 1)) * 100,
+    );
+
+    const activeStep = showPhase1 ? evaluation.nextStartStep : null;
 
     return (
-        <div data-testid="first-steps-checklist">
+        <div
+            data-testid="first-steps-checklist"
+            data-phase={showPhase1 ? "start" : "security"}
+        >
             <Card
                 variant="glass"
                 className="p-4 sm:p-5 border border-theme-subtle/60 bg-gradient-to-br from-white/90 to-theme-subtle/10 shadow-sm"
@@ -265,12 +347,14 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
                 <div className="flex items-start sm:items-center justify-between gap-2 pb-3 border-b border-theme-subtle/40 mb-3">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 min-w-0 flex-1">
                         <h3 className="text-sm font-bold text-theme-primary">
-                            {t("dashboard.firstStepsTitle")}
+                            {showPhase1
+                                ? t("dashboard.setupChecklist.phaseStartTitle", "Schnellstart")
+                                : t("dashboard.setupChecklist.phaseSecurityTitle", "Werte absichern")}
                         </h3>
                         <span className="text-[11px] font-semibold text-theme-light bg-theme-subtle/30 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
                             {t("dashboard.stepsProgress", {
-                                completed: evaluation.completedCount,
-                                total: evaluation.totalCount,
+                                completed: activeCompleted,
+                                total: activeTotal,
                             })}
                         </span>
                         <button
@@ -280,12 +364,12 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
                             className="sm:ml-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold text-theme-primary hover:bg-theme-primary/10 transition-colors cursor-pointer shrink-0"
                         >
                             <ListChecks size={14} className="shrink-0" />
-                            <span>{t("dashboard.setupChecklist.showAllBtn", "Alle anzeigen")}</span>
+                            <span>{t("dashboard.setupChecklist.showAllBtn", "Alle Schritte")}</span>
                         </button>
                     </div>
                     <button
                         type="button"
-                        onClick={handleDismiss}
+                        onClick={handleDismissPhase}
                         aria-label={t("dashboard.dismissChecklist")}
                         title={t("dashboard.dismissChecklist")}
                         className="shrink-0 p-1 rounded-lg text-theme-light hover:text-theme-secondary hover:bg-bg-app transition-colors cursor-pointer"
@@ -302,69 +386,62 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
                     />
                 </div>
 
-                {showZeroSyncQuickStart && (
-                    <AlertBanner
-                        variant="warning"
-                        role="region"
-                        data-testid="dashboard-zero-sync-card"
-                        className="mb-4"
-                        icon={<Cloud size={18} className="text-amber-600 shrink-0" />}
-                        title={
-                            <h4 className="text-sm font-bold text-theme-primary">
-                                {t(
-                                    "dashboard.zeroSyncCardTitle",
-                                    "Schnellstart ohne eigenes Online-Postfach",
-                                )}
-                            </h4>
-                        }
-                        actions={
-                            <>
+                {showPhase1 && activeStep ? (
+                    <div className="space-y-2.5">
+                        <SetupChecklistStepRow
+                            step={activeStep}
+                            onSelect={(s) =>
+                                executeSetupChecklistAction(s.action, navigate, {
+                                    onConnectStarterSync,
+                                })
+                            }
+                        />
+                        {activeStep.id === "sync" && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                                <p className="text-[11px] text-theme-light leading-snug">
+                                    {t(
+                                        "dashboard.setupChecklist.offlineStartHint",
+                                        "Für Treffen vor Ort kannst du auch sofort ohne Postfach per QR-Code starten.",
+                                    )}
+                                </p>
                                 <Button
                                     type="button"
-                                    size="sm"
-                                    variant="primary"
-                                    onClick={onConnectStarterSync}
-                                    data-testid="dashboard-connect-starter-btn"
-                                    className="whitespace-normal text-center"
-                                >
-                                    {t("settings.syncConnectStarterBtn", "Starthilfe-Sync verbinden")}
-                                </Button>
-                                <Button
-                                    type="button"
-                                    size="sm"
+                                    size="xs"
                                     variant="outline"
-                                    onClick={() =>
-                                        navigate({
-                                            view: "settings",
-                                            initialSection: "sync",
-                                        })
-                                    }
-                                    data-testid="dashboard-open-sync-settings-btn"
-                                    className="whitespace-normal text-center"
+                                    onClick={handleSkipSyncOffline}
+                                    data-testid="checklist-skip-sync-offline-btn"
                                 >
-                                    {t("dashboard.openSyncSettings", "Sync-Einstellungen")}
+                                    {t(
+                                        "dashboard.setupChecklist.skipSyncOfflineBtn",
+                                        "Erstmal ohne Postfach",
+                                    )}
                                 </Button>
-                            </>
-                        }
-                    >
+                            </div>
+                        )}
+                    </div>
+                ) : (
+                    <div className="space-y-2.5">
                         <p className="text-xs text-theme-secondary leading-relaxed">
                             {t(
-                                "dashboard.zeroSyncCardDesc",
-                                "Du kannst sofort loslegen – auch 100 % offline. Für automatische Übertragungen und verschlüsselte Online-Backups kannst du dich kostenlos mit einem öffentlichen Starthilfe-Sync verbinden.",
+                                "dashboard.setupChecklist.phaseSecurityIntro",
+                                "Du hast deinen ersten Gutschein – sichere dein Profil kurz gegen Handyverlust ab.",
                             )}
                         </p>
-                    </AlertBanner>
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                            {securityCoreSteps.map((step) => (
+                                <SetupChecklistStepRow
+                                    key={step.id}
+                                    step={step}
+                                    onSelect={(s) =>
+                                        executeSetupChecklistAction(s.action, navigate, {
+                                            onConnectStarterSync,
+                                        })
+                                    }
+                                />
+                            ))}
+                        </div>
+                    </div>
                 )}
-
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5">
-                    {visiblePreviewSteps.map((step) => (
-                        <SetupChecklistStepRow
-                            key={step.id}
-                            step={step}
-                            onSelect={(s) => executeSetupChecklistAction(s.action, navigate)}
-                        />
-                    ))}
-                </div>
             </Card>
         </div>
     );

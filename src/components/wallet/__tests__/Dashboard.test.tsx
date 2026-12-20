@@ -646,10 +646,19 @@ describe('Dashboard Component', () => {
     });
 
     it('refreshes FirstStepsChecklist live when MY_PROFILE_UPDATED_EVENT fires', async () => {
+        vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValueOnce({
+            connectedCount: 1,
+            pendingCount: 0,
+            failingCount: 0,
+            friendSyncs: 1,
+            publicSyncs: 0,
+            hasOwnSync: false,
+            lastSyncAt: 1700000000,
+        });
         render(<Dashboard />);
 
         expect(await screen.findByTestId('first-steps-checklist')).toBeInTheDocument();
-        expect(screen.getByTestId('checklist-step-location')).toBeInTheDocument();
+        expect(screen.getByTestId('checklist-step-profileCard')).toBeInTheDocument();
 
         vi.mocked(profileService.getProfile).mockResolvedValue({
             id: 'did:key:own',
@@ -661,7 +670,7 @@ describe('Dashboard Component', () => {
         fireEvent(window, new CustomEvent('humoco:my-profile-updated'));
 
         await waitFor(() => {
-            expect(screen.queryByTestId('checklist-step-location')).not.toBeInTheDocument();
+            expect(screen.queryByTestId('checklist-step-profileCard')).not.toBeInTheDocument();
         });
     });
 
@@ -866,7 +875,7 @@ describe('Dashboard Component', () => {
         });
     });
 
-    it('renders zero-sync quick start inside first-steps-checklist when 0 syncs exist and hides on live sync status update', async () => {
+    it('shows sync as Phase 1 step 1 when 0 syncs exist, opens StarterSyncConfirmModal, and advances live on sync status update', async () => {
         vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValueOnce({
             connectedCount: 0,
             pendingCount: 0,
@@ -880,14 +889,15 @@ describe('Dashboard Component', () => {
         render(<Dashboard />);
 
         const checklist = await screen.findByTestId('first-steps-checklist');
-        const quickStart = await screen.findByTestId('dashboard-zero-sync-card');
-        expect(checklist).toContainElement(quickStart);
+        expect(checklist).toHaveAttribute('data-phase', 'start');
+        const syncStep = await screen.findByTestId('checklist-step-sync');
+        expect(checklist).toContainElement(syncStep);
 
-        // Clicking connect opens StarterSyncConfirmModal
-        fireEvent.click(screen.getByTestId('dashboard-connect-starter-btn'));
+        // Clicking sync step opens StarterSyncConfirmModal
+        fireEvent.click(syncStep);
         expect(await screen.findByRole('dialog')).toBeInTheDocument();
 
-        // Live sync update event hides the zero-sync quick start without requiring full page reload
+        // Live sync update event advances past step 1 without requiring full page reload
         vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValueOnce({
             connectedCount: 1,
             pendingCount: 0,
@@ -900,29 +910,75 @@ describe('Dashboard Component', () => {
         window.dispatchEvent(new Event('humoco:sync-status-updated'));
 
         await waitFor(() => {
-            expect(screen.queryByTestId('dashboard-zero-sync-card')).not.toBeInTheDocument();
+            expect(screen.queryByTestId('checklist-step-sync')).not.toBeInTheDocument();
         });
     });
 
-    it('hides zero-sync quick start when syncOverview has connected, pending, or failing syncs', async () => {
-        const cases = [
-            { connectedCount: 1, pendingCount: 0, failingCount: 0 },
+    it('hides welcome banner once profile info, contact, or voucher exists or user dismisses it', async () => {
+        vi.mocked(voucherService.getTotalBalanceByCurrency).mockResolvedValueOnce([]);
+        vi.mocked(voucherService.getSummaries).mockResolvedValueOnce([]);
+        vi.mocked(contactService.getContacts).mockResolvedValueOnce([]);
+        vi.mocked(profileService.getProfile).mockResolvedValueOnce({ id: 'did:key:fresh' });
+
+        const fresh = render(<Dashboard />);
+        expect(await screen.findByTestId('dashboard-welcome-banner')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByTestId('dismiss-welcome-banner'));
+        expect(screen.queryByTestId('dashboard-welcome-banner')).not.toBeInTheDocument();
+        fresh.unmount();
+
+        // Existing user with profile name never sees the welcome banner even without dismissing
+        localStorage.clear();
+        vi.mocked(voucherService.getTotalBalanceByCurrency).mockResolvedValueOnce([]);
+        vi.mocked(voucherService.getSummaries).mockResolvedValueOnce([]);
+        vi.mocked(contactService.getContacts).mockResolvedValueOnce([]);
+        vi.mocked(profileService.getProfile).mockResolvedValueOnce({
+            id: 'did:key:own',
+            firstName: 'Alice',
+        });
+
+        render(<Dashboard />);
+        await screen.findByTestId('first-steps-checklist');
+        expect(screen.queryByTestId('dashboard-welcome-banner')).not.toBeInTheDocument();
+    });
+
+    it('routes pending or failing sync step to settings/sync instead of StarterSyncModal and advances when connected', async () => {
+        // Connected -> advances past step 1 to profileCard
+        vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValueOnce({
+            connectedCount: 1,
+            pendingCount: 0,
+            failingCount: 0,
+            friendSyncs: 0,
+            publicSyncs: 1,
+            hasOwnSync: false,
+            lastSyncAt: 1700000000,
+        });
+        const connected = render(<Dashboard />);
+        await screen.findByTestId('first-steps-checklist');
+        expect(screen.queryByTestId('checklist-step-sync')).not.toBeInTheDocument();
+        expect(screen.getByTestId('checklist-step-profileCard')).toBeInTheDocument();
+        connected.unmount();
+
+        // Pending or failing with connectedCount === 0 -> routes to settings/sync, NOT StarterSyncModal
+        const failingCases = [
             { connectedCount: 0, pendingCount: 1, failingCount: 0 },
             { connectedCount: 0, pendingCount: 0, failingCount: 1 },
         ];
-
-        for (const syncCase of cases) {
+        for (const syncCase of failingCases) {
+            mockNavigate.mockClear();
             vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValueOnce({
                 ...syncCase,
                 friendSyncs: 0,
-                publicSyncs: syncCase.connectedCount,
+                publicSyncs: 0,
                 hasOwnSync: false,
                 lastSyncAt: null,
             });
 
             const { unmount } = render(<Dashboard />);
-            await screen.findByTestId('first-steps-checklist');
-            expect(screen.queryByTestId('dashboard-zero-sync-card')).not.toBeInTheDocument();
+            const syncStep = await screen.findByTestId('checklist-step-sync');
+            fireEvent.click(syncStep);
+            expect(mockNavigate).toHaveBeenCalledWith({ view: 'settings', initialSection: 'sync' });
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
             unmount();
         }
     });
@@ -972,7 +1028,8 @@ describe('Dashboard Component', () => {
         resolveSlowBalances(mockBalances);
 
         await screen.findByTestId('first-steps-checklist');
-        expect(screen.queryByTestId('dashboard-zero-sync-card')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('checklist-step-sync')).not.toBeInTheDocument();
+        expect(screen.getByTestId('checklist-step-profileCard')).toBeInTheDocument();
     });
 
     it('renders calm deprecating sync banner only when soleDeprecatingSunsetAt is set', async () => {

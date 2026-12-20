@@ -202,13 +202,17 @@ describe('Beginner User Tasks (Integration Flows)', () => {
      * - Immediate backup runs and feedback is shown.
      */
     it('Task 1: guides beginner to create a backup from checklist to BackupSettingsCard', async () => {
-        // Step 1: Render FirstStepsChecklist
+        // Step 1: Render FirstStepsChecklist in Phase 2 (after quick start + first voucher)
         const { unmount: unmountChecklist } = render(
             <FirstStepsChecklist
                 hasBackup={false}
-                hasContact={false}
-                hasVoucher={false}
-                hasSync={false}
+                hasIdentityRecovery={false}
+                hasContact={true}
+                hasRatedContact={true}
+                contactsCount={1}
+                hasVoucher={true}
+                hasSync={true}
+                profile={{ id: 'did:key:alice', firstName: 'Alice', geo: ['48.13:11.58:20'] }}
                 userId="did:key:alice"
             />
         );

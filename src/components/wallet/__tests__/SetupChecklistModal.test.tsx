@@ -114,20 +114,21 @@ describe('SetupChecklistModal', () => {
             expect(loadSetupChecklistInput).toHaveBeenCalledWith('profile_alice');
         });
         expect(screen.getByTestId('setup-checklist-progress-badge')).toHaveTextContent(
-            '1 von 8 erledigt',
+            '1 von 6 erledigt',
         );
         expect(screen.getByTestId('modal-checklist-step-backup')).toBeInTheDocument();
         expect(screen.getByTestId('modal-checklist-step-recovery')).toBeInTheDocument();
         expect(screen.getByTestId('modal-checklist-step-profileCard')).toBeInTheDocument();
-        expect(screen.getByTestId('modal-checklist-step-location')).toBeInTheDocument();
         expect(screen.getByTestId('modal-checklist-step-contact')).toBeInTheDocument();
-        expect(screen.getByTestId('modal-checklist-step-voucher')).toBeInTheDocument();
         expect(screen.getByTestId('modal-checklist-step-sync')).toBeInTheDocument();
         expect(screen.getByTestId('modal-checklist-step-quickPin')).toBeInTheDocument();
     });
 
-    it('shows core-complete banner at 6/8 and optimal banner at 8/8', async () => {
-        vi.mocked(loadSetupChecklistInput).mockResolvedValueOnce(CORE_COMPLETE_INPUT);
+    it('shows core-complete banner at 5/6 and optimal banner at 6/6', async () => {
+        vi.mocked(loadSetupChecklistInput).mockResolvedValueOnce({
+            ...CORE_COMPLETE_INPUT,
+            syncConnectedCount: 1,
+        });
         const first = render(<SetupChecklistModal />);
 
         act(() => {
@@ -145,11 +146,11 @@ describe('SetupChecklistModal', () => {
         });
         expect(await screen.findByTestId('setup-checklist-optimal-banner')).toBeInTheDocument();
         expect(screen.getByTestId('setup-checklist-progress-badge')).toHaveTextContent(
-            '8 von 8 erledigt',
+            '6 von 6 erledigt',
         );
     });
 
-    it('opens global profile editor on profileCard/location click and routes quickPin to settings access section', async () => {
+    it('opens global profile editor on profileCard click and routes quickPin to settings access section', async () => {
         const profileEditorListener = vi.fn();
         window.addEventListener(OPEN_PROFILE_EDITOR_EVENT, profileEditorListener);
         try {
@@ -159,8 +160,8 @@ describe('SetupChecklistModal', () => {
                 openSetupChecklist();
             });
 
-            const locationBtn = await screen.findByTestId('modal-checklist-step-location');
-            fireEvent.click(locationBtn);
+            const profileBtn = await screen.findByTestId('modal-checklist-step-profileCard');
+            fireEvent.click(profileBtn);
 
             expect(profileEditorListener).toHaveBeenCalledTimes(1);
             expect(screen.queryByTestId('setup-checklist-modal')).not.toBeInTheDocument();
@@ -212,7 +213,7 @@ describe('SetupChecklistModal', () => {
             resolveProfileA(ALL_COMPLETE_INPUT);
         });
 
-        // Login as Profile B and open modal -> must show Profile B's incomplete state (1/8), not Profile A's 8/8
+        // Login as Profile B and open modal -> must show Profile B's incomplete state (1/6), not Profile A's 6/6
         mockIsAuthenticated = true;
         mockFolderName = 'profile_bob';
         rerender(<SetupChecklistModal />);
@@ -223,19 +224,19 @@ describe('SetupChecklistModal', () => {
 
         await waitFor(() => {
             expect(screen.getByTestId('setup-checklist-progress-badge')).toHaveTextContent(
-                '1 von 8 erledigt',
+                '1 von 6 erledigt',
             );
         });
         expect(screen.queryByTestId('setup-checklist-optimal-banner')).not.toBeInTheDocument();
 
-        // Live refresh via BACKUP_UPDATED event updates modal to 8/8
+        // Live refresh via BACKUP_UPDATED event updates modal to 6/6
         act(() => {
             emitAppEvent(APP_EVENTS.BACKUP_UPDATED);
         });
 
         expect(await screen.findByTestId('setup-checklist-optimal-banner')).toBeInTheDocument();
         expect(screen.getByTestId('setup-checklist-progress-badge')).toHaveTextContent(
-            '8 von 8 erledigt',
+            '6 von 6 erledigt',
         );
     });
 });

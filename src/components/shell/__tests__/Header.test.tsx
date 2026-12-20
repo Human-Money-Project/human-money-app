@@ -1,8 +1,10 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, act } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import { Header, resolveHeaderTitleKey } from '../Header';
+import { openQuickContactModal } from '../../../utils/syncEvents';
 
 let mockView = 'logged_in';
+const mockQuickModalRender = vi.fn();
 
 vi.mock('../../../context/NavigationContext', () => ({
     useNavigation: () => ({
@@ -27,7 +29,10 @@ vi.mock('../StatusChip', () => ({
 }));
 
 vi.mock('../../profile/QuickContactModal', () => ({
-    QuickContactModal: () => null,
+    QuickContactModal: (props: { isOpen: boolean; initialMode?: string }) => {
+        mockQuickModalRender(props);
+        return props.isOpen ? <div data-testid="mock-quick-contact-modal" data-mode={props.initialMode} /> : null;
+    },
 }));
 
 vi.mock('react-i18next', () => ({
@@ -83,5 +88,23 @@ describe('Header Component', () => {
         const heading = screen.getByRole('heading', { level: 1 });
         expect(heading).toHaveClass('min-w-0', 'break-words');
         expect(heading.parentElement).toHaveClass('min-w-0', 'flex-1');
+    });
+
+    it('opens QuickContactModal on openQuickContactModal event and highlights share button', () => {
+        mockQuickModalRender.mockClear();
+        mockView = 'logged_in';
+        render(<Header />);
+
+        const shareBtn = screen.getByTestId('header-paste-link-btn');
+        expect(shareBtn).toHaveClass('bg-theme-primary/10', 'text-theme-primary');
+        expect(screen.queryByTestId('mock-quick-contact-modal')).not.toBeInTheDocument();
+
+        act(() => {
+            openQuickContactModal('share');
+        });
+
+        const modal = screen.getByTestId('mock-quick-contact-modal');
+        expect(modal).toBeInTheDocument();
+        expect(modal).toHaveAttribute('data-mode', 'share');
     });
 });

@@ -808,31 +808,54 @@ describe('AdEditorModal Component', () => {
     });
   });
 
-  it('disables publish-now toggle when own business card is unpublished', async () => {
-    const onSave = vi.fn().mockResolvedValue(undefined);
+  it('replaces dead publish-now checkbox with draft notice, saves non-empty draft before opening profile editor, and aborts navigation on save error', async () => {
+    const onSave = vi.fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('Disk full'));
+    const onOpenProfileEditor = vi.fn();
     render(
       <AdEditorModal
         isOpen={true}
         onClose={vi.fn()}
         onSave={onSave}
+        onOpenProfileEditor={onOpenProfileEditor}
         cardPublished={false}
       />
     );
 
-    const publishCheckbox = screen.getByTestId('ad-publish-now-checkbox');
-    expect(publishCheckbox).toBeDisabled();
-    expect(publishCheckbox).not.toBeChecked();
+    expect(screen.queryByTestId('ad-publish-now-checkbox')).not.toBeInTheDocument();
+    expect(screen.getByTestId('ad-card-unpublished-notice')).toBeInTheDocument();
     expect(screen.getByText(/Wird zunächst lokal als Entwurf gespeichert|Will be saved locally as a draft first/i)).toBeInTheDocument();
 
-    fireEvent.change(screen.getByTestId('ad-title-input'), { target: { value: 'Lokaler Entwurf' } });
-    fireEvent.click(screen.getByTestId('ad-submit-button'));
-
+    // Empty title -> opens profile editor directly without calling onSave
+    fireEvent.click(screen.getByTestId('ad-open-profile-to-publish-btn'));
     await waitFor(() => {
+      expect(onOpenProfileEditor).toHaveBeenCalledTimes(1);
+    });
+    expect(onSave).not.toHaveBeenCalled();
+
+    // Non-empty title -> saves draft first, THEN opens profile editor
+    fireEvent.change(screen.getByTestId('ad-title-input'), { target: { value: 'Lokaler Entwurf' } });
+    expect(screen.getByTestId('ad-open-profile-to-publish-btn')).toHaveTextContent(
+      /Entwurf speichern & freigeben|Save draft & publish card/i,
+    );
+    fireEvent.click(screen.getByTestId('ad-open-profile-to-publish-btn'));
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledTimes(1);
       expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
         title: 'Lokaler Entwurf',
         published: false,
       }));
+      expect(onOpenProfileEditor).toHaveBeenCalledTimes(2);
     });
+
+    // Save rejection -> does NOT navigate away and surfaces error
+    fireEvent.click(screen.getByTestId('ad-open-profile-to-publish-btn'));
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledTimes(2);
+      expect(screen.getByText(/Disk full/)).toBeInTheDocument();
+    });
+    expect(onOpenProfileEditor).toHaveBeenCalledTimes(2);
   });
 
   it('surfaces save/compression errors without closing and ignores late save completion after close', async () => {

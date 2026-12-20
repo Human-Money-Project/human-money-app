@@ -1,17 +1,22 @@
 // src/components/wallet/dashboard/DashboardActionsGrid.tsx
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, ArrowUpRight, ArrowDownLeft } from 'lucide-react';
+import { Plus, ArrowUpRight, ArrowDownLeft, X } from 'lucide-react';
 import { Button } from '../../ui/Button';
 import type { useNavigation } from '../../../context/NavigationContext';
 import type { AggregatedBalance } from '../../../types';
 
 type NavigateFn = ReturnType<typeof useNavigation>['navigate'];
 
+const WELCOME_DISMISSED_PREFIX = 'humoco_welcome_dismissed_';
+
 interface DashboardActionsGridProps {
     balances: AggregatedBalance[];
     feedbackMsg: string;
     onProtectedNavigate: (target: Parameters<NavigateFn>[0]) => void;
     onNavigate: NavigateFn;
+    showWelcome?: boolean;
+    welcomeScope?: string;
 }
 
 export function DashboardActionsGrid({
@@ -19,8 +24,42 @@ export function DashboardActionsGrid({
     feedbackMsg,
     onProtectedNavigate,
     onNavigate,
+    showWelcome,
+    welcomeScope,
 }: DashboardActionsGridProps) {
     const { t } = useTranslation();
+    const storageKey = welcomeScope
+        ? `${WELCOME_DISMISSED_PREFIX}${welcomeScope}`
+        : 'humoco_welcome_dismissed';
+
+    const [isWelcomeDismissed, setIsWelcomeDismissed] = useState<boolean>(() => {
+        try {
+            return localStorage.getItem(storageKey) === 'true';
+        } catch {
+            return false;
+        }
+    });
+
+    useEffect(() => {
+        try {
+            setIsWelcomeDismissed(localStorage.getItem(storageKey) === 'true');
+        } catch {
+            setIsWelcomeDismissed(false);
+        }
+    }, [storageKey]);
+
+    const handleDismissWelcome = () => {
+        setIsWelcomeDismissed(true);
+        try {
+            localStorage.setItem(storageKey, 'true');
+        } catch {
+            // ignore best-effort storage
+        }
+    };
+
+    const shouldShowWelcome =
+        (showWelcome !== undefined ? showWelcome : balances.length === 0) &&
+        !isWelcomeDismissed;
 
     return (
         <>
@@ -64,9 +103,22 @@ export function DashboardActionsGrid({
                 </Button>
             </div>
 
-            {balances.length === 0 && (
-                <div className="px-2 pt-2 text-center">
-                    <h1 className="text-3xl font-black text-theme-primary tracking-tighter">
+            {shouldShowWelcome && (
+                <div
+                    data-testid="dashboard-welcome-banner"
+                    className="relative px-8 pt-2 text-center"
+                >
+                    <button
+                        type="button"
+                        onClick={handleDismissWelcome}
+                        data-testid="dismiss-welcome-banner"
+                        aria-label={t('common.close', 'Schließen')}
+                        title={t('common.close', 'Schließen')}
+                        className="absolute right-1 top-1 p-1.5 rounded-lg text-theme-light hover:text-theme-secondary hover:bg-bg-app transition-colors cursor-pointer"
+                    >
+                        <X size={16} />
+                    </button>
+                    <h1 className="text-2xl sm:text-3xl font-black text-theme-primary tracking-tighter">
                         {t('dashboard.welcomeTitle')}
                     </h1>
                     <p className="text-sm font-medium text-theme-light mt-1">

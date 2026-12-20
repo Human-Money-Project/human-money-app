@@ -1,10 +1,11 @@
 // src/components/Header.tsx
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { QrCode } from "lucide-react";
 import logo from "../../assets/logo.png";
 import { useNavigation } from "../../context/NavigationContext";
 import { useSession } from "../../context/SessionContext";
+import { OPEN_QUICK_CONTACT_EVENT } from "../../utils/syncEvents";
 import { StatusChip } from "./StatusChip";
 import { NotificationBell } from "./NotificationBell";
 import { INTERNAL_VIEWS, VIEW_TITLE_KEYS, resolveHeaderTitleKey } from "./shellRoutes";
@@ -19,6 +20,23 @@ export const Header: React.FC = () => {
     const isLoggedIn = isAuthenticated;
 
     const [isQuickModalOpen, setIsQuickModalOpen] = useState(false);
+    const [quickModalMode, setQuickModalMode] = useState<"share" | "receive">("share");
+
+    useEffect(() => {
+        if (!isLoggedIn) {
+            setIsQuickModalOpen(false);
+            return;
+        }
+        const handleOpenQuick = (e: Event) => {
+            const custom = e as CustomEvent<{ mode?: "share" | "receive" } | undefined>;
+            setQuickModalMode(custom.detail?.mode === "receive" ? "receive" : "share");
+            setIsQuickModalOpen(true);
+        };
+        window.addEventListener(OPEN_QUICK_CONTACT_EVENT, handleOpenQuick);
+        return () => {
+            window.removeEventListener(OPEN_QUICK_CONTACT_EVENT, handleOpenQuick);
+        };
+    }, [isLoggedIn]);
 
     if (!INTERNAL_VIEWS.includes(appState.view) || !isLoggedIn) {
         return null;
@@ -49,12 +67,16 @@ export const Header: React.FC = () => {
             <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
                 <button
                     type="button"
-                    onClick={() => setIsQuickModalOpen(true)}
+                    onClick={() => {
+                        setQuickModalMode("share");
+                        setIsQuickModalOpen(true);
+                    }}
                     data-testid="header-paste-link-btn"
                     title={t("common.shareAndScanTooltip", "Mein Profil teilen oder Link, Code & Datei empfangen")}
-                    className="inline-flex items-center justify-center gap-1.5 min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] px-2 sm:px-3 py-1.5 sm:py-2 rounded-full border border-theme-subtle bg-white text-xs font-semibold text-theme-secondary hover:text-theme-primary hover:border-theme-primary/40 transition-colors cursor-pointer shadow-xs"
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-full border border-theme-primary/35 bg-theme-primary/10 text-xs font-bold text-theme-primary hover:bg-theme-primary/15 hover:border-theme-primary/50 transition-colors cursor-pointer shadow-xs whitespace-nowrap"
                 >
-                    <QrCode size={14} />
+                    <QrCode size={15} className="shrink-0" />
+                    <span className="hidden sm:inline lg:hidden">{t("common.shareShortBtn", "Teilen")}</span>
                     <span className="hidden lg:inline">{t("common.shareAndScanBtn", "Teilen & Scannen")}</span>
                 </button>
                 <NotificationBell />
@@ -63,6 +85,7 @@ export const Header: React.FC = () => {
 
             <QuickContactModal
                 isOpen={isQuickModalOpen}
+                initialMode={quickModalMode}
                 onClose={() => setIsQuickModalOpen(false)}
                 onNavigate={navigate}
             />

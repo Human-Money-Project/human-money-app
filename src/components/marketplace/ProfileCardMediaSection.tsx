@@ -1,7 +1,7 @@
 // src/components/marketplace/ProfileCardMediaSection.tsx
 import React, { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Upload, User } from 'lucide-react';
+import { Camera, Upload, User } from 'lucide-react';
 import { CardFieldVisibility, FrontendUserProfile } from '../../types';
 import { normalizeProfileGender } from '../../utils/gender';
 import { Button } from '../ui/Button';
@@ -18,10 +18,12 @@ export interface ProfileCardMediaSectionProps {
     onProfileChange: React.Dispatch<React.SetStateAction<FrontendUserProfile>>;
     onCycleVisibility: (key: keyof CardFieldVisibility) => void;
     onAvatarFile: (file: File) => Promise<void>;
+    geoSlot?: React.ReactNode;
 }
 
 /**
- * Identity details and 96x96 WebP avatar upload section for the profile card editor.
+ * Identity details (Name, Avatar, optional Geo region slot, and optional fields)
+ * for the profile card editor.
  */
 export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = ({
     profile,
@@ -31,6 +33,7 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
     onProfileChange,
     onCycleVisibility,
     onAvatarFile,
+    geoSlot,
 }) => {
     const { t } = useTranslation();
     const avatarInputRef = useRef<HTMLInputElement | null>(null);
@@ -78,36 +81,6 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
                 </div>
             </div>
 
-            <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                    <label className="text-[11px] font-bold text-theme-secondary">
-                        {t('profile.organization', 'Organisation / Betrieb')}
-                    </label>
-                    <FieldVisibilityIndicator field="organization" visibility={visibility} published={published} maxHops={maxHops} onCycle={onCycleVisibility} />
-                </div>
-                <Input
-                    placeholder={t('profile.organizationPlaceholder', 'z. B. Naturwerkstatt')}
-                    value={profile.organization || ''}
-                    maxLength={100}
-                    onChange={(e) => onProfileChange({ ...profile, organization: e.target.value })}
-                />
-            </div>
-
-            <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                    <label className="text-[11px] font-bold text-theme-secondary">
-                        {t('profile.community', 'Gemeinschaft')}
-                    </label>
-                    <FieldVisibilityIndicator field="community" visibility={visibility} published={published} maxHops={maxHops} onCycle={onCycleVisibility} />
-                </div>
-                <Input
-                    placeholder={t('profile.communityPlaceholder', 'z. B. Tauschring Alztal')}
-                    value={profile.community || ''}
-                    maxLength={100}
-                    onChange={(e) => onProfileChange({ ...profile, community: e.target.value })}
-                />
-            </div>
-
             <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                     <label className="text-[11px] font-bold text-theme-secondary">
@@ -116,17 +89,32 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
                     <FieldVisibilityIndicator field="picture" visibility={visibility} published={published} maxHops={maxHops} onCycle={onCycleVisibility} />
                 </div>
                 <div className="flex items-center gap-4">
-                    <div className="w-24 h-24 rounded-full overflow-hidden border border-theme-subtle bg-theme-primary/10 text-theme-primary flex items-center justify-center shrink-0 shadow-xs">
-                        {safeAvatarUri ? (
-                            <img
-                                src={safeAvatarUri}
-                                alt="Avatar"
-                                className="w-full h-full object-cover rounded-full"
-                            />
-                        ) : (
-                            <User size={36} className="text-theme-primary/60" />
-                        )}
-                    </div>
+                    <button
+                        type="button"
+                        onClick={() => avatarInputRef.current?.click()}
+                        aria-label={t('marketplace.avatarUpload', 'Bild auswählen')}
+                        title={t('marketplace.avatarUpload', 'Bild auswählen')}
+                        data-testid="avatar-upload-trigger"
+                        className="relative group w-24 h-24 rounded-full shrink-0 cursor-pointer focus:outline-none focus:ring-2 focus:ring-theme-primary/40"
+                    >
+                        <span className="w-full h-full rounded-full overflow-hidden border border-theme-subtle bg-theme-primary/10 text-theme-primary flex items-center justify-center shadow-xs block">
+                            {safeAvatarUri ? (
+                                <img
+                                    src={safeAvatarUri}
+                                    alt="Avatar"
+                                    className="w-full h-full object-cover rounded-full"
+                                />
+                            ) : (
+                                <User size={36} className="text-theme-primary/60" />
+                            )}
+                        </span>
+                        <span
+                            aria-hidden="true"
+                            className="absolute bottom-0 right-0 w-7 h-7 rounded-full bg-theme-primary text-white border-2 border-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform"
+                        >
+                            <Camera size={13} />
+                        </span>
+                    </button>
                     <div className="space-y-1.5 flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                             <input
@@ -164,6 +152,38 @@ export const ProfileCardMediaSection: React.FC<ProfileCardMediaSectionProps> = (
                         </p>
                     </div>
                 </div>
+            </div>
+
+            {geoSlot}
+
+            <div className="space-y-1.5 pt-2 border-t border-theme-subtle/50">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                    <label className="text-[11px] font-bold text-theme-secondary">
+                        {t('profile.organization', 'Organisation / Betrieb')}
+                    </label>
+                    <FieldVisibilityIndicator field="organization" visibility={visibility} published={published} maxHops={maxHops} onCycle={onCycleVisibility} />
+                </div>
+                <Input
+                    placeholder={t('profile.organizationPlaceholder', 'z. B. Naturwerkstatt')}
+                    value={profile.organization || ''}
+                    maxLength={100}
+                    onChange={(e) => onProfileChange({ ...profile, organization: e.target.value })}
+                />
+            </div>
+
+            <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                    <label className="text-[11px] font-bold text-theme-secondary">
+                        {t('profile.community', 'Gemeinschaft')}
+                    </label>
+                    <FieldVisibilityIndicator field="community" visibility={visibility} published={published} maxHops={maxHops} onCycle={onCycleVisibility} />
+                </div>
+                <Input
+                    placeholder={t('profile.communityPlaceholder', 'z. B. Tauschring, Verein, Nachbarschaft (optional)')}
+                    value={profile.community || ''}
+                    maxLength={100}
+                    onChange={(e) => onProfileChange({ ...profile, community: e.target.value })}
+                />
             </div>
 
             <div className="space-y-1.5">

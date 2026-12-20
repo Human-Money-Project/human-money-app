@@ -140,7 +140,7 @@ export const SetupChecklistModal: React.FC = () => {
                     <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                             <h2 className="text-base font-bold text-theme-primary">
-                                {t("dashboard.setupChecklist.modalTitle", "Einrichtungs-Checkliste")}
+                                {t("dashboard.setupChecklist.modalTitle", "Start- & Sicherheits-Führung")}
                             </h2>
                             <span
                                 data-testid="setup-checklist-progress-badge"
@@ -242,12 +242,12 @@ export const SetupChecklistModal: React.FC = () => {
                         <div className="space-y-2.5">
                             <h3 className="text-[11px] font-black uppercase tracking-wider text-theme-light">
                                 {t(
-                                    "dashboard.setupChecklist.coreSectionTitle",
-                                    "Wichtig für einen sicheren Start",
+                                    "dashboard.setupChecklist.phaseStartSectionTitle",
+                                    "1. Schnellstart (3 Schritte)",
                                 )}
                             </h3>
                             <div className="space-y-2">
-                                {evaluation.coreSteps.map((step) => (
+                                {evaluation.startSteps.map((step) => (
                                     <SetupChecklistStepRow
                                         key={step.id}
                                         step={step}
@@ -262,12 +262,12 @@ export const SetupChecklistModal: React.FC = () => {
                         <div className="space-y-2.5 pt-2 border-t border-theme-subtle/40">
                             <h3 className="text-[11px] font-black uppercase tracking-wider text-theme-light">
                                 {t(
-                                    "dashboard.setupChecklist.extraSectionTitle",
-                                    "Empfohlene Komfort-Extras",
+                                    "dashboard.setupChecklist.phaseSecuritySectionTitle",
+                                    "2. Werte absichern (3 Schritte)",
                                 )}
                             </h3>
                             <div className="space-y-2">
-                                {evaluation.extraSteps.map((step) => (
+                                {evaluation.securitySteps.map((step) => (
                                     <SetupChecklistStepRow
                                         key={step.id}
                                         step={step}

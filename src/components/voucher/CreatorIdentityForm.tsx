@@ -26,6 +26,7 @@ import { CreatorData } from "../../types";
 import { isBinaryIsoGender } from "../../utils/gender";
 import { GeoRegionEditor } from "../geo/GeoRegionEditor";
 import {
+    isInlineImageDataUri,
     listExtendedFieldLabels,
     summarizeDisclosedFields,
 } from "../../utils/profileDisclosure";
@@ -229,7 +230,13 @@ export function CreatorIdentityForm({
                                             {item.label}:
                                         </span>
                                         <span className="font-medium min-w-0 break-words sm:truncate sm:max-w-[220px]">
-                                            {item.value}
+                                            {item.key === "pictureUrl" &&
+                                            isInlineImageDataUri(item.value)
+                                                ? t(
+                                                      "profile.pictureEmbeddedLabel",
+                                                      "Eingebettetes Bild",
+                                                  )
+                                                : item.value}
                                         </span>
                                     </span>
                                 ))}

@@ -21,12 +21,22 @@ export function Dashboard() {
     const [showRehearsalModal, setShowRehearsalModal] = useState(false);
     const [showStarterSyncModal, setShowStarterSyncModal] = useState(false);
 
-    const showZeroSyncOnboarding =
+    const hasProfileInfo = Boolean(
+        data.userProfile?.firstName?.trim() ||
+            data.userProfile?.lastName?.trim() ||
+            data.userProfile?.organization?.trim(),
+    );
+    const hasConfiguredSync =
+        data.syncConnectedCount > 0 ||
+        (data.syncOverview?.pendingCount ?? 0) > 0 ||
+        (data.syncOverview?.failingCount ?? 0) > 0;
+    const isFreshProfile =
         !data.isLoading &&
-        data.syncOverview !== null &&
-        data.syncOverview.connectedCount === 0 &&
-        data.syncOverview.pendingCount === 0 &&
-        (data.syncOverview.failingCount ?? 0) === 0;
+        data.balances.length === 0 &&
+        !data.hasVoucher &&
+        data.contactsCount === 0 &&
+        data.syncConnectedCount === 0 &&
+        !hasProfileInfo;
 
     return (
         <PageLayout>
@@ -36,6 +46,8 @@ export function Dashboard() {
                     feedbackMsg={data.feedbackMsg}
                     onProtectedNavigate={data.handleProtectedNavigate}
                     onNavigate={data.navigate}
+                    showWelcome={isFreshProfile}
+                    welcomeScope={data.userId || data.profileScope}
                 />
 
                 <DashboardBanners
@@ -97,8 +109,11 @@ export function Dashboard() {
                     hasSync={data.syncConnectedCount > 0}
                     userId={data.userId}
                     profileScope={data.profileScope}
-                    showZeroSyncQuickStart={showZeroSyncOnboarding}
-                    onConnectStarterSync={() => setShowStarterSyncModal(true)}
+                    isStarterSyncOnly={Boolean(data.syncOverview?.isStarterOnly)}
+                    starterBackupTtlDays={data.syncOverview?.starterBackupTtlDays ?? null}
+                    onConnectStarterSync={
+                        !hasConfiguredSync ? () => setShowStarterSyncModal(true) : undefined
+                    }
                 />
 
                 <BalanceSummaryCards

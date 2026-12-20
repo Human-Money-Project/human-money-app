@@ -7,6 +7,7 @@ import type {
     FrontendMyMarketProfile,
     FrontendSaveMyMarketProfileRequest,
 } from '../../types';
+import { openOwnProfileEditor } from '../../utils/syncEvents';
 import { ConfirmationModal } from '../ui/ConfirmationModal';
 import { QuickContactModal } from '../profile/QuickContactModal';
 import { AdEditorModal } from './AdEditorModal';
@@ -75,6 +76,10 @@ export function MarketplaceModals({
                 activeAdsCount={activePublishedMyAdsCount}
                 maxAds={currentProfile?.mediaMaxCount ?? 10}
                 cardPublished={currentProfile.published}
+                onOpenProfileEditor={() => {
+                    onCloseAdEditor();
+                    openOwnProfileEditor({ expandSharing: true });
+                }}
                 allowInquiries={currentProfile.allowInquiries}
                 onEnableInquiries={onEnableInquiries}
                 ownerDid={currentProfile?.profile?.id}

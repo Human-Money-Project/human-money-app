@@ -215,4 +215,26 @@ describe('profileDisclosure helpers', () => {
             'pictureUrl',
         ]);
     });
+
+    it('never auto-copies inline base64 data:image URIs into vouchers while preserving https URLs', () => {
+        const withBase64Avatar: PublicProfile = {
+            ...FULL_PROFILE,
+            pictureUrl: 'data:image/webp;base64,UklGRu4GAABXRUJQ',
+        };
+        const publicCard: FrontendMyMarketProfile = {
+            ...PRIVATE_CARD,
+            visibility: { ...PRIVATE_CARD.visibility, picture: 'everyone' },
+        };
+
+        expect(prefillCreatorFromProfile(withBase64Avatar, publicCard).pictureUrl).toBe('');
+        expect(fillAllFromProfile(withBase64Avatar, publicCard).pictureUrl).toBe('');
+
+        // Positive baseline: explicit https URLs are still copied when allowed
+        expect(prefillCreatorFromProfile(FULL_PROFILE, publicCard).pictureUrl).toBe(
+            'https://alice.example.org/avatar.png',
+        );
+        expect(fillAllFromProfile(FULL_PROFILE, publicCard).pictureUrl).toBe(
+            'https://alice.example.org/avatar.png',
+        );
+    });
 });

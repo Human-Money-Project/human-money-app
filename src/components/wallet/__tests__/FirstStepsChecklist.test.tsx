@@ -1,8 +1,9 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { FirstStepsChecklist } from '../FirstStepsChecklist';
+import { FirstStepsChecklist, clearFirstStepsDismissed } from '../FirstStepsChecklist';
 import {
     OPEN_PROFILE_EDITOR_EVENT,
+    OPEN_QUICK_CONTACT_EVENT,
     OPEN_SETUP_CHECKLIST_EVENT,
 } from '../../../utils/syncEvents';
 
@@ -15,8 +16,9 @@ vi.mock('../../../context/NavigationContext', () => ({
 }));
 
 const translations: Record<string, string> = {
-    'dashboard.firstStepsTitle': 'Erste Schritte',
     'dashboard.stepsProgress': '{{completed}} von {{total}} erledigt',
+    'dashboard.setupChecklist.starterSyncBackupHint':
+        'Das öffentliche Starthilfe-Postfach löscht ungenutzte Sicherungen nach {{days}} Tagen – ergänze für dauerhafte Werte ein Gemeinschafts-Postfach oder eine lokale Sicherung.',
 };
 
 vi.mock('react-i18next', () => ({
@@ -27,7 +29,10 @@ vi.mock('react-i18next', () => ({
             options?: Record<string, unknown>,
         ) => {
             const opts = (typeof defaultOrOptions === 'object' ? defaultOrOptions : options) || {};
-            let text = typeof defaultOrOptions === 'string' ? defaultOrOptions : translations[key] || key;
+            let text =
+                typeof defaultOrOptions === 'string'
+                    ? defaultOrOptions
+                    : translations[key] || key;
             for (const [k, v] of Object.entries(opts)) {
                 text = text.replace(new RegExp(`{{${k}}}`, 'g'), String(v));
             }
@@ -42,49 +47,107 @@ const FULL_PROFILE = {
     geo: ['48.13:11.58:20'],
 };
 
-describe('FirstStepsChecklist Component', () => {
+describe('FirstStepsChecklist (2-phase guided onboarding)', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         localStorage.clear();
     });
 
-    it('renders compact 3-item preview when core steps are uncompleted and opens full checklist via button', () => {
-        const fullChecklistListener = vi.fn();
-        window.addEventListener(OPEN_SETUP_CHECKLIST_EVENT, fullChecklistListener);
+    it('shows Phase 1 step 1 (sync) first, supports offline skip, and advances to profileCard', () => {
+        const onConnectStarterSync = vi.fn();
+        render(
+            <FirstStepsChecklist
+                hasBackup={false}
+                hasContact={false}
+                hasVoucher={false}
+                hasSync={false}
+                userId="did:key:user1"
+                profileScope="profile_alice"
+                onConnectStarterSync={onConnectStarterSync}
+            />,
+        );
+
+        const card = screen.getByTestId('first-steps-checklist');
+        expect(card).toHaveAttribute('data-phase', 'start');
+        expect(screen.getByText('0 von 3 erledigt')).toBeInTheDocument();
+        expect(screen.getByTestId('checklist-step-sync')).toBeInTheDocument();
+        expect(screen.queryByTestId('checklist-step-profileCard')).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByTestId('checklist-step-sync'));
+        expect(onConnectStarterSync).toHaveBeenCalledTimes(1);
+
+        // Offline bypass moves straight to step 2 (profileCard)
+        fireEvent.click(screen.getByTestId('checklist-skip-sync-offline-btn'));
+        expect(screen.getByText('1 von 3 erledigt')).toBeInTheDocument();
+        expect(screen.getByTestId('checklist-step-profileCard')).toBeInTheDocument();
+        expect(screen.queryByTestId('checklist-step-sync')).not.toBeInTheDocument();
+    });
+
+    it('opens profile editor on step 2 and QuickContactModal on step 3 when 0 contacts exist', () => {
+        const profileEditorListener = vi.fn();
+        const quickContactListener = vi.fn();
+        window.addEventListener(OPEN_PROFILE_EDITOR_EVENT, profileEditorListener);
+        window.addEventListener(OPEN_QUICK_CONTACT_EVENT, quickContactListener);
         try {
-            render(
+            const { rerender } = render(
                 <FirstStepsChecklist
                     hasBackup={false}
-                    hasContact={true}
+                    hasContact={false}
                     hasVoucher={false}
-                    hasSync={false}
-                    hasIdentityRecovery={false}
+                    hasSync={true}
                     userId="did:key:user1"
                 />,
             );
 
-            expect(screen.getByTestId('first-steps-checklist')).toBeInTheDocument();
-            expect(screen.getByText('Erste Schritte')).toBeInTheDocument();
-            expect(screen.getByText('1 von 8 erledigt')).toBeInTheDocument();
+            fireEvent.click(screen.getByTestId('checklist-step-profileCard'));
+            expect(profileEditorListener).toHaveBeenCalledTimes(1);
 
-            // Shows next 3 uncompleted core steps
-            expect(screen.getByTestId('checklist-step-backup')).toBeInTheDocument();
-            expect(screen.getByTestId('checklist-step-recovery')).toBeInTheDocument();
-            expect(screen.getByTestId('checklist-step-profileCard')).toBeInTheDocument();
-            expect(screen.queryByTestId('checklist-step-sync')).not.toBeInTheDocument();
+            rerender(
+                <FirstStepsChecklist
+                    hasBackup={false}
+                    hasContact={false}
+                    hasVoucher={false}
+                    hasSync={true}
+                    profile={FULL_PROFILE}
+                    userId="did:key:user1"
+                />,
+            );
 
-            fireEvent.click(screen.getByTestId('open-full-checklist-button'));
-            expect(fullChecklistListener).toHaveBeenCalledTimes(1);
+            expect(screen.getByTestId('checklist-step-contact')).toBeInTheDocument();
+            fireEvent.click(screen.getByTestId('checklist-step-contact'));
+            expect(quickContactListener).toHaveBeenCalledTimes(1);
         } finally {
-            window.removeEventListener(OPEN_SETUP_CHECKLIST_EVENT, fullChecklistListener);
+            window.removeEventListener(OPEN_PROFILE_EDITOR_EVENT, profileEditorListener);
+            window.removeEventListener(OPEN_QUICK_CONTACT_EVENT, quickContactListener);
         }
     });
 
-    it('suppresses render while isLoading is true to prevent initial flash', () => {
+    it('routes unrated contact step to address_book with rating hint', () => {
         render(
             <FirstStepsChecklist
-                isLoading={true}
                 hasBackup={false}
+                hasContact={true}
+                hasRatedContact={false}
+                contactsCount={1}
+                hasVoucher={false}
+                hasSync={true}
+                profile={FULL_PROFILE}
+                userId="did:key:user1"
+            />,
+        );
+
+        const contactStep = screen.getByTestId('checklist-step-contact');
+        expect(contactStep).toBeInTheDocument();
+        expect(screen.getByText('dashboard.setupChecklist.contactNeedsRatingHint')).toBeInTheDocument();
+        fireEvent.click(contactStep);
+        expect(mockNavigate).toHaveBeenCalledWith({ view: 'address_book' });
+    });
+
+    it('keeps Phase 2 hidden while hasVoucher is false and shows it when hasVoucher is true even if Phase 1 was dismissed', () => {
+        const { rerender } = render(
+            <FirstStepsChecklist
+                hasBackup={false}
+                hasIdentityRecovery={false}
                 hasContact={false}
                 hasVoucher={false}
                 hasSync={false}
@@ -92,331 +155,127 @@ describe('FirstStepsChecklist Component', () => {
             />,
         );
 
+        // Dismiss Phase 1
+        fireEvent.click(screen.getByTestId('dismiss-checklist-button'));
+        expect(screen.queryByTestId('first-steps-checklist')).not.toBeInTheDocument();
+
+        // First voucher arrives -> Phase 2 MUST appear independently
+        rerender(
+            <FirstStepsChecklist
+                hasBackup={false}
+                hasIdentityRecovery={false}
+                hasContact={false}
+                hasVoucher={true}
+                hasSync={false}
+                isStarterSyncOnly={true}
+                starterBackupTtlDays={90}
+                userId="did:key:user1"
+            />,
+        );
+
+        const card = screen.getByTestId('first-steps-checklist');
+        expect(card).toHaveAttribute('data-phase', 'security');
+        expect(screen.getByTestId('checklist-step-recovery')).toBeInTheDocument();
+        expect(screen.getByTestId('checklist-step-backup')).toBeInTheDocument();
+        expect(screen.getByText(/90 Tagen/)).toBeInTheDocument();
+
+        fireEvent.click(screen.getByTestId('checklist-step-recovery'));
+        expect(mockNavigate).toHaveBeenCalledWith({ view: 'settings', initialSection: 'security' });
+
+        fireEvent.click(screen.getByTestId('checklist-step-backup'));
+        expect(mockNavigate).toHaveBeenCalledWith({ view: 'settings', initialSection: 'backup' });
+    });
+
+    it('hides completely for configured users even when optional quickPin is not set', () => {
+        render(
+            <FirstStepsChecklist
+                hasBackup={true}
+                hasIdentityRecovery={true}
+                hasQuickPin={false}
+                hasContact={true}
+                hasRatedContact={true}
+                contactsCount={1}
+                hasVoucher={true}
+                hasSync={true}
+                profile={FULL_PROFILE}
+                userId="did:key:user1"
+            />,
+        );
+
         expect(screen.queryByTestId('first-steps-checklist')).not.toBeInTheDocument();
     });
 
-    it('navigates or opens profile editor when clicking preview steps', () => {
-        const profileEditorListener = vi.fn();
-        window.addEventListener(OPEN_PROFILE_EDITOR_EVENT, profileEditorListener);
+    it('opens full setup checklist modal via button and suppresses render while loading', () => {
+        const openListener = vi.fn();
+        window.addEventListener(OPEN_SETUP_CHECKLIST_EVENT, openListener);
         try {
-            render(
+            const { rerender } = render(
                 <FirstStepsChecklist
+                    isLoading={true}
                     hasBackup={false}
-                    hasIdentityRecovery={false}
                     hasContact={false}
                     hasVoucher={false}
                     hasSync={false}
                     userId="did:key:user1"
                 />,
             );
+            expect(screen.queryByTestId('first-steps-checklist')).not.toBeInTheDocument();
 
-            fireEvent.click(screen.getByTestId('checklist-step-backup'));
-            expect(mockNavigate).toHaveBeenCalledWith({
-                view: 'settings',
-                initialSection: 'backup',
-            });
-
-            fireEvent.click(screen.getByTestId('checklist-step-recovery'));
-            expect(mockNavigate).toHaveBeenCalledWith({
-                view: 'settings',
-                initialSection: 'security',
-            });
-
-            fireEvent.click(screen.getByTestId('checklist-step-profileCard'));
-            expect(profileEditorListener).toHaveBeenCalledTimes(1);
+            rerender(
+                <FirstStepsChecklist
+                    isLoading={false}
+                    hasBackup={false}
+                    hasContact={false}
+                    hasVoucher={false}
+                    hasSync={false}
+                    userId="did:key:user1"
+                />,
+            );
+            fireEvent.click(screen.getByTestId('open-full-checklist-button'));
+            expect(openListener).toHaveBeenCalledTimes(1);
         } finally {
-            window.removeEventListener(OPEN_PROFILE_EDITOR_EVENT, profileEditorListener);
+            window.removeEventListener(OPEN_SETUP_CHECKLIST_EVENT, openListener);
         }
     });
 
-    it('hides automatically once all 6 core steps are complete even when optional extras remain open', () => {
-        render(
-            <FirstStepsChecklist
-                profile={FULL_PROFILE}
-                hasBackup={true}
-                hasIdentityRecovery={true}
-                hasContact={true}
-                hasRatedContact={true}
-                hasVoucher={true}
-                hasSync={false}
-                hasQuickPin={false}
-                userId="did:key:user1"
-            />,
-        );
-
-        expect(screen.queryByTestId('first-steps-checklist')).not.toBeInTheDocument();
-    });
-
-    it('is hidden automatically when all 8 steps are completed', () => {
-        render(
-            <FirstStepsChecklist
-                profile={FULL_PROFILE}
-                hasBackup={true}
-                hasIdentityRecovery={true}
-                hasContact={true}
-                hasRatedContact={true}
-                hasVoucher={true}
-                hasSync={true}
-                hasQuickPin={true}
-                userId="did:key:user1"
-            />,
-        );
-
-        expect(screen.queryByTestId('first-steps-checklist')).not.toBeInTheDocument();
-    });
-
-    it('keeps recovery step visible when hasIdentityRecovery is false and routes click to security section', () => {
-        render(
-            <FirstStepsChecklist
-                profile={FULL_PROFILE}
-                hasBackup={true}
-                hasContact={true}
-                hasRatedContact={true}
-                hasVoucher={true}
-                hasSync={true}
-                hasQuickPin={true}
-                hasIdentityRecovery={false}
-                userId="did:key:user1"
-            />,
-        );
-
-        expect(screen.getByTestId('first-steps-checklist')).toBeInTheDocument();
-        expect(screen.getByText('7 von 8 erledigt')).toBeInTheDocument();
-
-        fireEvent.click(screen.getByTestId('checklist-step-recovery'));
-        expect(mockNavigate).toHaveBeenCalledWith({ view: 'settings', initialSection: 'security' });
-    });
-
-    it('remains visible when a contact exists without a trust rating and routes to address_book', () => {
-        render(
-            <FirstStepsChecklist
-                profile={FULL_PROFILE}
-                hasBackup={true}
-                hasIdentityRecovery={true}
-                contactsCount={1}
-                hasContact={true}
-                hasRatedContact={false}
-                hasVoucher={true}
-                hasSync={true}
-                hasQuickPin={true}
-                userId="did:key:user1"
-            />,
-        );
-
-        expect(screen.getByTestId('first-steps-checklist')).toBeInTheDocument();
-        expect(screen.getByText('7 von 8 erledigt')).toBeInTheDocument();
-        fireEvent.click(screen.getByTestId('checklist-step-contact'));
-        expect(mockNavigate).toHaveBeenCalledWith({ view: 'address_book' });
-    });
-
-    it('is dismissed when clicking the X button and persists in localStorage', () => {
-        const onDismiss = vi.fn();
+    it('isolates dismissal state per scope and clears both phase keys via clearFirstStepsDismissed', () => {
         const { unmount } = render(
             <FirstStepsChecklist
                 hasBackup={false}
                 hasContact={false}
                 hasVoucher={false}
                 hasSync={false}
-                userId="did:key:user1"
-                onDismiss={onDismiss}
+                userId="did:key:alice"
             />,
         );
-
-        expect(screen.getByTestId('first-steps-checklist')).toBeInTheDocument();
         fireEvent.click(screen.getByTestId('dismiss-checklist-button'));
-
-        expect(onDismiss).toHaveBeenCalled();
-        expect(localStorage.getItem('humoco_first_steps_dismissed_did:key:user1')).toBe('true');
         expect(screen.queryByTestId('first-steps-checklist')).not.toBeInTheDocument();
-
         unmount();
-        render(
-            <FirstStepsChecklist
-                hasBackup={false}
-                hasContact={false}
-                hasVoucher={false}
-                hasSync={false}
-                userId="did:key:user1"
-            />,
-        );
-        expect(screen.queryByTestId('first-steps-checklist')).not.toBeInTheDocument();
-    });
 
-    it('isolates dismissal state per userId and falls back to profileScope', () => {
-        const first = render(
+        // Bob is unaffected
+        const bob = render(
             <FirstStepsChecklist
                 hasBackup={false}
                 hasContact={false}
                 hasVoucher={false}
                 hasSync={false}
-                userId="did:key:user1"
-            />,
-        );
-        fireEvent.click(screen.getByTestId('dismiss-checklist-button'));
-        expect(screen.queryByTestId('first-steps-checklist')).not.toBeInTheDocument();
-        first.unmount();
-
-        const second = render(
-            <FirstStepsChecklist
-                hasBackup={false}
-                hasContact={false}
-                hasVoucher={false}
-                hasSync={false}
-                userId="did:key:user2"
+                userId="did:key:bob"
             />,
         );
         expect(screen.getByTestId('first-steps-checklist')).toBeInTheDocument();
-        second.unmount();
+        bob.unmount();
 
+        // Clearing Alice restores Phase 1
+        clearFirstStepsDismissed('did:key:alice');
         render(
             <FirstStepsChecklist
                 hasBackup={false}
                 hasContact={false}
                 hasVoucher={false}
                 hasSync={false}
-                profileScope="profile-a"
+                userId="did:key:alice"
             />,
         );
-        fireEvent.click(screen.getByTestId('dismiss-checklist-button'));
-        expect(localStorage.getItem('humoco_first_steps_dismissed_profile-a')).toBe('true');
-    });
-
-    it('activates checklist steps via Enter and Space keys', () => {
-        render(
-            <FirstStepsChecklist
-                hasBackup={false}
-                hasIdentityRecovery={false}
-                hasContact={false}
-                hasVoucher={false}
-                hasSync={false}
-                userId="did:key:user1"
-            />,
-        );
-
-        fireEvent.keyDown(screen.getByTestId('checklist-step-backup'), { key: 'Enter' });
-        expect(mockNavigate).toHaveBeenCalledWith({ view: 'settings', initialSection: 'backup' });
-
-        fireEvent.keyDown(screen.getByTestId('checklist-step-recovery'), { key: ' ' });
-        expect(mockNavigate).toHaveBeenCalledWith({
-            view: 'settings',
-            initialSection: 'security',
-        });
-    });
-
-    it('renders zero-sync quick start above the step grid and wires both action buttons', () => {
-        const onConnectStarterSync = vi.fn();
-        render(
-            <FirstStepsChecklist
-                hasBackup={false}
-                hasIdentityRecovery={false}
-                hasContact={false}
-                hasVoucher={false}
-                hasSync={false}
-                userId="did:key:user1"
-                showZeroSyncQuickStart={true}
-                onConnectStarterSync={onConnectStarterSync}
-            />,
-        );
-
-        const checklist = screen.getByTestId('first-steps-checklist');
-        const quickStart = screen.getByTestId('dashboard-zero-sync-card');
-        const firstStepTile = screen.getByTestId('checklist-step-backup');
-
-        expect(checklist).toContainElement(quickStart);
-        expect(quickStart).toHaveAttribute('role', 'region');
-        expect(quickStart.className).toContain('p-4');
-        expect(quickStart.className).toContain('sm:p-5');
-        expect(quickStart.className).toContain('rounded-2xl');
-        expect(
-            Boolean(quickStart.compareDocumentPosition(firstStepTile) & Node.DOCUMENT_POSITION_FOLLOWING),
-        ).toBe(true);
-
-        fireEvent.click(screen.getByTestId('dashboard-connect-starter-btn'));
-        expect(onConnectStarterSync).toHaveBeenCalledTimes(1);
-
-        fireEvent.click(screen.getByTestId('dashboard-open-sync-settings-btn'));
-        expect(mockNavigate).toHaveBeenCalledWith({ view: 'settings', initialSection: 'sync' });
-    });
-
-    it('suppresses duplicate checklist-step-sync tile while zero-sync quick start is shown', () => {
-        // Positive baseline: with 5 of 6 core steps done and quick start OFF, sync tile appears in the 3-step preview
-        const { rerender } = render(
-            <FirstStepsChecklist
-                profile={FULL_PROFILE}
-                hasBackup={true}
-                hasIdentityRecovery={true}
-                hasContact={true}
-                hasRatedContact={true}
-                hasVoucher={false}
-                hasSync={false}
-                hasQuickPin={false}
-                userId="did:key:user1"
-                showZeroSyncQuickStart={false}
-            />,
-        );
-
-        expect(screen.getByTestId('checklist-step-sync')).toBeInTheDocument();
-        expect(screen.getByText('5 von 8 erledigt')).toBeInTheDocument();
-
-        // With zero-sync quick start ON, sync tile must be filtered out while progress stays 5/8
-        rerender(
-            <FirstStepsChecklist
-                profile={FULL_PROFILE}
-                hasBackup={true}
-                hasIdentityRecovery={true}
-                hasContact={true}
-                hasRatedContact={true}
-                hasVoucher={false}
-                hasSync={false}
-                hasQuickPin={false}
-                userId="did:key:user1"
-                showZeroSyncQuickStart={true}
-            />,
-        );
-
-        expect(screen.getByTestId('dashboard-zero-sync-card')).toBeInTheDocument();
-        expect(screen.queryByTestId('checklist-step-sync')).not.toBeInTheDocument();
-        expect(screen.getByTestId('checklist-step-voucher')).toBeInTheDocument();
-        expect(screen.getByTestId('checklist-step-quickPin')).toBeInTheDocument();
-        expect(screen.getByText('5 von 8 erledigt')).toBeInTheDocument();
-
-        // With 4 of 6 core steps done, filtering sync out must backfill the 3rd slot with quickPin
-        rerender(
-            <FirstStepsChecklist
-                profile={FULL_PROFILE}
-                hasBackup={true}
-                hasIdentityRecovery={true}
-                hasContact={false}
-                hasRatedContact={false}
-                hasVoucher={false}
-                hasSync={false}
-                hasQuickPin={false}
-                userId="did:key:user1"
-                showZeroSyncQuickStart={true}
-            />,
-        );
-
-        expect(screen.queryByTestId('checklist-step-sync')).not.toBeInTheDocument();
-        expect(screen.getByTestId('checklist-step-contact')).toBeInTheDocument();
-        expect(screen.getByTestId('checklist-step-voucher')).toBeInTheDocument();
-        expect(screen.getByTestId('checklist-step-quickPin')).toBeInTheDocument();
-    });
-
-    it('dismissing first-steps-checklist hides the integrated zero-sync quick start together with the card', () => {
-        render(
-            <FirstStepsChecklist
-                hasBackup={false}
-                hasContact={false}
-                hasVoucher={false}
-                hasSync={false}
-                userId="did:key:user1"
-                showZeroSyncQuickStart={true}
-            />,
-        );
-
-        expect(screen.getByTestId('dashboard-zero-sync-card')).toBeInTheDocument();
-        fireEvent.click(screen.getByTestId('dismiss-checklist-button'));
-        expect(screen.queryByTestId('first-steps-checklist')).not.toBeInTheDocument();
-        expect(screen.queryByTestId('dashboard-zero-sync-card')).not.toBeInTheDocument();
+        expect(screen.getByTestId('first-steps-checklist')).toBeInTheDocument();
     });
 });

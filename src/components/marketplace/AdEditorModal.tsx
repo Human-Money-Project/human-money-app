@@ -12,6 +12,7 @@ import { SegmentedTabs } from '../ui/SegmentedTabs';
 import { Advanced } from '../ui/Advanced';
 import { AdvancedDisclosure } from '../ui/AdvancedDisclosure';
 import { marketService } from '../../services/marketService';
+import { openOwnProfileEditor } from '../../utils/syncEvents';
 import { compressAdImageToWebpDataUri } from '../../utils/imageCompression';
 import { translateError } from '../../utils/errorHelper';
 import {
@@ -63,6 +64,7 @@ export interface AdEditorModalProps {
     mediaMaxCount?: number;
     mediaUsedCount?: number;
     cardPublished?: boolean;
+    onOpenProfileEditor?: () => void;
 }
 
 export const AdEditorModal: React.FC<AdEditorModalProps> = ({
@@ -79,6 +81,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
     mediaMaxCount,
     mediaUsedCount,
     cardPublished = true,
+    onOpenProfileEditor,
 }) => {
     const { t } = useTranslation();
 
@@ -219,18 +222,17 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
     const textCharCount = text.trim().length;
     const pricingCharCount = pricing.trim().length;
 
-    const handleSubmit = async (e: React.FormEvent) => {
-        e.preventDefault();
+    const saveAd = async (): Promise<boolean> => {
         setError(null);
 
         const trimmedTitle = title.trim();
         if (!trimmedTitle) {
             setError(t('marketplace.errorTitleRequired', 'Titel ist erforderlich'));
-            return;
+            return false;
         }
         if (trimmedTitle.length > 80) {
             setError(t('marketplace.errorTitleTooLong', 'Maximal {{max}} Zeichen erlaubt', { max: 80 }));
-            return;
+            return false;
         }
         if (text.trim().length > MAX_AD_TEXT_CHARS) {
             setError(
@@ -238,11 +240,11 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                     max: MAX_AD_TEXT_CHARS,
                 }),
             );
-            return;
+            return false;
         }
         if (pricing.trim().length > 40) {
             setError(t('marketplace.errorPricingTooLong', 'Maximal {{max}} Zeichen erlaubt', { max: 40 }));
-            return;
+            return false;
         }
 
         let eventFields: { eventAt?: number; eventAllDay?: boolean } | undefined;
@@ -250,13 +252,13 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
             const parsedEvent = parseEventInputsToTimestamp(eventDate, eventTime);
             if (!parsedEvent) {
                 setError(t('marketplace.errorEventDateRequired', 'Bitte wähle ein gültiges Termindatum.'));
-                return;
+                return false;
             }
             const nowSecs = Math.floor(Date.now() / 1000);
             const maxEventSecs = nowSecs + 180 * 86_400;
             if (parsedEvent.eventAt > maxEventSecs) {
                 setError(t('marketplace.errorEventDateTooFar', 'Der Termin darf maximal 180 Tage in der Zukunft liegen.'));
-                return;
+                return false;
             }
             const isUnchangedEventTimestamp =
                 isEditMode &&
@@ -270,7 +272,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                     : parsedEvent.eventAt;
             if (effectiveExpiry <= nowSecs) {
                 setError(t('marketplace.errorEventDatePast', 'Der Termin muss in der Zukunft liegen.'));
-                return;
+                return false;
             }
             eventFields = {
                 eventAt: parsedEvent.eventAt,
@@ -296,17 +298,44 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                 ...(eventFields ?? {}),
                 ...(imageWebpDataUri !== undefined ? { imageWebpDataUri } : {}),
             });
-            if (sessionSeqRef.current === submitSession) {
-                onClose();
-            }
+            return sessionSeqRef.current === submitSession;
         } catch (err) {
-            if (sessionSeqRef.current !== submitSession) return;
-            setError(translateError(err, t));
+            if (sessionSeqRef.current === submitSession) {
+                setError(translateError(err, t));
+            }
+            return false;
         } finally {
             if (sessionSeqRef.current === submitSession) {
                 setIsSaving(false);
             }
         }
+    };
+
+    const handleSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const submitSession = sessionSeqRef.current;
+        const ok = await saveAd();
+        if (ok && sessionSeqRef.current === submitSession) {
+            onClose();
+        }
+    };
+
+    const handleOpenProfileToPublish = async () => {
+        if (isSaving || isCompressingImage) return;
+        const submitSession = sessionSeqRef.current;
+        const triggerOpen = () => {
+            if (onOpenProfileEditor) {
+                onOpenProfileEditor();
+            } else {
+                onClose();
+                openOwnProfileEditor({ expandSharing: true });
+            }
+        };
+        if (title.trim().length > 0) {
+            const ok = await saveAd();
+            if (!ok || sessionSeqRef.current !== submitSession) return;
+        }
+        triggerOpen();
     };
 
     const formatExpiryDate = (timestampSecs: number) => {
@@ -865,11 +894,42 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                     </div>
                 </AdvancedDisclosure>
 
-                {/* 7. Publish immediately toggle (on create only; defaults on when card is published and under limit) */}
-                {!isEditMode && (
+                {/* 7. Publish immediately toggle (on create only; clear draft notice without dead checkbox when card is unpublished) */}
+                {!isEditMode && !cardPublished && (
+                    <div
+                        data-testid="ad-card-unpublished-notice"
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-2xl border border-amber-200/80 bg-amber-50/70"
+                    >
+                        <div className="min-w-0">
+                            <span className="text-xs font-bold text-amber-950 block">
+                                {t('marketplace.adSavedAsDraftTitle', 'Wird zuerst als Entwurf gespeichert')}
+                            </span>
+                            <span className="text-[11px] text-amber-900/85 block mt-0.5 leading-snug">
+                                {t(
+                                    'marketplace.adPublishNowCardUnpublishedHint',
+                                    'Wird zunächst lokal als Entwurf gespeichert. Anschließend kannst du es zusammen mit deiner Visitenkarte veröffentlichen.',
+                                )}
+                            </span>
+                        </div>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            data-testid="ad-open-profile-to-publish-btn"
+                            className="shrink-0 self-start sm:self-center"
+                            disabled={isSaving || isCompressingImage}
+                            onClick={() => void handleOpenProfileToPublish()}
+                        >
+                            {title.trim().length > 0
+                                ? t('marketplace.saveDraftAndOpenProfileBtn', 'Entwurf speichern & freigeben')
+                                : t('marketplace.openProfileToPublishBtn', 'Visitenkarte freigeben')}
+                        </Button>
+                    </div>
+                )}
+                {!isEditMode && cardPublished && (
                     <label
                         className={`flex items-start gap-3 p-3.5 rounded-2xl border transition-colors ${
-                            !cardPublished || isLimitReached
+                            isLimitReached
                                 ? 'bg-slate-50/80 border-slate-200 cursor-not-allowed opacity-80'
                                 : publishNow
                                     ? 'bg-emerald-50/60 border-emerald-300 cursor-pointer'
@@ -878,8 +938,8 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                     >
                         <input
                             type="checkbox"
-                            checked={publishNow && cardPublished && !isLimitReached}
-                            disabled={!cardPublished || isLimitReached}
+                            checked={publishNow && !isLimitReached}
+                            disabled={isLimitReached}
                             onChange={(e) => setPublishNow(e.target.checked)}
                             className="mt-0.5 rounded accent-theme-primary"
                             data-testid="ad-publish-now-checkbox"
@@ -889,26 +949,21 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                                 {t('marketplace.adPublishNowLabel', 'Direkt veröffentlichen')}
                             </span>
                             <span className="text-[11px] text-theme-light block mt-0.5 leading-snug">
-                                {!cardPublished
+                                {isLimitReached
                                     ? t(
-                                          'marketplace.adPublishNowCardUnpublishedHint',
-                                          'Wird zunächst lokal als Entwurf gespeichert. Anschließend kannst du es zusammen mit deiner Visitenkarte veröffentlichen.',
+                                          'marketplace.adPublishNowLimitHint',
+                                          'Das Limit von {{limit}} veröffentlichten Inseraten ist erreicht. Du kannst dieses Inserat aber als Entwurf speichern.',
+                                          { limit: maxAds },
                                       )
-                                    : isLimitReached
+                                    : publishNow
                                         ? t(
-                                              'marketplace.adPublishNowLimitHint',
-                                              'Das Limit von {{limit}} veröffentlichten Inseraten ist erreicht. Du kannst dieses Inserat aber als Entwurf speichern.',
-                                              { limit: maxAds },
+                                              'marketplace.adPublishNowActiveHint',
+                                              'Das Inserat wird direkt auf der Pinnwand veröffentlicht.',
                                           )
-                                        : publishNow
-                                            ? t(
-                                                  'marketplace.adPublishNowActiveHint',
-                                                  'Das Inserat wird direkt auf der Pinnwand veröffentlicht.',
-                                              )
-                                            : t(
-                                                  'marketplace.adPublishNowHint',
-                                                  'Standardmäßig wird das Inserat erst einmal lokal als Entwurf gespeichert.',
-                                              )}
+                                        : t(
+                                              'marketplace.adPublishNowHint',
+                                              'Standardmäßig wird das Inserat erst einmal lokal als Entwurf gespeichert.',
+                                          )}
                             </span>
                         </div>
                     </label>

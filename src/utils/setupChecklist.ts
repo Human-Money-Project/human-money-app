@@ -21,17 +21,46 @@ export type SetupChecklistStepId =
     | 'backup'
     | 'recovery'
     | 'profileCard'
-    | 'location'
     | 'contact'
-    | 'voucher'
     | 'sync'
     | 'quickPin';
+
+export type SetupChecklistPhase = 'start' | 'security';
 
 export type SetupChecklistTier = 'core' | 'extra';
 
 export type SetupChecklistAction =
     | { kind: 'navigate'; target: AppState }
-    | { kind: 'open_profile_editor' };
+    | { kind: 'open_profile_editor' }
+    | { kind: 'open_quick_contact' }
+    | { kind: 'connect_starter_sync' };
+
+export const OFFLINE_START_CHOSEN_PREFIX = 'humoco_start_offline_chosen_';
+
+export function getOfflineStartStorageKey(scope?: string | null): string {
+    return scope ? `${OFFLINE_START_CHOSEN_PREFIX}${scope}` : 'humoco_start_offline_chosen';
+}
+
+export function isOfflineStartChosen(scope?: string | null): boolean {
+    try {
+        return localStorage.getItem(getOfflineStartStorageKey(scope)) === 'true';
+    } catch {
+        return false;
+    }
+}
+
+export function setOfflineStartChosen(scope: string | null | undefined, chosen: boolean): void {
+    try {
+        const key = getOfflineStartStorageKey(scope);
+        if (chosen) {
+            localStorage.setItem(key, 'true');
+        } else {
+            localStorage.removeItem(key);
+        }
+    } catch {
+        // ignore best-effort storage
+    }
+}
 
 export interface SetupChecklistInput {
     profile?: PublicProfile | null;
@@ -42,28 +71,41 @@ export interface SetupChecklistInput {
     hasRatedContact: boolean;
     hasVoucher: boolean;
     syncConnectedCount: number;
+    offlineModeChosen?: boolean;
+    isStarterSyncOnly?: boolean;
+    starterBackupTtlDays?: number | null;
 }
 
 export interface SetupChecklistStep {
     id: SetupChecklistStepId;
+    phase: SetupChecklistPhase;
     tier: SetupChecklistTier;
     titleKey: string;
     descKey: string;
     hintKey?: string;
+    hintParams?: Record<string, string | number>;
     done: boolean;
     action: SetupChecklistAction;
 }
 
 export interface SetupChecklistEvaluation {
     steps: SetupChecklistStep[];
+    startSteps: SetupChecklistStep[];
+    securitySteps: SetupChecklistStep[];
     coreSteps: SetupChecklistStep[];
     extraSteps: SetupChecklistStep[];
     completedCount: number;
     totalCount: number;
+    startCompletedCount: number;
+    startTotalCount: number;
     coreCompletedCount: number;
     coreTotalCount: number;
+    startDone: boolean;
+    securityCoreDone: boolean;
     coreDone: boolean;
     allDone: boolean;
+    nextStartStep: SetupChecklistStep | null;
+    nextSecurityStep: SetupChecklistStep | null;
     dashboardPreviewSteps: SetupChecklistStep[];
 }
 
@@ -116,8 +158,9 @@ export function deriveHasVoucher(
 }
 
 /**
- * Evaluates the 8-step setup checklist from current profile, security,
- * contact, voucher, and sync state.
+ * Evaluates the unified 6-step, 2-phase guided onboarding checklist
+ * (Phase 1: Start — 3 steps; Phase 2: Security & Backup — 3 steps)
+ * from real profile, sync, contact, voucher, and backup state.
  */
 export function evaluateSetupChecklist(input: SetupChecklistInput): SetupChecklistEvaluation {
     const profile = input.profile;
@@ -127,23 +170,69 @@ export function evaluateSetupChecklist(input: SetupChecklistInput): SetupCheckli
             profile?.organization?.trim(),
     );
     const hasLocation = normalizeGeoList(profile?.geo).length > 0;
+    const hasSyncConnected = input.syncConnectedCount > 0;
+    const syncDone = hasSyncConnected || Boolean(input.offlineModeChosen);
+    const profileAndLocationDone = hasProfileCardInfo && hasLocation;
     const hasContactAndRating = input.contactsCount > 0 && input.hasRatedContact;
+
+    const offlineChosenHint =
+        !hasSyncConnected && input.offlineModeChosen
+            ? 'dashboard.setupChecklist.offlineChosenHint'
+            : undefined;
+    const profileNeedsLocationHint =
+        hasProfileCardInfo && !hasLocation
+            ? 'dashboard.setupChecklist.profileNeedsLocationHint'
+            : undefined;
     const contactNeedsRatingHint =
         input.contactsCount > 0 && !input.hasRatedContact
             ? 'dashboard.setupChecklist.contactNeedsRatingHint'
             : undefined;
+    const starterSyncBackupHint = input.isStarterSyncOnly
+        ? 'dashboard.setupChecklist.starterSyncBackupHint'
+        : undefined;
 
-    const steps: SetupChecklistStep[] = [
+    const startSteps: SetupChecklistStep[] = [
         {
-            id: 'backup',
+            id: 'sync',
+            phase: 'start',
             tier: 'core',
-            titleKey: 'dashboard.setupChecklist.stepBackupTitle',
-            descKey: 'dashboard.setupChecklist.stepBackupDesc',
-            done: Boolean(input.hasBackup),
-            action: { kind: 'navigate', target: { view: 'settings', initialSection: 'backup' } },
+            titleKey: 'dashboard.setupChecklist.stepSyncTitle',
+            descKey: 'dashboard.setupChecklist.stepSyncDesc',
+            hintKey: offlineChosenHint,
+            done: syncDone,
+            action: hasSyncConnected
+                ? { kind: 'navigate', target: { view: 'settings', initialSection: 'sync' } }
+                : { kind: 'connect_starter_sync' },
         },
         {
+            id: 'profileCard',
+            phase: 'start',
+            tier: 'core',
+            titleKey: 'dashboard.setupChecklist.stepProfileCardTitle',
+            descKey: 'dashboard.setupChecklist.stepProfileCardDesc',
+            hintKey: profileNeedsLocationHint,
+            done: profileAndLocationDone,
+            action: { kind: 'open_profile_editor' },
+        },
+        {
+            id: 'contact',
+            phase: 'start',
+            tier: 'core',
+            titleKey: 'dashboard.setupChecklist.stepContactTitle',
+            descKey: 'dashboard.setupChecklist.stepContactDesc',
+            hintKey: contactNeedsRatingHint,
+            done: hasContactAndRating,
+            action:
+                input.contactsCount === 0
+                    ? { kind: 'open_quick_contact' }
+                    : { kind: 'navigate', target: { view: 'address_book' } },
+        },
+    ];
+
+    const securitySteps: SetupChecklistStep[] = [
+        {
             id: 'recovery',
+            phase: 'security',
             tier: 'core',
             titleKey: 'dashboard.setupChecklist.stepRecoveryTitle',
             descKey: 'dashboard.setupChecklist.stepRecoveryDesc',
@@ -151,48 +240,21 @@ export function evaluateSetupChecklist(input: SetupChecklistInput): SetupCheckli
             action: { kind: 'navigate', target: { view: 'settings', initialSection: 'security' } },
         },
         {
-            id: 'profileCard',
+            id: 'backup',
+            phase: 'security',
             tier: 'core',
-            titleKey: 'dashboard.setupChecklist.stepProfileCardTitle',
-            descKey: 'dashboard.setupChecklist.stepProfileCardDesc',
-            done: hasProfileCardInfo,
-            action: { kind: 'open_profile_editor' },
-        },
-        {
-            id: 'location',
-            tier: 'core',
-            titleKey: 'dashboard.setupChecklist.stepLocationTitle',
-            descKey: 'dashboard.setupChecklist.stepLocationDesc',
-            done: hasLocation,
-            action: { kind: 'open_profile_editor' },
-        },
-        {
-            id: 'contact',
-            tier: 'core',
-            titleKey: 'dashboard.setupChecklist.stepContactTitle',
-            descKey: 'dashboard.setupChecklist.stepContactDesc',
-            hintKey: contactNeedsRatingHint,
-            done: hasContactAndRating,
-            action: { kind: 'navigate', target: { view: 'address_book' } },
-        },
-        {
-            id: 'voucher',
-            tier: 'core',
-            titleKey: 'dashboard.setupChecklist.stepVoucherTitle',
-            descKey: 'dashboard.setupChecklist.stepVoucherDesc',
-            done: Boolean(input.hasVoucher),
-            action: { kind: 'navigate', target: { view: 'create_voucher' } },
-        },
-        {
-            id: 'sync',
-            tier: 'extra',
-            titleKey: 'dashboard.setupChecklist.stepSyncTitle',
-            descKey: 'dashboard.setupChecklist.stepSyncDesc',
-            done: input.syncConnectedCount > 0,
-            action: { kind: 'navigate', target: { view: 'settings', initialSection: 'sync' } },
+            titleKey: 'dashboard.setupChecklist.stepBackupTitle',
+            descKey: 'dashboard.setupChecklist.stepBackupDesc',
+            hintKey: starterSyncBackupHint,
+            hintParams: starterSyncBackupHint
+                ? { days: input.starterBackupTtlDays ?? 90 }
+                : undefined,
+            done: Boolean(input.hasBackup),
+            action: { kind: 'navigate', target: { view: 'settings', initialSection: 'backup' } },
         },
         {
             id: 'quickPin',
+            phase: 'security',
             tier: 'extra',
             titleKey: 'dashboard.setupChecklist.stepQuickPinTitle',
             descKey: 'dashboard.setupChecklist.stepQuickPinDesc',
@@ -201,14 +263,23 @@ export function evaluateSetupChecklist(input: SetupChecklistInput): SetupCheckli
         },
     ];
 
+    const steps: SetupChecklistStep[] = [...startSteps, ...securitySteps];
     const coreSteps = steps.filter((s) => s.tier === 'core');
     const extraSteps = steps.filter((s) => s.tier === 'extra');
+    const startCompletedCount = startSteps.filter((s) => s.done).length;
     const coreCompletedCount = coreSteps.filter((s) => s.done).length;
     const completedCount = steps.filter((s) => s.done).length;
+    const startTotalCount = startSteps.length;
     const coreTotalCount = coreSteps.length;
     const totalCount = steps.length;
+    const startDone = startCompletedCount === startTotalCount;
+    const securityCoreDone = securitySteps
+        .filter((s) => s.tier === 'core')
+        .every((s) => s.done);
     const coreDone = coreCompletedCount === coreTotalCount;
     const allDone = completedCount === totalCount;
+    const nextStartStep = startSteps.find((s) => !s.done) ?? null;
+    const nextSecurityStep = securitySteps.find((s) => !s.done) ?? null;
 
     const dashboardPreviewSteps = [
         ...coreSteps.filter((s) => !s.done),
@@ -217,14 +288,22 @@ export function evaluateSetupChecklist(input: SetupChecklistInput): SetupCheckli
 
     return {
         steps,
+        startSteps,
+        securitySteps,
         coreSteps,
         extraSteps,
         completedCount,
         totalCount,
+        startCompletedCount,
+        startTotalCount,
         coreCompletedCount,
         coreTotalCount,
+        startDone,
+        securityCoreDone,
         coreDone,
         allDone,
+        nextStartStep,
+        nextSecurityStep,
         dashboardPreviewSteps,
     };
 }
@@ -293,5 +372,8 @@ export async function loadSetupChecklistInput(
         hasRatedContact: hasRatedContacts(safeContacts),
         hasVoucher,
         syncConnectedCount: syncOverview?.connectedCount || 0,
+        offlineModeChosen: isOfflineStartChosen(folderName),
+        isStarterSyncOnly: Boolean(syncOverview?.isStarterOnly),
+        starterBackupTtlDays: syncOverview?.starterBackupTtlDays ?? null,
     };
 }

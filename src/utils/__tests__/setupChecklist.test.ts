@@ -122,49 +122,65 @@ describe('setupChecklist evaluation', () => {
         vi.clearAllMocks();
     });
 
-    it('evaluates profileCard as done for firstName, lastName, or organization, and false when blank', () => {
+    it('evaluates combined profileCard step as done only when BOTH name/org AND valid geo exist', () => {
         expect(
-            evaluateSetupChecklist(BASE_EMPTY).steps.find((s) => s.id === 'profileCard')?.done,
+            evaluateSetupChecklist(BASE_EMPTY).startSteps.find((s) => s.id === 'profileCard')?.done,
         ).toBe(false);
-        expect(
-            evaluateSetupChecklist({
-                ...BASE_EMPTY,
-                profile: { id: 'did:key:a', firstName: '   ' },
-            }).steps.find((s) => s.id === 'profileCard')?.done,
-        ).toBe(false);
-        expect(
-            evaluateSetupChecklist({
-                ...BASE_EMPTY,
-                profile: { id: 'did:key:a', lastName: 'Muster' },
-            }).steps.find((s) => s.id === 'profileCard')?.done,
-        ).toBe(true);
-        expect(
-            evaluateSetupChecklist({
-                ...BASE_EMPTY,
-                profile: { id: 'did:key:a', organization: 'Bäckerei' },
-            }).steps.find((s) => s.id === 'profileCard')?.done,
-        ).toBe(true);
-    });
 
-    it('evaluates location strictly via valid geo entries and ignores city-only address text', () => {
-        const cityOnly = evaluateSetupChecklist({
+        const nameOnly = evaluateSetupChecklist({
+            ...BASE_EMPTY,
+            profile: { id: 'did:key:a', lastName: 'Muster' },
+        });
+        const nameOnlyStep = nameOnly.startSteps.find((s) => s.id === 'profileCard');
+        expect(nameOnlyStep?.done).toBe(false);
+        expect(nameOnlyStep?.hintKey).toBe('dashboard.setupChecklist.profileNeedsLocationHint');
+
+        const cityTextOnly = evaluateSetupChecklist({
             ...BASE_EMPTY,
             profile: {
                 id: 'did:key:a',
+                firstName: 'Alice',
                 address: { city: 'München' },
                 geo: ['invalid-geo'],
             },
         });
-        expect(cityOnly.steps.find((s) => s.id === 'location')?.done).toBe(false);
+        expect(cityTextOnly.startSteps.find((s) => s.id === 'profileCard')?.done).toBe(false);
 
-        const validGeo = evaluateSetupChecklist({
+        const complete = evaluateSetupChecklist({
             ...BASE_EMPTY,
             profile: {
                 id: 'did:key:a',
+                organization: 'Bäckerei',
                 geo: ['48.13:11.58:20'],
             },
         });
-        expect(validGeo.steps.find((s) => s.id === 'location')?.done).toBe(true);
+        const completeStep = complete.startSteps.find((s) => s.id === 'profileCard');
+        expect(completeStep?.done).toBe(true);
+        expect(completeStep?.hintKey).toBeUndefined();
+    });
+
+    it('marks sync done when connected OR offlineModeChosen is true and exposes offline hint', () => {
+        const fresh = evaluateSetupChecklist(BASE_EMPTY);
+        const freshSync = fresh.startSteps.find((s) => s.id === 'sync');
+        expect(freshSync?.done).toBe(false);
+        expect(freshSync?.action).toEqual({ kind: 'connect_starter_sync' });
+
+        const offline = evaluateSetupChecklist({
+            ...BASE_EMPTY,
+            offlineModeChosen: true,
+        });
+        const offlineSync = offline.startSteps.find((s) => s.id === 'sync');
+        expect(offlineSync?.done).toBe(true);
+        expect(offlineSync?.hintKey).toBe('dashboard.setupChecklist.offlineChosenHint');
+
+        const connected = evaluateSetupChecklist({
+            ...BASE_EMPTY,
+            syncConnectedCount: 1,
+            offlineModeChosen: true,
+        });
+        const connectedSync = connected.startSteps.find((s) => s.id === 'sync');
+        expect(connectedSync?.done).toBe(true);
+        expect(connectedSync?.hintKey).toBeUndefined();
     });
 
     it('treats trustLevel 0 as a valid contact rating and sets hint when unrated contact exists', () => {
@@ -190,15 +206,29 @@ describe('setupChecklist evaluation', () => {
         expect(ratedStep?.hintKey).toBeUndefined();
     });
 
-    it('distinguishes coreDone (6/6) from allDone (8/8) and prioritizes core items in 3-step preview', () => {
-        const coreOnly = evaluateSetupChecklist(ALL_CORE_DONE);
-        expect(coreOnly.coreCompletedCount).toBe(6);
-        expect(coreOnly.coreTotalCount).toBe(6);
+    it('distinguishes Phase 1 startDone (3/3), securityCoreDone, coreDone (5/5), and allDone (6/6)', () => {
+        const startMissingSync = evaluateSetupChecklist(ALL_CORE_DONE);
+        expect(startMissingSync.startCompletedCount).toBe(2);
+        expect(startMissingSync.startTotalCount).toBe(3);
+        expect(startMissingSync.startDone).toBe(false);
+        expect(startMissingSync.securityCoreDone).toBe(true);
+        expect(startMissingSync.coreDone).toBe(false);
+        expect(startMissingSync.nextStartStep?.id).toBe('sync');
+
+        const coreOnly = evaluateSetupChecklist({
+            ...ALL_CORE_DONE,
+            syncConnectedCount: 1,
+        });
+        expect(coreOnly.startDone).toBe(true);
+        expect(coreOnly.securityCoreDone).toBe(true);
+        expect(coreOnly.coreCompletedCount).toBe(5);
+        expect(coreOnly.coreTotalCount).toBe(5);
         expect(coreOnly.coreDone).toBe(true);
-        expect(coreOnly.completedCount).toBe(6);
-        expect(coreOnly.totalCount).toBe(8);
+        expect(coreOnly.completedCount).toBe(5);
+        expect(coreOnly.totalCount).toBe(6);
         expect(coreOnly.allDone).toBe(false);
-        expect(coreOnly.dashboardPreviewSteps.map((s) => s.id)).toEqual(['sync', 'quickPin']);
+        expect(coreOnly.nextStartStep).toBeNull();
+        expect(coreOnly.nextSecurityStep?.id).toBe('quickPin');
 
         const full = evaluateSetupChecklist({
             ...ALL_CORE_DONE,
@@ -207,15 +237,28 @@ describe('setupChecklist evaluation', () => {
         });
         expect(full.coreDone).toBe(true);
         expect(full.allDone).toBe(true);
-        expect(full.completedCount).toBe(8);
+        expect(full.completedCount).toBe(6);
         expect(full.dashboardPreviewSteps).toEqual([]);
 
         const fresh = evaluateSetupChecklist(BASE_EMPTY);
-        expect(fresh.dashboardPreviewSteps.map((s) => s.id)).toEqual([
-            'backup',
-            'recovery',
-            'profileCard',
-        ]);
+        expect(fresh.startSteps.map((s) => s.id)).toEqual(['sync', 'profileCard', 'contact']);
+        expect(fresh.securitySteps.map((s) => s.id)).toEqual(['recovery', 'backup', 'quickPin']);
+        expect(fresh.nextStartStep?.id).toBe('sync');
+        expect(fresh.startSteps.find((s) => s.id === 'contact')?.action).toEqual({
+            kind: 'open_quick_contact',
+        });
+    });
+
+    it('adds starter-sync 90-day backup hint when isStarterSyncOnly is true', () => {
+        const evaluated = evaluateSetupChecklist({
+            ...BASE_EMPTY,
+            syncConnectedCount: 1,
+            isStarterSyncOnly: true,
+            starterBackupTtlDays: 90,
+        });
+        const backupStep = evaluated.securitySteps.find((s) => s.id === 'backup');
+        expect(backupStep?.hintKey).toBe('dashboard.setupChecklist.starterSyncBackupHint');
+        expect(backupStep?.hintParams).toEqual({ days: 90 });
     });
 
     it('loads checklist input via profileService.getProfile (never getMyMarketProfile) and degrades safely on partial failures', async () => {
@@ -282,6 +325,9 @@ describe('setupChecklist evaluation', () => {
             hasRatedContact: true,
             hasVoucher: false,
             syncConnectedCount: 2,
+            offlineModeChosen: false,
+            isStarterSyncOnly: false,
+            starterBackupTtlDays: null,
         });
     });
 
