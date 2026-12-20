@@ -155,12 +155,10 @@ pub fn compute_backup_status_dto(
         "notConfigured"
     } else if local_current || sync_current || manual_current {
         "ok"
-    } else if sync_backup_enabled && last_sync_error_code.is_some() {
+    } else if last_sync_error_code.is_some() {
         "error"
     } else if local_configured && !local_connected && !sync_current {
         "disconnected"
-    } else if last_sync_error_code.is_some() {
-        "error"
     } else if is_outdated_14d {
         "outdated"
     } else if has_unsaved_changes {
@@ -2909,5 +2907,21 @@ mod tests {
             normalize_sync_backup_error_code("some unexpected prose"),
             "error.backup.syncFailed"
         );
+
+        let whitespace_policy = crate::settings::SecurityPolicy {
+            backup_sync_folder: Some("   ".to_string()),
+            ..Default::default()
+        };
+        let ws_dto = compute_backup_status_dto(
+            &whitespace_policy,
+            &crate::settings::InternalLifecycleState::default(),
+            false,
+            false,
+            false,
+            None,
+            None,
+        );
+        assert_eq!(ws_dto.backup_mode, "none");
+        assert_eq!(ws_dto.status, "notConfigured");
     }
 }

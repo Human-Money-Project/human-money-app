@@ -4886,6 +4886,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(shared.lock().unwrap().post_409_hits, 1);
+        assert!(res.checked);
         assert!(!res.locked_down);
         let mut s = state.lock_service().unwrap();
         let after = load_hmnn_state_with_service(&mut s, Some(pw)).unwrap();
@@ -4895,5 +4896,208 @@ mod tests {
         );
         n1_srv.abort();
         srv2.abort();
+    }
+
+    async fn run_hmnn_409_conflict_case(
+        tag: &str,
+        remote_instance_id: &str,
+        epoch_delta: u32,
+        nonce_delta: u64,
+        is_seed_recovery: bool,
+        tamper_seal_hash: Option<[u8; 32]>,
+    ) -> (
+        TempDirGuard,
+        String,
+        String,
+        AppState,
+        HmnnStateAnchorSyncResult,
+    ) {
+        let dir = TempDirGuard(crate::test_support::temp_test_dir(tag));
+        let pw = "pw-n7-409-case".to_string();
+        let now = now_oct_2026();
+        let net_id = [0xA8u8; 32];
+        let root_sk = SigningKey::from_bytes(&[0xB8u8; 32]);
+        let (lock_sks, roster) =
+            make_n7_roster_and_keys(net_id, root_sk.verifying_key().to_bytes(), now);
+        let shared = Arc::new(StdMutex::new(MockN7QuorumState::default()));
+        let (n1_url, n1_srv) = spawn_mock_n7_node(
+            "n1",
+            Arc::clone(&shared),
+            lock_sks.clone(),
+            roster.clone(),
+            root_sk.clone(),
+            now,
+        )
+        .await;
+        let mut svc = crate::test_support::setup_test_app(
+            &dir.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            &pw,
+        );
+        svc.unlock_session(&pw, 600).unwrap();
+        let folder_name = svc.active_profile_folder_name().unwrap();
+        let state = crate::test_support::create_test_state(svc);
+        let q = select_grid_retain_until_quarter(now).unwrap();
+        let (identity, local_record, local_instance_id, session, cell, active) = {
+            let s = state.lock_service().unwrap();
+            let cell = make_n7_cell_account(
+                roster.clone(),
+                root_sk.verifying_key().to_bytes(),
+                vec![n1_url.clone()],
+                n1_url,
+                now,
+            );
+            let (id, inst) = s
+                .with_wallet_and_identity(|w, id| (id.clone(), w.local_instance_id.clone()))
+                .unwrap();
+            let seal = s.get_current_seal().unwrap().unwrap();
+            let rec = LocalSealRecord {
+                seal,
+                sync_status: SyncStatus::Synced,
+                lock_reason: None,
+                recent_seals: Vec::new(),
+                pinned_backup_hashes: Vec::new(),
+                pending_clock_advance: None,
+            };
+            let params = build_state_anchor_params(&id.signing_key, net_id, 0, 0, q).unwrap();
+            let mut payload =
+                payload_from_seal(&rec.seal, remote_instance_id, is_seed_recovery, None);
+            payload.seal_epoch = payload.seal_epoch.saturating_add(epoch_delta);
+            payload.tx_nonce = payload.tx_nonce.saturating_add(nonce_delta);
+            if let Some(h) = tamper_seal_hash {
+                payload.seal_hash = h;
+            }
+            let genesis = build_genesis_state_anchor_entry(&id, &params, 0, 0, &payload).unwrap();
+            let view = make_n7_finalized_slot_view(&lock_sks, &roster, genesis, now);
+            shared
+                .lock()
+                .unwrap()
+                .slots_by_anchor_hex
+                .insert(hex::encode(params.anchor_id()), vec![view]);
+            let active = ActiveHmnnStateAnchor {
+                params,
+                seal_epoch: 0,
+                chain_gen: 0,
+                last_confirmed_depth: Some(0),
+                last_confirmed_seal_hash: None,
+                last_commit_qc: None,
+            };
+            let sess = state.session_token_for_service(&s).unwrap();
+            (id, rec, inst, sess, cell, active)
+        };
+        let actual_remote_id = if remote_instance_id.is_empty() {
+            local_instance_id.clone()
+        } else {
+            remote_instance_id.to_string()
+        };
+        if actual_remote_id != remote_instance_id {
+            let params = active.params.clone();
+            let mut payload = payload_from_seal(
+                &local_record.seal,
+                &actual_remote_id,
+                is_seed_recovery,
+                None,
+            );
+            payload.seal_epoch = payload.seal_epoch.saturating_add(epoch_delta);
+            payload.tx_nonce = payload.tx_nonce.saturating_add(nonce_delta);
+            if let Some(h) = tamper_seal_hash {
+                payload.seal_hash = h;
+            }
+            let genesis =
+                build_genesis_state_anchor_entry(&identity, &params, 0, 0, &payload).unwrap();
+            let view = make_n7_finalized_slot_view(&lock_sks, &roster, genesis, now);
+            shared
+                .lock()
+                .unwrap()
+                .slots_by_anchor_hex
+                .insert(hex::encode(params.anchor_id()), vec![view]);
+        }
+        let mut res = HmnnStateAnchorSyncResult::default();
+        handle_anchor_conflict_409(
+            &state,
+            None,
+            &session,
+            Some(&pw),
+            &cell,
+            &active,
+            &identity,
+            &local_record,
+            &local_instance_id,
+            local_record.seal.payload.epoch,
+            local_record.seal.payload.tx_nonce,
+            now,
+            Duration::from_millis(1_000),
+            &mut res,
+        )
+        .await
+        .unwrap();
+        n1_srv.abort();
+        (dir, pw, folder_name, state, res)
+    }
+
+    #[tokio::test]
+    async fn hmnn_409_conflict_stale_local_backup_records_alert_without_lockdown() {
+        let (_dir, pw, _folder, state, res) =
+            run_hmnn_409_conflict_case("hmnn_409_stale", "", 0, 5, false, None).await;
+        assert!(res.stale_backup_detected);
+        assert!(!res.locked_down);
+        assert!(state.lock_service().unwrap().is_wallet_unlocked());
+        let lc = state
+            .get_or_load_internal_lifecycle_locked(Some(&pw))
+            .unwrap();
+        assert!(lc.pending_restore_l2_reconciliation);
+        assert_eq!(
+            lc.wallet_sync_alert.as_ref().map(|a| a.kind.as_str()),
+            Some("stale_local_backup")
+        );
+    }
+
+    #[tokio::test]
+    async fn hmnn_409_conflict_superseded_by_handover_locks_down_directly() {
+        let (dir, pw, folder, state, res) = run_hmnn_409_conflict_case(
+            "hmnn_409_handover_direct",
+            "foreign-handover-dev",
+            1,
+            0,
+            true,
+            None,
+        )
+        .await;
+        assert!(res.locked_down);
+        assert!(!state.lock_service().unwrap().is_wallet_unlocked());
+        let mut check = human_money_core::app_service::AppService::new(&dir.0).unwrap();
+        let err = check
+            .login(&folder, &pw, false, "dev".to_string())
+            .expect_err("handover lockdown must block relogin");
+        assert!(
+            matches!(
+                err,
+                human_money_core::app_service::AppFacadeError::WalletSupersededByHandover {
+                    target_epoch: 1,
+                    is_seed_recovery: true,
+                }
+            ),
+            "expected WalletSupersededByHandover(epoch=1, seed_recovery=true), got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn hmnn_409_conflict_fork_detected_locks_down_as_fork_not_clone() {
+        let (dir, pw, folder, state, res) =
+            run_hmnn_409_conflict_case("hmnn_409_fork", "", 0, 0, false, Some([0x99u8; 32])).await;
+        assert!(res.locked_down);
+        assert!(!state.lock_service().unwrap().is_wallet_unlocked());
+        let mut check = human_money_core::app_service::AppService::new(&dir.0).unwrap();
+        let err = check
+            .login(&folder, &pw, false, "dev".to_string())
+            .expect_err("fork lockdown must block relogin");
+        assert!(
+            matches!(
+                err,
+                human_money_core::app_service::AppFacadeError::WalletLockedDueToFork
+            ),
+            "expected WalletLockedDueToFork, got {err:?}"
+        );
     }
 }

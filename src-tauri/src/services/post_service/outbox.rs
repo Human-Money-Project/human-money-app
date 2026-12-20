@@ -3026,9 +3026,52 @@ mod unit_tests {
             status: "active".to_string(),
             ..Default::default()
         };
-        let sanitized = super::sanitize_hint_descriptors_for_outbox(&[valid_partial, zero_slot], 4);
-        assert_eq!(sanitized.len(), 1);
-        assert_eq!(sanitized[0].write_url, "https://hint.example/sync.php");
-        assert_eq!(sanitized[0].slot_id.as_deref(), Some(valid_slot.as_str()));
+        let complete_entry = crate::models::FrontendSyncDescriptor {
+            write_url: "https://full.example/sync.php".to_string(),
+            read_url: "https://full.example/d".to_string(),
+            drop_pub: crate::test_support::test_ed25519_pub_hex(0xcd),
+            slot_id: Some(valid_slot.clone()),
+            status: "active".to_string(),
+            ..Default::default()
+        };
+        let read_only_partial = crate::models::FrontendSyncDescriptor {
+            write_url: "https://read-only.example/sync.php".to_string(),
+            read_url: "https://read-only.example/d".to_string(),
+            drop_pub: String::new(),
+            slot_id: Some(valid_slot.clone()),
+            status: "active".to_string(),
+            ..Default::default()
+        };
+        let drop_only_partial = crate::models::FrontendSyncDescriptor {
+            write_url: "https://drop-only.example/sync.php".to_string(),
+            read_url: String::new(),
+            drop_pub: crate::test_support::test_ed25519_pub_hex(0xce),
+            slot_id: Some(valid_slot.clone()),
+            status: "active".to_string(),
+            ..Default::default()
+        };
+        let sanitized = super::sanitize_hint_descriptors_for_outbox(
+            &[
+                valid_partial,
+                zero_slot,
+                complete_entry,
+                read_only_partial,
+                drop_only_partial,
+            ],
+            4,
+        );
+        let urls: Vec<&str> = sanitized.iter().map(|d| d.write_url.as_str()).collect();
+        // Pass 1 keeps valid complete entries first (`full.example`); pass 2 keeps only
+        // valid partial HTTPS hints (`hint.example`, `read-only.example`, `drop-only.example`).
+        assert_eq!(
+            urls,
+            vec![
+                "https://full.example/sync.php",
+                "https://hint.example/sync.php",
+                "https://read-only.example/sync.php",
+                "https://drop-only.example/sync.php",
+            ]
+        );
+        assert_eq!(sanitized[1].slot_id.as_deref(), Some(valid_slot.as_str()));
     }
 }

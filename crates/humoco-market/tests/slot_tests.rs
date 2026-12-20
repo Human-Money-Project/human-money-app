@@ -1316,3 +1316,70 @@ fn test_backup_slot_enforces_max_decompressed_backup_bytes_zip_bomb_cap() {
         "Decompressed slot payload exceeds",
     );
 }
+
+#[test]
+fn test_backup_slot_exact_size_and_zero_pad_boundaries() {
+    use chacha20poly1305::aead::{Aead, KeyInit};
+    use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+    use flate2::write::DeflateEncoder;
+    use flate2::Compression;
+    use hkdf::Hkdf;
+    use sha2::Sha256;
+    use std::io::Write;
+
+    let seed = [0x6Bu8; 32];
+
+    // 1. Exact MAX_DECOMPRESSED_BACKUP_BYTES payload is accepted (kills > -> >= on input cap)
+    let exact_raw = vec![0u8; MAX_DECOMPRESSED_BACKUP_BYTES];
+    let sealed_exact = seal_backup_slot_bytes(&exact_raw, DROP_BACKUP_MAX_BYTES, &seed, "backup")
+        .expect("payload at exact MAX_DECOMPRESSED_BACKUP_BYTES must seal");
+    let opened_exact = open_backup_slot_bytes(&sealed_exact, &seed, "backup")
+        .expect("payload at exact MAX_DECOMPRESSED_BACKUP_BYTES must open");
+    assert_eq!(opened_exact.len(), MAX_DECOMPRESSED_BACKUP_BYTES);
+
+    // 2. Exact padded_len == max_bytes accepted, max_bytes - 1 rejected (kills > -> >= on padded cap)
+    let small = b"exact-pad-cap";
+    let ok_at_cap = seal_backup_slot_bytes(small, BACKUP_PAD_BLOCK_BYTES, &seed, "backup")
+        .expect("padded_len == max_bytes must succeed");
+    assert_eq!(ok_at_cap.len(), BACKUP_PAD_BLOCK_BYTES);
+    assert_payload_too_large_err(
+        seal_backup_slot_bytes(small, BACKUP_PAD_BLOCK_BYTES - 1, &seed, "backup"),
+        "exceeds max allowed",
+    );
+
+    // 3. Zero-trailing-padding frame (36 + ct_len == BACKUP_PAD_BLOCK_BYTES) opens cleanly (kills > -> >= on inner end check)
+    let raw_for_zero_pad = vec![0x42u8; BACKUP_PAD_BLOCK_BYTES - 36 - 16 - 15];
+    let mut enc = DeflateEncoder::new(Vec::new(), Compression::none());
+    enc.write_all(&raw_for_zero_pad).unwrap();
+    let compressed = enc.finish().unwrap();
+    let ct_len = (compressed.len() + 16) as u32;
+    assert_eq!(36 + ct_len as usize, BACKUP_PAD_BLOCK_BYTES);
+    let hk = Hkdf::<Sha256>::new(None, &seed);
+    let mut key = [0u8; 32];
+    hk.expand(b"HUMOCO-BACKUP-SLOT-AEAD-V1", &mut key).unwrap();
+    let mut aad = Vec::new();
+    aad.extend_from_slice(BACKUP_SLOT_MAGIC);
+    aad.extend_from_slice(b"backup");
+    aad.push(0x00);
+    aad.extend_from_slice(&ct_len.to_be_bytes());
+    aad.extend_from_slice(&(BACKUP_PAD_BLOCK_BYTES as u32).to_be_bytes());
+    let nonce = [0x22u8; 24];
+    let ct = XChaCha20Poly1305::new((&key).into())
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            chacha20poly1305::aead::Payload {
+                msg: &compressed,
+                aad: &aad,
+            },
+        )
+        .unwrap();
+    let mut zero_pad_frame = Vec::with_capacity(BACKUP_PAD_BLOCK_BYTES);
+    zero_pad_frame.extend_from_slice(BACKUP_SLOT_MAGIC);
+    zero_pad_frame.extend_from_slice(&ct_len.to_be_bytes());
+    zero_pad_frame.extend_from_slice(&nonce);
+    zero_pad_frame.extend_from_slice(&ct);
+    assert_eq!(zero_pad_frame.len(), BACKUP_PAD_BLOCK_BYTES);
+    let opened_zero_pad = open_backup_slot_bytes(&zero_pad_frame, &seed, "backup")
+        .expect("zero-trailing-padding frame must open");
+    assert_eq!(opened_zero_pad, raw_for_zero_pad);
+}

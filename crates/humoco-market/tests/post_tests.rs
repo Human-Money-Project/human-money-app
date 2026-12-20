@@ -601,6 +601,49 @@ fn test_auxiliary_payload_validations() {
         "proposed_level must be 1, got 2",
     );
 
+    // sender_name boundaries: 128 chars / 512 UTF-8 bytes allowed; 129 chars rejected
+    let mut name_ok_ascii = handshake.clone();
+    name_ok_ascii.sender_name = Some("a".repeat(128));
+    assert_eq!(validate_wot_handshake_assertion(&name_ok_ascii), Ok(()));
+
+    let mut name_too_many_chars = handshake.clone();
+    name_too_many_chars.sender_name = Some("a".repeat(129));
+    assert_validation_err(
+        validate_wot_handshake_assertion(&name_too_many_chars),
+        "sender_name exceeds maximum length",
+    );
+
+    let mut name_ok_utf8_512b = handshake.clone();
+    name_ok_utf8_512b.sender_name = Some("😀".repeat(128));
+    assert_eq!(name_ok_utf8_512b.sender_name.as_ref().unwrap().len(), 512);
+    assert_eq!(validate_wot_handshake_assertion(&name_ok_utf8_512b), Ok(()));
+
+    let mut name_too_long_utf8 = handshake.clone();
+    name_too_long_utf8.sender_name = Some("😀".repeat(129));
+    assert_validation_err(
+        validate_wot_handshake_assertion(&name_too_long_utf8),
+        "sender_name exceeds maximum length",
+    );
+
+    // wot_sync_json boundaries: empty/whitespace rejected; exact 256 KiB allowed; +1 rejected
+    let mut empty_wot = handshake.clone();
+    empty_wot.wot_sync_json = "   ".to_string();
+    assert_validation_err(
+        validate_wot_handshake_assertion(&empty_wot),
+        "wot_sync_json must be non-empty",
+    );
+
+    let mut exact_wot = handshake.clone();
+    exact_wot.wot_sync_json = "x".repeat(256 * 1024);
+    assert_eq!(validate_wot_handshake_assertion(&exact_wot), Ok(()));
+
+    let mut oversized_wot = handshake.clone();
+    oversized_wot.wot_sync_json = "x".repeat(256 * 1024 + 1);
+    assert_validation_err(
+        validate_wot_handshake_assertion(&oversized_wot),
+        "wot_sync_json must be non-empty",
+    );
+
     // ThreadContext context_key tests
     let ad_t = ThreadContext::Ad {
         ad_id: "abcdef0123456789".to_string(),

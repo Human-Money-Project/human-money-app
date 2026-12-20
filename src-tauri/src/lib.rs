@@ -1432,12 +1432,21 @@ mod launch_tests {
             .set_len(MAX_LAUNCH_FILE_BYTES + 1)
             .unwrap();
 
+        let exact_limit = dir.0.join("exact.transfer");
+        std::fs::File::create(&exact_limit)
+            .unwrap()
+            .set_len(MAX_LAUNCH_FILE_BYTES)
+            .unwrap();
+
         let valid_file = dir.0.join("ok.transfer");
         std::fs::write(&valid_file, b"{}").unwrap();
 
         // Directory rejected
         assert_eq!(
-            super::classify_native_drop_paths(std::slice::from_ref(&sub_dir), MAX_LAUNCH_FILE_BYTES),
+            super::classify_native_drop_paths(
+                std::slice::from_ref(&sub_dir),
+                MAX_LAUNCH_FILE_BYTES
+            ),
             Some(super::NativeFileDropEvent::Drop {
                 path: None,
                 deep_link: None,
@@ -1455,6 +1464,19 @@ mod launch_tests {
                 path: None,
                 deep_link: None,
                 rejection: Some("too_large"),
+            })
+        );
+
+        // File at exact MAX_LAUNCH_FILE_BYTES boundary accepted
+        assert_eq!(
+            super::classify_native_drop_paths(
+                std::slice::from_ref(&exact_limit),
+                MAX_LAUNCH_FILE_BYTES
+            ),
+            Some(super::NativeFileDropEvent::Drop {
+                path: Some(exact_limit.to_string_lossy().to_string()),
+                deep_link: None,
+                rejection: None,
             })
         );
 

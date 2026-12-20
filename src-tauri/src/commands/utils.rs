@@ -966,6 +966,13 @@ mod launch_queue_tests {
             .join("standard.toml")
             .is_file());
 
+        // 1b. Existing but empty directory must still be seeded
+        let empty_dir = dir_guard.0.join("empty_voucher_standards");
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        super::sync_bundled_standards_in_dir(&empty_dir, &[(real_entry.0, toml_rev1.as_str())])
+            .unwrap();
+        assert!(empty_dir.join(real_entry.0).join("standard.toml").is_file());
+
         // 2. Delete second standard deliberately; keep first -> deleted standard stays deleted
         std::fs::remove_dir_all(standards_dir.join(second_entry.0)).unwrap();
         super::sync_bundled_standards_in_dir(

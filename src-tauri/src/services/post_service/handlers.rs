@@ -3564,4 +3564,26 @@ mod tests {
         );
         assert_eq!(super::format_non_contact_currency_label("", true), "");
     }
+
+    #[test]
+    fn is_standard_mismatch_error_matches_only_standard_errors() {
+        let std_err = human_money_core::Error::Standard(
+            human_money_core::error::StandardDefinitionError::StandardHashMismatch,
+        );
+        let uuid_err = human_money_core::Error::Validation(
+            human_money_core::error::ValidationError::StandardUuidMismatch {
+                expected: "a".to_string(),
+                found: "b".to_string(),
+            },
+        );
+        let unrelated = human_money_core::Error::Validation(
+            human_money_core::error::ValidationError::InvalidCreatorSignature {
+                creator_id: "did:key:z".to_string(),
+                data_hash: "h".to_string(),
+            },
+        );
+        assert!(super::is_standard_mismatch_error(&std_err));
+        assert!(super::is_standard_mismatch_error(&uuid_err));
+        assert!(!super::is_standard_mismatch_error(&unrelated));
+    }
 }

@@ -678,3 +678,62 @@ pub(crate) async fn refresh_lock_servers_for_coordinator(state: &AppState) -> bo
         .any(|s| s.trusted && (s.status == "unreachable" || s.status == "cached_offline"));
     !has_retryable_offline && remaining_retryable_tickets == 0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn probe(
+        probed_at_secs: u64,
+        passed: bool,
+        delegation_valid: bool,
+    ) -> FrontendLockServerProbeResult {
+        FrontendLockServerProbeResult {
+            write_url: "https://s.example/sync.php".to_string(),
+            read_url: "https://s.example/d".to_string(),
+            drop_pub: String::new(),
+            admin_pub: String::new(),
+            lock_pub: String::new(),
+            delegation_valid,
+            waf_probe_passed: true,
+            selftest_passed: true,
+            key_leak_safe: true,
+            passed,
+            latency_ms: 10,
+            max_retention_quarter: 8200,
+            pow_base_bits: 0,
+            allow_pow_tickets: true,
+            ticket_pow_bits: 0,
+            inode_warning: false,
+            used_inodes: 0,
+            max_inodes: 1000,
+            max_entries_per_bucket: None,
+            max_entries_per_bound_bucket: None,
+            probed_at_secs,
+            last_passed_at_secs: 0,
+            delegation: None,
+            sunset_at: None,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn should_replace_probe_prefers_newer_timestamp_and_complete_valid_tiebreak() {
+        let valid_old = probe(100, true, true);
+        let invalid_new = probe(101, false, false);
+        assert!(should_replace_probe(&valid_old, &invalid_new));
+        assert!(!should_replace_probe(&invalid_new, &valid_old));
+
+        // Identical timestamp and status must not replace
+        assert!(!should_replace_probe(&valid_old, &probe(100, true, true)));
+
+        // Equal timestamp: both passed && delegation_valid beats partial/invalid
+        let pass_only = probe(100, true, false);
+        let del_only = probe(100, false, true);
+        assert!(should_replace_probe(&pass_only, &valid_old));
+        assert!(should_replace_probe(&del_only, &valid_old));
+        assert!(!should_replace_probe(&valid_old, &pass_only));
+        assert!(!should_replace_probe(&valid_old, &del_only));
+        assert!(!should_replace_probe(&pass_only, &del_only));
+    }
+}
