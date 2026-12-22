@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Coins, AlertCircle, AlertTriangle, FlaskConical, FileSignature, Clock, ShieldCheck, WifiOff } from "lucide-react";
+import { Coins, AlertCircle, AlertTriangle, FlaskConical, FileSignature, Clock, ShieldCheck, WifiOff, ChevronDown } from "lucide-react";
 import { Card } from "../ui/Card";
 import { Input } from "../ui/Input";
 import { HelpIcon } from "../ui/HelpIcon";
@@ -10,6 +10,7 @@ import { Advanced } from "../ui/Advanced";
 import { Disclosure } from "../ui/Disclosure";
 import { VoucherStandardInfo, VoucherStandardDefinition, LockProtectionOverviewDto, LockServerItemDto } from "../../types";
 import { getStandardShortSummary } from "../../hooks/useVoucherCreation";
+import { parseStandardInfo } from "../../hooks/useParsedStandards";
 import { translateSignatureRole } from "../../utils/signatureHints";
 import { isSelectableLockServer } from "../../utils/voucherProtection";
 import { formatIsoDuration } from "../../utils/standardI18n";
@@ -672,19 +673,45 @@ export function VoucherBasicsForm({
                                     </Advanced>
                                 )}
                             </div>
-                            <select 
-                                id="voucher-type"
-                                ref={standardRef}
-                                value={selectedStandardId} 
-                                onChange={(e) => onStandardChange(e.target.value)} 
-                                disabled={isLoading || standards.length === 0} 
-                                className={`w-full bg-white border rounded-2xl px-4 py-3.5 text-sm font-bold text-theme-secondary focus:ring-2 focus:ring-theme-primary/10 outline-none shadow-inner-soft appearance-none transition-all ${errors.standard ? 'border-rose-500' : 'border-theme-subtle'}`}
-                            >
-                                <option value="">{t('voucher.basics.selectType')}</option>
-                                {standards.map(s => (
-                                    <option key={s.id} value={s.id}>{s.displayName}</option>
-                                ))}
-                            </select>
+                            <div className="relative">
+                                <select 
+                                    id="voucher-type"
+                                    ref={standardRef}
+                                    value={selectedStandardId} 
+                                    onChange={(e) => onStandardChange(e.target.value)} 
+                                    disabled={isLoading || standards.length === 0} 
+                                    className={`w-full bg-white border rounded-2xl px-4 pr-10 py-3.5 text-sm font-bold text-theme-secondary focus:ring-2 focus:ring-theme-primary/10 outline-none shadow-inner-soft appearance-none transition-all ${errors.standard ? 'border-rose-500' : 'border-theme-subtle'}`}
+                                >
+                                    <option value="">{t('voucher.basics.selectType')}</option>
+                                    {(() => {
+                                        const isTestStd = (s: VoucherStandardInfo) => parseStandardInfo(s).testOnly;
+                                        const realStds = standards.filter(s => !isTestStd(s));
+                                        const testStds = standards.filter(s => isTestStd(s));
+                                        if (realStds.length > 0 && testStds.length > 0) {
+                                            return (
+                                                <>
+                                                    <optgroup label={t('voucher.filter.modeReal', 'Echt')}>
+                                                        {realStds.map(s => (
+                                                            <option key={s.id} value={s.id}>{s.displayName}</option>
+                                                        ))}
+                                                    </optgroup>
+                                                    <optgroup label={t('voucher.filter.modeTest', 'Test')}>
+                                                        {testStds.map(s => (
+                                                            <option key={s.id} value={s.id}>{`${s.displayName} (${t('voucher.filter.modeTest', 'Test')})`}</option>
+                                                        ))}
+                                                    </optgroup>
+                                                </>
+                                            );
+                                        }
+                                        return standards.map(s => (
+                                            <option key={s.id} value={s.id}>
+                                                {isTestStd(s) ? `${s.displayName} (${t('voucher.filter.modeTest', 'Test')})` : s.displayName}
+                                            </option>
+                                        ));
+                                    })()}
+                                </select>
+                                <ChevronDown size={16} className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-theme-light" />
+                            </div>
                             {shortSummary && (
                                 <p
                                     className="text-xs text-theme-secondary leading-relaxed px-1"

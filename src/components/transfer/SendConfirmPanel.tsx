@@ -15,6 +15,7 @@ import { formatAmount, getDecimalFractionLength } from '../../utils/format';
 import { classifySelectedOfflineStatus } from '../../utils/voucherProtection';
 import { findContactByDid } from '../../utils/userIdHelper';
 import { useContactResolver } from '../../hooks/useContactResolver';
+import { useStandardUnits } from '../../hooks/useStandardUnits';
 import type { ConfirmedTransferSnapshot } from './sendTransferHelpers';
 import type { Contact, VoucherSummary } from '../../types';
 
@@ -67,6 +68,7 @@ export function SendConfirmPanel({
     onCancelConfirm,
 }: SendConfirmPanelProps) {
     const { t } = useTranslation();
+    const { formatUnit } = useStandardUnits();
     const { resolveIdentity } = useContactResolver();
     const modalRecipientId = confirmedSnapshot?.recipientId ?? recipientId;
     const modalStats = confirmedSnapshot?.selectionStats ?? selectionStats;
@@ -105,7 +107,10 @@ export function SendConfirmPanel({
                                     <span key={unit} className="inline-flex items-baseline gap-1">
                                         {formatAmount(stat.totalExact, precision)}
                                         <span className="text-xs font-bold uppercase tracking-widest text-theme-light">
-                                            {unit}
+                                            {formatUnit(unit, stat.totalExact, {
+                                                standardUuid: voucher?.voucherStandardUuid,
+                                                isTestVoucher: voucher?.isTestVoucher,
+                                            })}
                                         </span>
                                     </span>
                                 );
@@ -115,7 +120,15 @@ export function SendConfirmPanel({
                                 {formatAmount('0', defaultPrecision)}
                                 {defaultCurrency && (
                                     <span className="text-xs font-bold uppercase tracking-widest text-theme-light">
-                                        {defaultCurrency}
+                                        {(() => {
+                                            const defaultVoucher = availableVouchers.find(
+                                                (v) => v.displayCurrency === defaultCurrency,
+                                            );
+                                            return formatUnit(defaultCurrency, '0', {
+                                                standardUuid: defaultVoucher?.voucherStandardUuid,
+                                                isTestVoucher: defaultVoucher?.isTestVoucher,
+                                            });
+                                        })()}
                                     </span>
                                 )}
                             </span>
@@ -178,7 +191,10 @@ export function SendConfirmPanel({
                                         18,
                                         Math.max(stdPrecision, getDecimalFractionLength(valStr, true)),
                                     );
-                                    return `${formatAmount(valStr, precision)} ${displayCurrency}`;
+                                    return `${formatAmount(valStr, precision)} ${formatUnit(displayCurrency, valStr, {
+                                        standardUuid: voucher?.voucherStandardUuid,
+                                        isTestVoucher: voucher?.isTestVoucher,
+                                    })}`;
                                 })
                                 .join(', ')}
                         />

@@ -41,7 +41,7 @@ function ConflictCard({ conflict, offenderName, onViewConflict }: ConflictCardPr
             className={`border rounded-lg shadow-sm hover:shadow-md transition-all ${
                 conflict.conflictRole === 'victim'
                     ? 'bg-red-50 border-red-200 hover:border-red-400'
-                    : 'bg-bg-card-alternate border-theme-subtle hover:border-theme-primary'
+                    : 'bg-white border-theme-subtle hover:border-theme-primary'
             }`}
         >
             <div className="p-4 sm:p-6">

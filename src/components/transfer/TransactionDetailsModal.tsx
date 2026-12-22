@@ -24,6 +24,7 @@ import { Advanced } from '../ui/Advanced';
 import { Disclosure } from '../ui/Disclosure';
 import { TechId } from '../ui/TechId';
 import { formatAmount, formatDateTime, getDecimalFractionLength } from '../../utils/format';
+import { useStandardUnits } from '../../hooks/useStandardUnits';
 import {
     getWalletEventPresentation,
     matchEventsForTransactionRecord,
@@ -57,6 +58,7 @@ interface TransactionDetailsModalProps {
     onSaveBundle: (record: TransactionRecord) => void;
     onRedeposit: (bundleId: string) => void;
     onOpenContactDialog: (data: { did: string; name?: string }) => void;
+    onOpenVoucher?: (localInstanceId: string) => void;
 }
 
 export function TransactionDetailsModal({
@@ -74,8 +76,10 @@ export function TransactionDetailsModal({
     onSaveBundle,
     onRedeposit,
     onOpenContactDialog,
+    onOpenVoucher,
 }: TransactionDetailsModalProps) {
     const { t } = useTranslation();
+    const { formatUnit } = useStandardUnits();
     const isSent = record.direction === 'sent';
     const fullTxId = record.bundleId || record.id;
     const matchingEvents = matchEventsForTransactionRecord(record, events);
@@ -327,24 +331,59 @@ export function TransactionDetailsModal({
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-theme-subtle/50">
-                                {record.involvedSourcesDetails.map((detail, idx) => (
-                                    <tr key={idx} className="hover:bg-bg-app/40 transition-colors">
-                                        <td className="px-2.5 sm:px-3.5 py-2 font-bold text-theme-secondary">
-                                            {detail.standardName}
-                                        </td>
-                                        <td className="px-2.5 sm:px-3.5 py-2 font-mono font-bold text-theme-primary text-right whitespace-nowrap">
-                                            {formatAmount(detail.amount, getDecimalFractionLength(detail.amount, false))} {detail.displayCurrency}
-                                        </td>
-                                        <Advanced>
-                                            <td
-                                                className="px-2.5 sm:px-3.5 py-2 font-mono text-theme-light opacity-60 text-[11px] whitespace-nowrap"
-                                                title={detail.localInstanceId}
-                                            >
-                                                {detail.localInstanceId.slice(0, 10)}...
+                                {record.involvedSourcesDetails.map((detail, idx) => {
+                                    const canOpen = Boolean(onOpenVoucher && detail.localInstanceId);
+                                    const handleOpen = () => {
+                                        if (canOpen) {
+                                            onOpenVoucher?.(detail.localInstanceId);
+                                        }
+                                    };
+                                    return (
+                                        <tr
+                                            key={detail.localInstanceId || idx}
+                                            data-testid={canOpen ? `tx-detail-voucher-row-${detail.localInstanceId}` : undefined}
+                                            role={canOpen ? 'button' : undefined}
+                                            tabIndex={canOpen ? 0 : undefined}
+                                            onClick={(e) => {
+                                                if (!canOpen) return;
+                                                e.stopPropagation();
+                                                handleOpen();
+                                            }}
+                                            onKeyDown={(e) => {
+                                                if (!canOpen) return;
+                                                if (e.key === 'Enter' || e.key === ' ') {
+                                                    e.preventDefault();
+                                                    e.stopPropagation();
+                                                    handleOpen();
+                                                }
+                                            }}
+                                            className={`transition-colors ${
+                                                canOpen
+                                                    ? 'hover:bg-theme-primary/5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-theme-primary/40'
+                                                    : 'hover:bg-bg-app/40'
+                                            }`}
+                                        >
+                                            <td className="px-2.5 sm:px-3.5 py-2 font-bold text-theme-secondary">
+                                                {detail.standardName}
                                             </td>
-                                        </Advanced>
-                                    </tr>
-                                ))}
+                                            <td className="px-2.5 sm:px-3.5 py-2 font-mono font-bold text-theme-primary text-right whitespace-nowrap">
+                                                {formatAmount(detail.amount, getDecimalFractionLength(detail.amount, false))}{' '}
+                                                {formatUnit(detail.displayCurrency, detail.amount, {
+                                                    standardName: detail.standardName,
+                                                    isTestVoucher: detail.isTestVoucher,
+                                                })}
+                                            </td>
+                                            <Advanced>
+                                                <td
+                                                    className="px-2.5 sm:px-3.5 py-2 font-mono text-theme-light opacity-60 text-[11px] whitespace-nowrap"
+                                                    title={detail.localInstanceId}
+                                                >
+                                                    {detail.localInstanceId.slice(0, 10)}...
+                                                </td>
+                                            </Advanced>
+                                        </tr>
+                                    );
+                                })}
                             </tbody>
                         </table>
                     </div>

@@ -30,7 +30,7 @@ pub async fn create_transfer_bundle(
     password: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<CreateBundleResult, FrontendError> {
-    create_transfer_bundle_with_hints_impl(
+    let res = create_transfer_bundle_with_hints_impl(
         Some(&app),
         recipient_id,
         sources,
@@ -45,7 +45,9 @@ pub async fn create_transfer_bundle(
         password,
         &state,
     )
-    .await
+    .await?;
+    crate::services::backup_service::mark_critical_backup_pending_in_state(&state);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -60,7 +62,7 @@ pub async fn receive_bundle(
     purchase_id: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<ReceiveSuccessPayload, FrontendError> {
-    receive_bundle_impl(
+    let res = receive_bundle_impl(
         Some(&app),
         bundle_data,
         standard_definitions_toml,
@@ -70,7 +72,11 @@ pub async fn receive_bundle(
         purchase_id,
         &state,
     )
-    .await
+    .await?;
+    if res.newly_committed.unwrap_or(false) {
+        crate::services::backup_service::mark_critical_backup_pending_in_state(&state);
+    }
+    Ok(res)
 }
 
 #[tauri::command]
@@ -84,7 +90,7 @@ pub async fn reject_and_return_delayed_bundle(
     password: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<RejectDelayedBundleResult, FrontendError> {
-    reject_and_return_delayed_bundle_impl(
+    let res = reject_and_return_delayed_bundle_impl(
         Some(&app),
         bundle_data,
         pending_msg_id,
@@ -93,7 +99,11 @@ pub async fn reject_and_return_delayed_bundle(
         password,
         &state,
     )
-    .await
+    .await?;
+    if res.return_bundle.is_some() {
+        crate::services::backup_service::mark_critical_backup_pending_in_state(&state);
+    }
+    Ok(res)
 }
 
 #[tauri::command]

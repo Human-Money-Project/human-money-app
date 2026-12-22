@@ -44,8 +44,10 @@ pub use outbox::send_wot_handshake_via_post_impl;
 pub use outbox::{
     accept_wot_handshake_impl, deposit_transfer_to_post_impl,
     deposit_transfer_to_post_with_hints_impl, reply_detached_signature_via_post_impl,
+    get_sent_sign_requests_impl, record_sent_sign_request_impl,
     send_payment_request_via_post_impl, send_resolution_endorsement_via_post_impl,
-    send_signing_request_via_post_impl, send_thread_reply_via_post_impl,
+    send_signing_request_via_post_impl, send_signing_request_via_post_with_tracking_impl,
+    send_thread_reply_via_post_impl,
     start_message_thread_via_post_impl,
 };
 pub(crate) use outbox::{
@@ -238,6 +240,10 @@ pub(crate) fn commit_post_state_and_reconcile_notices(
 ) -> Result<(), FrontendError> {
     save_post_state_with_service(state, service, post_state, password)?;
     state.reconcile_app_notices_with_post_state(service, post_state, password)?;
+    state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+        deferred_backup: true,
+        ..Default::default()
+    });
     Ok(())
 }
 
@@ -740,14 +746,21 @@ pub(crate) fn merge_and_save_post_state(
     working: &mut StoredPostState,
     password: Option<&str>,
 ) -> Result<(), FrontendError> {
-    state.with_session_required(
+    let res = state.with_session_required(
         session,
         "Active wallet session changed before post state could be saved",
         |service| {
             merge_post_state_with_service(service, baseline, working, password)?;
             save_post_state_with_service(state, service, working, password)
         },
-    )
+    );
+    if res.is_ok() {
+        state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+            deferred_backup: true,
+            ..Default::default()
+        });
+    }
+    res
 }
 
 /// Persists the encrypted Post outbox/inbox state directly (test helper).

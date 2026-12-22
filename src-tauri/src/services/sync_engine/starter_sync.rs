@@ -675,6 +675,11 @@ pub async fn start_background_pow_connect_impl(
                     || cancel_flag.load(Ordering::Relaxed)
                     || !state_ref.is_generation_current(expected_generation) =>
             {
+                log::info!(
+                    "Background PoW connect cancelled (job_id={}, host={})",
+                    job_id,
+                    current_snap.server_host.as_deref().unwrap_or("")
+                );
                 FrontendSyncConnectStatus {
                     job_id,
                     phase: "cancelled".to_string(),
@@ -683,13 +688,22 @@ pub async fn start_background_pow_connect_impl(
                     ..current_snap
                 }
             }
-            Err(e) => FrontendSyncConnectStatus {
-                job_id,
-                phase: "failed".to_string(),
-                error_code: Some(e.code),
-                error_message: Some(e.message),
-                ..current_snap
-            },
+            Err(e) => {
+                log::warn!(
+                    "Background PoW connect failed (job_id={}, host={}, code={}): {}",
+                    job_id,
+                    current_snap.server_host.as_deref().unwrap_or(""),
+                    e.code,
+                    e.message
+                );
+                FrontendSyncConnectStatus {
+                    job_id,
+                    phase: "failed".to_string(),
+                    error_code: Some(e.code),
+                    error_message: Some(e.message),
+                    ..current_snap
+                }
+            }
         };
 
         if state_ref.finish_sync_connect_job(job_id, &cancel_flag, final_status.clone()) {

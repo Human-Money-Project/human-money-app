@@ -47,7 +47,9 @@ pub(crate) use restore::{
 };
 #[cfg(test)]
 use restore::{reset_local_password_via_backup_impl, restore_backup_impl};
-pub use sync_upload::{compute_backup_status_dto, sync_backup_impl};
+pub use sync_upload::{
+    compute_backup_status_dto, mark_critical_backup_pending_in_state, sync_backup_impl,
+};
 pub(crate) use sync_upload::{
     fetch_and_merge_backup_slot_strict, get_backup_status_impl, has_authorized_sync_backup_target,
     run_auto_backup_sync_impl, RemoteBackupFetchOutcome,

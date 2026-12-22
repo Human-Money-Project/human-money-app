@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Coins, Filter, CreditCard, ShieldCheck, AlertCircle, WifiOff } from 'lucide-react';
 import { Button } from '../ui/Button';
@@ -9,6 +9,7 @@ import { Disclosure } from '../ui/Disclosure';
 import { TransferPlan, type RoundUpOption } from '../../services/transferService';
 import { VoucherSummary, AssetClassSummary } from '../../types';
 import { classifySelectedOfflineStatus } from '../../utils/voucherProtection';
+import { useStandardUnits } from '../../hooks/useStandardUnits';
 import {
   formatAmount,
   formatScaledBigInt,
@@ -19,6 +20,7 @@ import {
 interface AssetInventoryProps {
   filteredVouchers: VoucherSummary[];
   activeAssetClasses: AssetClassSummary[];
+  availableAmountsByKey?: Record<string, string>;
   selectedStandardId: string | null;
   selectedIsTest: boolean | null;
   onStandardSelect: (id: string | null, isTest: boolean | null) => void;
@@ -47,6 +49,7 @@ interface AssetInventoryProps {
 export function AssetInventory({
   filteredVouchers,
   activeAssetClasses,
+  availableAmountsByKey,
   selectedStandardId,
   selectedIsTest,
   onStandardSelect,
@@ -72,9 +75,19 @@ export function AssetInventory({
   onReceiveVoucher,
 }: AssetInventoryProps) {
   const { t } = useTranslation();
+  const { formatUnit } = useStandardUnits();
   const [isManualOpen, setIsManualOpen] = useState(false);
+  const uuidToStandardIdMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const [stdId, uuid] of standardIdToUuidMap.entries()) {
+      if (uuid && !map.has(uuid)) {
+        map.set(uuid, stdId);
+      }
+    }
+    return map;
+  }, [standardIdToUuidMap]);
   const resolveStandardId = (standardUuid: string): string =>
-    [...standardIdToUuidMap.entries()].find(([, uuid]) => uuid === standardUuid)?.[0] || standardUuid;
+    uuidToStandardIdMap.get(standardUuid) || standardUuid;
 
   const selectedClass = selectedStandardId
     ? activeAssetClasses.find(g => {
@@ -85,6 +98,10 @@ export function AssetInventory({
   const fallbackClass = activeAssetClasses.find(g => !g.isTestVoucher) ?? activeAssetClasses[0];
   const activeOrFallbackClass = selectedClass ?? fallbackClass;
   const displayCurrencyUnit = filteredVouchers[0]?.displayCurrency ?? activeOrFallbackClass?.displayCurrency ?? '';
+  const unitStdUuid = filteredVouchers[0]?.voucherStandardUuid ?? activeOrFallbackClass?.standardUuid;
+  const unitIsTest = filteredVouchers[0]?.isTestVoucher ?? activeOrFallbackClass?.isTestVoucher;
+  const formatSendUnit = (amt: string | number | null | undefined) =>
+    formatUnit(displayCurrencyUnit, amt, { standardUuid: unitStdUuid, isTestVoucher: unitIsTest });
   const hasAnyActiveVouchers = activeAssetClasses.length > 0 || filteredVouchers.length > 0;
   const currentSelectValue = activeOrFallbackClass
     ? `${resolveStandardId(activeOrFallbackClass.standardUuid)}:${activeOrFallbackClass.isTestVoucher}`
@@ -152,7 +169,7 @@ export function AssetInventory({
                 />
                 {activeAssetClasses.length === 0 && displayCurrencyUnit && (
                   <div className="absolute right-5 top-1/2 -translate-y-1/2 font-black text-theme-primary uppercase tracking-widest text-sm">
-                    {displayCurrencyUnit}
+                    {formatSendUnit(targetAmountStr)}
                   </div>
                 )}
               </div>
@@ -180,15 +197,39 @@ export function AssetInventory({
                   }}
                   className="w-full sm:w-auto sm:max-w-[55%] bg-white border border-theme-subtle rounded-2xl py-3 px-4 pr-8 text-sm font-bold text-theme-primary focus:outline-none focus:ring-2 focus:ring-theme-primary/20 shrink-0"
                 >
-                  {activeAssetClasses.map(group => {
-                    const stdId = resolveStandardId(group.standardUuid);
-                    const key = `${stdId}:${group.isTestVoucher}`;
-                    return (
-                      <option key={key} value={key}>
-                        {group.displayStandardName}
-                      </option>
-                    );
-                  })}
+                  {(() => {
+                    const realGroups = activeAssetClasses.filter(g => !g.isTestVoucher);
+                    const testGroups = activeAssetClasses.filter(g => g.isTestVoucher);
+                    const renderOpt = (group: (typeof activeAssetClasses)[number]) => {
+                      const stdId = resolveStandardId(group.standardUuid);
+                      const key = `${stdId}:${group.isTestVoucher}`;
+                      const amt = availableAmountsByKey?.[`${group.standardUuid}:${group.isTestVoucher}`];
+                      const balLabel = amt
+                        ? ` (${amt} ${formatUnit(group.displayCurrency, amt, {
+                            standardUuid: group.standardUuid,
+                            isTestVoucher: group.isTestVoucher,
+                          })})`
+                        : '';
+                      return (
+                        <option key={key} value={key}>
+                          {`${group.displayStandardName}${balLabel}`}
+                        </option>
+                      );
+                    };
+                    if (realGroups.length > 0 && testGroups.length > 0) {
+                      return (
+                        <>
+                          <optgroup label={t('voucher.filter.modeReal', 'Echt')}>
+                            {realGroups.map(renderOpt)}
+                          </optgroup>
+                          <optgroup label={t('voucher.filter.modeTest', 'Test')}>
+                            {testGroups.map(renderOpt)}
+                          </optgroup>
+                        </>
+                      );
+                    }
+                    return activeAssetClasses.map(renderOpt);
+                  })()}
                 </select>
               ) : null}
             </div>
@@ -252,7 +293,7 @@ export function AssetInventory({
                         activeRoundUpSummary.delta,
                         effectivePrecision(activeRoundUpSummary.delta),
                       ),
-                      unit: displayCurrencyUnit,
+                      unit: formatSendUnit(activeRoundUpSummary.delta),
                     })}
                   </p>
                 ) : currentPlan?.needsSplit ? (
@@ -260,7 +301,7 @@ export function AssetInventory({
                     {splitRemainderStr
                       ? t('transfer.splitReassuranceWithAmount', {
                           amount: splitRemainderStr,
-                          unit: displayCurrencyUnit,
+                          unit: formatSendUnit(splitRemainderStr),
                         })
                       : t('transfer.splitReassurance')}
                   </p>
@@ -283,7 +324,7 @@ export function AssetInventory({
                         }`}
                       >
                         <div className="text-xs font-bold leading-tight">
-                          {formatAmount(roundUpBaseAmount, effectivePrecision(roundUpBaseAmount))} {displayCurrencyUnit}
+                          {formatAmount(roundUpBaseAmount, effectivePrecision(roundUpBaseAmount))} {formatSendUnit(roundUpBaseAmount)}
                         </div>
                         <div className={`text-[10px] leading-tight ${!activeRoundUpSummary ? 'text-white/85' : 'text-theme-light'}`}>
                           {t('transfer.roundUpExactLabel')}
@@ -309,7 +350,7 @@ export function AssetInventory({
                             }`}
                           >
                             <div className="text-xs font-bold leading-tight">
-                              {formatAmount(opt.amount, effectivePrecision(opt.amount))} {displayCurrencyUnit}
+                              {formatAmount(opt.amount, effectivePrecision(opt.amount))} {formatSendUnit(opt.amount)}
                             </div>
                             <div className={`text-[10px] leading-tight ${isActive ? 'text-white/90' : 'text-emerald-700'}`}>
                               +{formatAmount(opt.delta, effectivePrecision(opt.delta))} · {countLabel}

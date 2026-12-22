@@ -25,7 +25,7 @@ import {
     StoredPublicSync,
 } from '../../../types';
 import { normalizeSyncUrlInput, parseSyncUri } from '../../../utils/humocoUri';
-import { formatShortSyncUrl, formatSyncHostLabel } from '../../../utils/syncUrl';
+import { formatDisplaySyncUrl, formatSyncHostLabel } from '../../../utils/syncUrl';
 import { copyToClipboard } from '../../../utils/clipboard';
 import { translateError } from '../../../utils/errorHelper';
 import { Button } from '../../ui/Button';
@@ -513,7 +513,7 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                                 )}
                                             </div>
                                             <span className="font-mono text-[10px] text-theme-light truncate block mt-0.5">
-                                                {formatShortSyncUrl(displayUrl)}
+                                                {formatDisplaySyncUrl(displayUrl)}
                                             </span>
                                             {matchingPublic && (matchingPublic.authorizedChannels || []).length > 0 && (
                                                 <Advanced>
@@ -762,7 +762,7 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                         onAdoptReplacementUrl && (
                                             <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-amber-200/70">
                                                 <span className="font-mono text-[10px] text-amber-900 break-all">
-                                                    → {formatShortSyncUrl(drop.descriptor.replacement.writeUrl)}
+                                                    → {formatDisplaySyncUrl(drop.descriptor.replacement.writeUrl)}
                                                 </span>
                                                 <Button
                                                     type="button"

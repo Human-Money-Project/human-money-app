@@ -8,6 +8,7 @@ import { Card } from '../../ui/Card';
 import { InfoHint } from '../../ui/InfoHint';
 import { Advanced } from '../../ui/Advanced';
 import { formatAmount } from '../../../utils/format';
+import { useStandardUnits } from '../../../hooks/useStandardUnits';
 import { formatSignedNetBalance } from '../../../utils/walletEvents';
 import type { useNavigation } from '../../../context/NavigationContext';
 import type { AggregatedBalance } from '../../../types';
@@ -64,10 +65,28 @@ export function BalanceSummaryCards({
     onNavigate,
 }: BalanceSummaryCardsProps) {
     const { t } = useTranslation();
+    const { formatUnit } = useStandardUnits();
     const [activeInfoPopover, setActiveInfoPopover] = useState<string | null>(null);
     const [popoverAnchorRect, setPopoverAnchorRect] = useState<DOMRect | null>(null);
+    const [showAllBalances, setShowAllBalances] = useState(false);
     const popoverRef = useRef<HTMLDivElement | null>(null);
     const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const balanceCardKey = (b: AggregatedBalance) =>
+        `${b.standardUuid}:${b.displayCurrency}:${b.isTestVoucher ? 'test' : 'real'}`;
+
+    const sortedBalances = [...balances].sort((a, b) => {
+        if (a.isTestVoucher !== b.isTestVoucher) return a.isTestVoucher ? 1 : -1;
+        return (
+            a.displayStandardName.localeCompare(b.displayStandardName) ||
+            a.displayCurrency.localeCompare(b.displayCurrency) ||
+            a.standardUuid.localeCompare(b.standardUuid)
+        );
+    });
+    const COMPACT_THRESHOLD = 4;
+    const isCompact = sortedBalances.length >= COMPACT_THRESHOLD;
+    const visibleBalances =
+        isCompact && !showAllBalances ? sortedBalances.slice(0, COMPACT_THRESHOLD) : sortedBalances;
 
     useEffect(() => {
         return () => {
@@ -101,7 +120,7 @@ export function BalanceSummaryCards({
 
     const activeBalance =
         activeInfoPopover && typeof document !== 'undefined'
-            ? balances.find((b) => b.standardUuid === activeInfoPopover)
+            ? balances.find((b) => balanceCardKey(b) === activeInfoPopover)
             : null;
     const popoverPos =
         activeBalance && popoverAnchorRect
@@ -200,14 +219,15 @@ export function BalanceSummaryCards({
                         </div>
                     </Card>
                 ) : (
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                        {balances.map((balance, idx) => {
-                            const count = voucherCountsByStandard[balance.standardUuid] || 0;
+                    <div className={`grid ${isCompact ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4' : 'grid-cols-1 lg:grid-cols-2 gap-6'}`}>
+                        {visibleBalances.map((balance, idx) => {
+                            const cardKey = balanceCardKey(balance);
+                            const count = voucherCountsByStandard[cardKey] ?? 0;
                             return (
                                 <Card
-                                    key={balance.standardUuid}
+                                    key={cardKey}
                                     variant="default"
-                                    className={`relative overflow-hidden p-6 h-48 flex flex-col justify-between group ${
+                                    className={`relative overflow-hidden ${isCompact ? 'p-4 min-h-[124px]' : 'p-6 h-48'} flex flex-col justify-between group ${
                                         idx % 2 === 0
                                             ? 'bg-gradient-to-br from-slate-500 to-slate-700'
                                             : 'bg-gradient-to-br from-theme-primary to-theme-accent'
@@ -224,17 +244,27 @@ export function BalanceSummaryCards({
                                     <div className="absolute -right-8 -top-8 w-32 h-32 bg-white/10 rounded-full blur-2xl group-hover:bg-white/20 transition-all duration-500" />
                                     <div className="absolute -left-4 -bottom-4 w-24 h-24 bg-black/5 rounded-full blur-xl" />
 
-                                    <div className="relative z-10 flex justify-between items-start">
-                                        <div className="flex flex-col">
-                                            <span className="text-[10px] font-black text-white/60 uppercase tracking-[0.15em] mb-1">
+                                    <div className="relative z-10 flex justify-between items-start gap-2">
+                                        <div className="flex flex-col min-w-0">
+                                            <span className="text-[10px] font-black text-white/60 uppercase tracking-[0.15em] mb-1 truncate">
                                                 {balance.displayStandardName}
                                             </span>
-                                            <h3 className="text-xl font-bold text-white leading-tight">
-                                                {balance.displayCurrency}
+                                            <h3 className={`${isCompact ? 'text-base' : 'text-xl'} font-bold text-white leading-tight truncate`}>
+                                                {formatUnit(
+                                                    balance.displayCurrency,
+                                                    balanceViewMode === 'net'
+                                                        ? (balance.netBalance ?? balance.totalAmount)
+                                                        : balance.totalAmount,
+                                                    {
+                                                        standardUuid: balance.standardUuid,
+                                                        standardName: balance.standardName,
+                                                        isTestVoucher: balance.isTestVoucher,
+                                                    },
+                                                )}
                                             </h3>
                                         </div>
-                                        <div className="flex items-center gap-2">
-                                            <div className="px-2 py-1 bg-white/20 backdrop-blur-md rounded-lg border border-white/20 text-[10px] font-bold text-white">
+                                        <div className="flex items-center gap-2 shrink-0">
+                                            <div className="px-2 py-1 bg-white/20 backdrop-blur-md rounded-lg border border-white/20 text-[10px] font-bold text-white whitespace-nowrap">
                                                 {count === 1
                                                     ? t('dashboard.vouchersCountSingle', { count: 1 })
                                                     : t('dashboard.vouchersCount', { count })}
@@ -242,23 +272,23 @@ export function BalanceSummaryCards({
                                             <Advanced>
                                                 <button
                                                     type="button"
-                                                    data-popover-trigger={balance.standardUuid}
+                                                    data-popover-trigger={cardKey}
                                                     onClick={(e) => {
                                                         e.stopPropagation();
                                                         if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
                                                         const rect = e.currentTarget.getBoundingClientRect();
-                                                        if (activeInfoPopover === balance.standardUuid) {
+                                                        if (activeInfoPopover === cardKey) {
                                                             setActiveInfoPopover(null);
                                                             setPopoverAnchorRect(null);
                                                         } else {
-                                                            setActiveInfoPopover(balance.standardUuid);
+                                                            setActiveInfoPopover(cardKey);
                                                             setPopoverAnchorRect(rect);
                                                         }
                                                     }}
                                                     onMouseEnter={(e) => {
                                                         if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
                                                         const rect = e.currentTarget.getBoundingClientRect();
-                                                        setActiveInfoPopover(balance.standardUuid);
+                                                        setActiveInfoPopover(cardKey);
                                                         setPopoverAnchorRect(rect);
                                                     }}
                                                     onMouseLeave={() => {
@@ -277,7 +307,7 @@ export function BalanceSummaryCards({
                                     </div>
 
                                     <div className="relative z-10 flex flex-col items-start">
-                                        <span className="text-4xl font-black text-white tracking-tighter">
+                                        <span className={`${isCompact ? 'text-2xl sm:text-3xl' : 'text-4xl'} font-black text-white tracking-tighter tabular-nums max-w-full truncate`}>
                                             {balanceViewMode === 'net'
                                                 ? formatSignedNetBalance(
                                                       balance.netBalance || balance.totalAmount,
@@ -324,6 +354,24 @@ export function BalanceSummaryCards({
                                     {t('voucher.create')}
                                 </span>
                             </Card>
+                        )}
+
+                        {sortedBalances.length > COMPACT_THRESHOLD && (
+                            <div className="col-span-full flex justify-center">
+                                <button
+                                    type="button"
+                                    data-testid="toggle-all-balances-btn"
+                                    onClick={() => setShowAllBalances((prev) => !prev)}
+                                    className="text-xs font-bold text-theme-primary hover:underline cursor-pointer px-3 py-1.5"
+                                >
+                                    {showAllBalances
+                                        ? t('common.showLess', 'Weniger anzeigen')
+                                        : t('common.showAllCount', {
+                                              count: sortedBalances.length,
+                                              defaultValue: `Alle anzeigen (${sortedBalances.length})`,
+                                          })}
+                                </button>
+                            </div>
                         )}
                     </div>
                 )}

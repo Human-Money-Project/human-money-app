@@ -267,11 +267,33 @@ export function ReceivePaymentRequestCard({
                                     {t('transfer.requestPayment.anyCurrency', 'Beliebige Währung / Alle akzeptieren')}
                                 </option>
                             )}
-                            {voucherStandards.map((std) => (
-                                <option key={std.id} value={std.id}>
-                                    {std.displayName}
-                                </option>
-                            ))}
+                            {(() => {
+                                const isTestStd = (std: typeof voucherStandards[number]) =>
+                                    parseStandardInfo(std).testOnly;
+                                const realStds = voucherStandards.filter((s) => !isTestStd(s));
+                                const testStds = voucherStandards.filter((s) => isTestStd(s));
+                                if (realStds.length > 0 && testStds.length > 0) {
+                                    return (
+                                        <>
+                                            <optgroup label={t('voucher.filter.modeReal', 'Echt')}>
+                                                {realStds.map((std) => (
+                                                    <option key={std.id} value={std.id}>{std.displayName}</option>
+                                                ))}
+                                            </optgroup>
+                                            <optgroup label={t('voucher.filter.modeTest', 'Test')}>
+                                                {testStds.map((std) => (
+                                                    <option key={std.id} value={std.id}>{`${std.displayName} (${t('voucher.filter.modeTest', 'Test')})`}</option>
+                                                ))}
+                                            </optgroup>
+                                        </>
+                                    );
+                                }
+                                return voucherStandards.map((std) => (
+                                    <option key={std.id} value={std.id}>
+                                        {isTestStd(std) ? `${std.displayName} (${t('voucher.filter.modeTest', 'Test')})` : std.displayName}
+                                    </option>
+                                ));
+                            })()}
                         </select>
                     </div>
 

@@ -38,6 +38,7 @@ import {
     SYNC_STATUS_UPDATED_EVENT,
 } from "../../utils/syncEvents";
 import { formatLastSyncLabel } from "../../utils/appNotices";
+import { translateError } from "../../utils/errorHelper";
 import { useRateLimitCooldown } from "../../hooks/useRateLimitCooldown";
 import { rateLimitManager } from "../../sync/rateLimitManager";
 import { Button } from "../ui/Button";
@@ -400,11 +401,10 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
         (backupMode === "none" ||
             backupStatus.status === "notConfigured" ||
             backupStatus.backupDirty ||
-            Boolean(backupStatus.hasUnsavedChanges) ||
             backupStatus.status === "outdated" ||
             backupStatus.status === "warning" ||
-            (backupStatus.changedBlobs != null && backupStatus.changedBlobs > 0) ||
-            backupStatus.status === "pending");
+            (backupMode === "manualOnly" && Boolean(backupStatus.criticalBackupPending)) ||
+            (backupStatus.changedBlobs != null && backupStatus.changedBlobs > 0));
 
     const backupLevel: StatusLevel = backupIsCritical
         ? "critical"
@@ -456,10 +456,26 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
             return t("statusChip.backupDue", "Sicherung fällig oder neue Änderungen vorhanden.");
         }
         if (backupMode === "manualOnly") {
-            return t(
-                "statusChip.backupManualOk",
-                "Manuell gesichert – nach jeder Zahlung neu sichern oder Online-Postfach einrichten.",
-            );
+            return backupStatus.hasUnsavedChanges
+                ? t(
+                      "statusChip.backupManualMinorPending",
+                      "Manuell gesichert – unkritische Änderungen noch nicht exportiert.",
+                  )
+                : t(
+                      "statusChip.backupManualOk",
+                      "Manuell gesichert – nach jeder Zahlung neu sichern oder Online-Postfach einrichten.",
+                  );
+        }
+        if (backupStatus.status === "pending" || backupStatus.hasUnsavedChanges) {
+            return backupStatus.criticalBackupPending
+                ? t(
+                      "statusChip.backupSyncRunning",
+                      "Wichtige Änderungen werden im Hintergrund gesichert.",
+                  )
+                : t(
+                      "statusChip.backupDeferredScheduled",
+                      "Gesichert – kleinere Änderungen werden stündlich gebündelt gesichert.",
+                  );
         }
         return t("statusChip.backupOk", "Profil ist gesichert.");
     };
@@ -473,7 +489,10 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
         rateLimitSeconds > 0 ||
         (syncOverview.failingCount ?? 0) > 0 ||
         syncHasQuotaExceeded ||
-        (syncOverview.connectedCount === 0 && (syncOverview.pendingAuthCount ?? 0) > 0);
+        (syncOverview.connectedCount === 0 && (syncOverview.pendingAuthCount ?? 0) > 0) ||
+        (syncOverview.connectedCount === 0 &&
+            !isSyncConnectActive(syncConnectStatus) &&
+            syncConnectStatus?.phase === "failed");
     const syncIsOptional = syncOverview.connectedCount === 0 && !syncHasIssue;
     const syncLevel: StatusLevel = syncAlertSummary.isCriticalLock
         ? "critical"
@@ -502,6 +521,10 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
     };
 
     const isConnectingInBg = isSyncConnectActive(syncConnectStatus);
+    const bgConnectFailed =
+        !isConnectingInBg &&
+        syncOverview.connectedCount === 0 &&
+        syncConnectStatus?.phase === "failed";
 
     const handleCancelBgConnect = async () => {
         try {
@@ -521,6 +544,25 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                 return t("statusChip.syncConnecting", { host });
             }
             return t("statusChip.syncConnectingGeneric");
+        }
+        if (bgConnectFailed && syncConnectStatus) {
+            const host = syncConnectStatus.serverHost || "";
+            const title = t(
+                "settings.syncConnectBgFailedTitle",
+                `Einrichtung im Hintergrund für ${host} hat nicht geklappt.`,
+                { host },
+            );
+            const detail =
+                syncConnectStatus.errorCode || syncConnectStatus.errorMessage
+                    ? translateError(
+                          {
+                              code: syncConnectStatus.errorCode ?? undefined,
+                              message: syncConnectStatus.errorMessage ?? "",
+                          },
+                          t,
+                      )
+                    : "";
+            return detail ? `${title} ${detail}` : title;
         }
         if (syncAlertSummary.isCriticalLock && syncAlertSummary.statusChipLabel) {
             return syncAlertSummary.statusChipLabel;
@@ -773,26 +815,28 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                                         {t("statusChip.pullNowBtn", "Jetzt abrufen")}
                                     </Button>
                                 )}
-                                <Button
-                                    size="xs"
-                                    variant={syncAlertSummary.isCriticalLock ? "primary" : "outline"}
-                                    onClick={() => {
-                                        setIsOpen(false);
-                                        navigateToSettingsSection(
-                                            syncAlertSummary.isForkDetected && walletSyncAlert
-                                                ? "backup"
-                                                : "sync",
-                                        );
-                                    }}
-                                >
-                                    {syncAlertSummary.isForkDetected
-                                        ? t("dashboard.syncAlertOpenBackup", "Sicherung öffnen")
-                                        : syncOverview.connectedCount === 0 &&
-                                            (syncOverview.failingCount ?? 0) === 0 &&
-                                            (syncOverview.pendingAuthCount ?? 0) === 0
-                                        ? t("statusChip.setup", "Einrichten")
-                                        : t("statusChip.open", "Öffnen")}
-                                </Button>
+                                {!isConnectingInBg && (
+                                    <Button
+                                        size="xs"
+                                        variant={syncAlertSummary.isCriticalLock ? "primary" : "outline"}
+                                        onClick={() => {
+                                            setIsOpen(false);
+                                            navigateToSettingsSection(
+                                                syncAlertSummary.isForkDetected && walletSyncAlert
+                                                    ? "backup"
+                                                    : "sync",
+                                            );
+                                        }}
+                                    >
+                                        {syncAlertSummary.isForkDetected
+                                            ? t("dashboard.syncAlertOpenBackup", "Sicherung öffnen")
+                                            : syncOverview.connectedCount === 0 &&
+                                                (syncOverview.failingCount ?? 0) === 0 &&
+                                                (syncOverview.pendingAuthCount ?? 0) === 0
+                                            ? t("statusChip.setup", "Einrichten")
+                                            : t("statusChip.open", "Öffnen")}
+                                    </Button>
+                                )}
                             </div>
                         </div>
 

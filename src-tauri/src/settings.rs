@@ -272,6 +272,8 @@ pub struct InternalLifecycleState {
     #[serde(default)]
     pub backup_dirty: bool,
     #[serde(default)]
+    pub critical_backup_pending: bool,
+    #[serde(default)]
     pub last_backup_at: Option<String>,
     #[serde(default)]
     pub last_local_backup_seal_hash: Option<String>,
@@ -293,6 +295,7 @@ impl Default for InternalLifecycleState {
             storage_schema_version: CURRENT_STORAGE_SCHEMA_VERSION,
             pending_restore_l2_reconciliation: false,
             backup_dirty: false,
+            critical_backup_pending: false,
             last_backup_at: None,
             last_local_backup_seal_hash: None,
             last_sync_backup_at: None,
@@ -313,6 +316,8 @@ pub struct FrontendLifecycleStateDto {
     #[serde(default)]
     pub backup_dirty: bool,
     #[serde(default)]
+    pub critical_backup_pending: bool,
+    #[serde(default)]
     pub last_backup_at: Option<String>,
     #[serde(default)]
     pub last_sync_backup_at: Option<String>,
@@ -325,6 +330,7 @@ impl From<InternalLifecycleState> for FrontendLifecycleStateDto {
         Self {
             pending_restore_l2_reconciliation: value.pending_restore_l2_reconciliation,
             backup_dirty: value.backup_dirty,
+            critical_backup_pending: value.critical_backup_pending,
             last_backup_at: value.last_backup_at,
             last_sync_backup_at: value.last_sync_backup_at,
             wallet_sync_alert: value.wallet_sync_alert,
@@ -952,6 +958,7 @@ mod tests {
             storage_schema_version: CURRENT_STORAGE_SCHEMA_VERSION,
             pending_restore_l2_reconciliation: true,
             backup_dirty: true,
+            critical_backup_pending: false,
             last_backup_at: Some("2026-11-25T09:00:00Z".to_string()),
             last_local_backup_seal_hash: None,
             last_sync_backup_at: Some("2026-11-25T09:30:00Z".to_string()),

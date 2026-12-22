@@ -1,5 +1,5 @@
 // src/components/wallet/VoucherDetailsView.tsx
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     Shield,
@@ -17,6 +17,9 @@ import {
 import type { VoucherStatus } from '../../types';
 import { useNavigation } from '../../context/NavigationContext';
 import { marketService } from '../../services/marketService';
+import { postService } from '../../services/postService';
+import { formatSentAge } from '../voucher/SignatureRequestBanner';
+import { APP_EVENTS, useAppEvent } from '../../utils/appEvents';
 import { getMissingProfileHint, getRequiredSignatureProgress } from '../../utils/signatureHints';
 import { findContactByDid, isExactSameUserId, isSameIdentity } from '../../utils/userIdHelper';
 import { resolveStandardLocale } from '../../utils/standardI18n';
@@ -114,6 +117,51 @@ export function VoucherDetailsView() {
         };
     }, [creatorIdForMarket, ownIdForMarket, trustIsOwnVoucher]);
 
+    const [sentSignRequests, setSentSignRequests] = useState<Array<{ recipientDid: string; sentAt: number; channel: 'postbox' | 'file' }>>([]);
+    const trackingVoucherId = state.details?.voucher?.voucherId || '';
+    const isIncompleteVoucher =
+        typeof state.details?.status === 'string'
+            ? state.details.status === 'incomplete'
+            : Object.keys(state.details?.status || {})[0] === 'incomplete';
+
+    const sentReqSeqRef = useRef(0);
+    const sentReqMountedRef = useRef(true);
+    const lastSentReqVoucherIdRef = useRef('');
+
+    useEffect(() => {
+        sentReqMountedRef.current = true;
+        return () => {
+            sentReqMountedRef.current = false;
+            sentReqSeqRef.current += 1;
+        };
+    }, []);
+
+    const loadSentSignRequests = useCallback(() => {
+        const seq = ++sentReqSeqRef.current;
+        if (!isIncompleteVoucher || !trackingVoucherId || typeof postService?.getSentSignRequests !== 'function') {
+            lastSentReqVoucherIdRef.current = '';
+            setSentSignRequests([]);
+            return;
+        }
+        if (lastSentReqVoucherIdRef.current !== trackingVoucherId) {
+            lastSentReqVoucherIdRef.current = trackingVoucherId;
+            setSentSignRequests([]);
+        }
+        Promise.resolve(postService.getSentSignRequests(trackingVoucherId))
+            .then((rows) => {
+                if (sentReqMountedRef.current && sentReqSeqRef.current === seq && Array.isArray(rows)) {
+                    setSentSignRequests(rows);
+                }
+            })
+            .catch(() => {});
+    }, [isIncompleteVoucher, trackingVoucherId]);
+
+    useEffect(() => {
+        loadSentSignRequests();
+    }, [loadSentSignRequests, state.showExportModal]);
+
+    useAppEvent(APP_EVENTS.POST_INBOX_UPDATED, loadSentSignRequests, isIncompleteVoucher && Boolean(trackingVoucherId));
+
     const rawSignatures = state.details?.voucher?.signatures;
     const guarantorSignatures = useMemo(
         () =>
@@ -122,6 +170,36 @@ export function VoucherDetailsView() {
             ),
         [rawSignatures, state.ownUserId],
     );
+
+    const pendingRequestsText = useMemo(() => {
+        if (!isIncompleteVoucher || sentSignRequests.length === 0) return null;
+        const signedDids = (rawSignatures || [])
+            .map((s) => s.signerId)
+            .filter((id): id is string => Boolean(id));
+        const open = sentSignRequests.filter(
+            (r) => !signedDids.some((s) => isSameIdentity(s, r.recipientDid)),
+        );
+        if (open.length === 0) return null;
+        const parts = open.map((r) => {
+            const matched = findContactByDid(state.contacts, r.recipientDid);
+            const name =
+                [matched?.profile?.firstName, matched?.profile?.lastName]
+                    .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+                    .join(' ')
+                    .trim() ||
+                matched?.profile?.organization?.trim() ||
+                `…${r.recipientDid.slice(-6)}`;
+            const channelLabel =
+                r.channel === 'postbox'
+                    ? t('voucher.signRequest.channelPostbox', 'Postfach')
+                    : t('voucher.signRequest.channelFile', 'Datei');
+            return `${name} (${channelLabel}, ${formatSentAge(r.sentAt, t)})`;
+        });
+        return t('voucher.signRequest.waitingForList', {
+            list: parts.join(', '),
+            defaultValue: `Warte auf: ${parts.join(', ')}`,
+        });
+    }, [isIncompleteVoucher, sentSignRequests, rawSignatures, state.contacts, t]);
 
     if (state.isLoading) {
         return (
@@ -237,6 +315,7 @@ export function VoucherDetailsView() {
                     l2Error={state.l2Error}
                     signatureHint={signatureHint}
                     guarantorProgress={guarantorProgress}
+                    pendingRequestsText={pendingRequestsText}
                     showJson={state.showJson}
                     onViewProof={(id) =>
                         state.navigate({ view: 'conflict_details', proofId: id, previousView: appState })

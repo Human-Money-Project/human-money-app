@@ -12,8 +12,9 @@ use crate::services::post_service::{
     dismiss_pending_non_contact_payment_impl, dismiss_pending_post_item_impl,
     get_post_inbox_summary_impl, mark_message_thread_read_impl,
     reply_detached_signature_via_post_impl, return_pending_non_contact_payment_impl,
-    rotate_post_open_token_impl, send_payment_request_via_post_impl,
-    send_resolution_endorsement_via_post_impl, send_signing_request_via_post_impl,
+    rotate_post_open_token_impl, get_sent_sign_requests_impl, record_sent_sign_request_impl,
+    send_payment_request_via_post_impl, send_resolution_endorsement_via_post_impl,
+    send_signing_request_via_post_with_tracking_impl,
     send_thread_reply_via_post_impl, start_message_thread_via_post_impl,
     sync_post_channels_with_options_impl, unmute_post_sender_impl,
 };
@@ -45,10 +46,37 @@ pub async fn deposit_transfer_to_post(
 pub async fn send_signing_request_via_post(
     recipient_did: String,
     container_bytes: Vec<u8>,
+    voucher_id: Option<String>,
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<FrontendPostDepositResult, FrontendError> {
-    send_signing_request_via_post_impl(recipient_did, container_bytes, password, &state).await
+    send_signing_request_via_post_with_tracking_impl(
+        recipient_did,
+        container_bytes,
+        voucher_id,
+        password,
+        &state,
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn get_sent_sign_requests(
+    voucher_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::models::FrontendSentSignRequestDto>, FrontendError> {
+    get_sent_sign_requests_impl(&voucher_id, &state)
+}
+
+#[tauri::command]
+pub fn record_sent_sign_request(
+    voucher_id: String,
+    recipient_did: String,
+    channel: String,
+    password: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), FrontendError> {
+    record_sent_sign_request_impl(&voucher_id, &recipient_did, &channel, password.as_deref(), &state)
 }
 
 #[tauri::command]
@@ -188,7 +216,11 @@ pub async fn confirm_pending_post_payment(
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<ReceiveSuccessPayload, FrontendError> {
-    confirm_pending_post_payment_impl(Some(&app), msg_id, password, &state).await
+    let res = confirm_pending_post_payment_impl(Some(&app), msg_id, password, &state).await?;
+    if res.newly_committed.unwrap_or(false) {
+        crate::services::backup_service::mark_critical_backup_pending_in_state(&state);
+    }
+    Ok(res)
 }
 
 #[tauri::command]
@@ -207,7 +239,7 @@ pub async fn sync_post_channels(
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<FrontendPostSyncResult, FrontendError> {
-    sync_post_channels_with_options_impl(
+    let res = sync_post_channels_with_options_impl(
         Some(&app),
         is_wifi,
         None,
@@ -215,7 +247,15 @@ pub async fn sync_post_channels(
         password,
         &state,
     )
-    .await
+    .await?;
+    if res.imported_payments > 0
+        || res.imported_receipts > 0
+        || res.imported_signatures > 0
+        || res.new_tolerance_payments > 0
+    {
+        crate::services::backup_service::mark_critical_backup_pending_in_state(&state);
+    }
+    Ok(res)
 }
 
 #[tauri::command]
@@ -227,7 +267,7 @@ pub async fn accept_pending_non_contact_payment(
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<ReceiveSuccessPayload, FrontendError> {
-    accept_pending_non_contact_payment_impl(
+    let res = accept_pending_non_contact_payment_impl(
         Some(&app),
         msg_id,
         sender_did,
@@ -235,7 +275,11 @@ pub async fn accept_pending_non_contact_payment(
         password,
         &state,
     )
-    .await
+    .await?;
+    if res.newly_committed.unwrap_or(false) {
+        crate::services::backup_service::mark_critical_backup_pending_in_state(&state);
+    }
+    Ok(res)
 }
 
 #[tauri::command]
@@ -258,7 +302,13 @@ pub async fn return_pending_non_contact_payment(
     password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<RejectDelayedBundleResult, FrontendError> {
-    return_pending_non_contact_payment_impl(Some(&app), msg_id, sender_did, password, &state).await
+    let res =
+        return_pending_non_contact_payment_impl(Some(&app), msg_id, sender_did, password, &state)
+            .await?;
+    if res.return_bundle.is_some() {
+        crate::services::backup_service::mark_critical_backup_pending_in_state(&state);
+    }
+    Ok(res)
 }
 
 #[tauri::command]

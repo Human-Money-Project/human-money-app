@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 import type { LocalizedStandardText, VoucherStandardDefinition } from "../types";
+import { getDecimalFractionLength, parseDecimalToScaledBigInt } from "./format";
 
 /**
  * Resolves the best-matching `mutable.i18n.<lang>` entry using BCP-47 cascade:
@@ -41,6 +42,56 @@ export function formatStandardUnit(
         return localeBlock.unitSingular;
     }
     return standard.immutable.blueprint.unit;
+}
+
+export interface StandardUnitForms {
+    unitSingular?: string;
+    unitPlural?: string;
+}
+
+/**
+ * Returns `true` iff `amount` represents exact decimal value `1` (e.g. "1", "1.0", "1,00").
+ * Uses scaled BigInt arithmetic so floating-point rounding never misclassifies pluralization.
+ */
+export function isSingularAmount(amount: string | number | null | undefined): boolean {
+    if (amount === null || amount === undefined) return false;
+    const raw = String(amount).trim().replace(/^[-+]/, "");
+    if (!raw) return false;
+    const scale = getDecimalFractionLength(raw, false);
+    const parsed = parseDecimalToScaledBigInt(raw, scale);
+    if (parsed === null) return false;
+    return parsed === 10n ** BigInt(scale);
+}
+
+/**
+ * Resolves a localized singular/plural display unit from parsed `mutable.i18n.<lang>` entries
+ * while keeping the `TEST-` prefix on test vouchers and preserving `displayCurrency` as fallback.
+ */
+export function formatDisplayCurrencyForAmount(
+    displayCurrency: string,
+    amount: string | number | null | undefined,
+    i18nUnits: Record<string, StandardUnitForms> | null | undefined,
+    lang?: string | null,
+    isTestVoucher = false
+): string {
+    if (!i18nUnits) return displayCurrency;
+    const normalized = (lang ?? "").trim().toLowerCase();
+    const base = normalized.split(/[-_]/)[0];
+    const block =
+        (normalized && i18nUnits[normalized]) ||
+        (base && i18nUnits[base]) ||
+        i18nUnits.en ||
+        Object.keys(i18nUnits)
+            .sort()
+            .map((k) => i18nUnits[k])[0];
+    if (!block) return displayCurrency;
+    const isPlural = !isSingularAmount(amount);
+    const chosen = (isPlural ? block.unitPlural : block.unitSingular)?.trim()
+        || block.unitSingular?.trim()
+        || block.unitPlural?.trim();
+    if (!chosen) return displayCurrency;
+    const hasTestPrefix = isTestVoucher || displayCurrency.startsWith("TEST-");
+    return hasTestPrefix && !chosen.startsWith("TEST-") ? `TEST-${chosen}` : chosen;
 }
 
 /**

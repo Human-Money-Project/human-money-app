@@ -590,8 +590,14 @@ pub fn logout_impl(state: &AppState) {
 }
 
 #[tauri::command]
-pub fn logout(state: tauri::State<AppState>) {
+pub async fn logout(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result<(), FrontendError> {
+    crate::services::sync_coordinator::flush_critical_backup_best_effort(
+        &app,
+        std::time::Duration::from_secs(2),
+    )
+    .await;
     logout_impl(&state);
+    Ok(())
 }
 
 // NEUE SESSION COMMANDS

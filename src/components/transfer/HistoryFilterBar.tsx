@@ -82,20 +82,10 @@ export function HistoryFilterBar({
                             {t('history.filterOutbound')}
                         </button>
                     </div>
-                </div>
 
-                <AdvancedDisclosure
-                    title={t('common.moreOptions')}
-                    isCustom={currencyFilter !== 'all' || periodFilter !== 'all'}
-                    toggleTestId="history-filters-toggle"
-                    contentTestId="history-filters-content"
-                    className="border-t border-theme-subtle/50 pt-2"
-                    buttonClassName="w-full flex items-center justify-between gap-2 py-1 px-1.5 rounded-lg text-xs font-bold text-theme-secondary hover:bg-bg-app/60 transition-colors text-left cursor-pointer"
-                    contentClassName="pt-2 flex flex-wrap items-center gap-2 text-xs"
-                >
                     {availableCurrencies.length > 1 && (
-                        <div className="flex items-center gap-1.5 bg-bg-app px-2 py-1 rounded-xl border border-theme-subtle/60">
-                            <Filter size={12} className="text-theme-light" />
+                        <div className="flex items-center gap-1.5 bg-bg-app px-2.5 py-1.5 rounded-xl border border-theme-subtle/60 text-xs">
+                            <Filter size={12} className="text-theme-light shrink-0" />
                             <select
                                 value={currencyFilter}
                                 onChange={(e) => onCurrencyChange(e.target.value)}
@@ -110,6 +100,17 @@ export function HistoryFilterBar({
                             </select>
                         </div>
                     )}
+                </div>
+
+                <AdvancedDisclosure
+                    title={t('common.moreOptions')}
+                    isCustom={periodFilter !== 'all'}
+                    toggleTestId="history-filters-toggle"
+                    contentTestId="history-filters-content"
+                    className="border-t border-theme-subtle/50 pt-2"
+                    buttonClassName="w-full flex items-center justify-between gap-2 py-1 px-1.5 rounded-lg text-xs font-bold text-theme-secondary hover:bg-bg-app/60 transition-colors text-left cursor-pointer"
+                    contentClassName="pt-2 flex flex-wrap items-center gap-2 text-xs"
+                >
 
                     <div className="flex items-center gap-1.5 bg-bg-app px-2 py-1 rounded-xl border border-theme-subtle/60">
                         <Calendar size={12} className="text-theme-light" />

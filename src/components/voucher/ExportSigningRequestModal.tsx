@@ -13,9 +13,10 @@ import { Disclosure } from "../ui/Disclosure";
 import { AppConfigDto, Contact } from "../../types";
 import { canNativeShareFile, shareOrSaveBytes } from "../../utils/fileIo";
 import { normalizeUserIdInput, parseHumocoInput } from "../../utils/humocoUri";
-import { findContactByDid } from "../../utils/userIdHelper";
+import { findContactByDid, isSameIdentity, truncateUserId } from "../../utils/userIdHelper";
 import { hasContactPostSync, hasLocalPostSync } from "../../utils/syncCapability";
 import { RefreshCw, UploadCloud, CheckCircle2 } from "lucide-react";
+import { formatSentAge } from "./SignatureRequestBanner";
 
 /**
  * Builds a collision-safe `.ask` default filename, adding a sanitized target contact
@@ -51,6 +52,8 @@ export function buildSigningRequestFilename(
 interface ExportSigningRequestModalProps {
     isOpen: boolean;
     voucherId: string;
+    trackingVoucherId?: string;
+    alreadySignedDids?: string[];
     onClose: () => void;
     config: AppConfigDto | null;
     protectAction: <T>(action: (password: string | null) => Promise<T>) => Promise<T | void>;
@@ -63,6 +66,8 @@ interface ExportSigningRequestModalProps {
 export function ExportSigningRequestModal({
     isOpen,
     voucherId,
+    trackingVoucherId,
+    alreadySignedDids,
     onClose,
     config,
     protectAction,
@@ -71,6 +76,7 @@ export function ExportSigningRequestModal({
     onSuccess,
     missingSignaturesSummary,
 }: ExportSigningRequestModalProps) {
+    const effectiveTrackingId = trackingVoucherId || voucherId;
     const { t } = useTranslation();
     const [recipientId, setRecipientId] = useState("");
     const [fileOnlyMode, setFileOnlyMode] = useState(false);
@@ -86,6 +92,7 @@ export function ExportSigningRequestModal({
     const [exportError, setExportError] = useState("");
     const [availableContacts, setAvailableContacts] = useState<Contact[]>(contacts || []);
     const [hasOwnSync, setHasOwnSync] = useState(false);
+    const [sentRequests, setSentRequests] = useState<Array<{ recipientDid: string; sentAt: number; channel: 'postbox' | 'file' }>>([]);
     const isMountedRef = useRef(true);
     const cardResolveGenRef = useRef(0);
     const postSendGenRef = useRef(0);
@@ -105,18 +112,33 @@ export function ExportSigningRequestModal({
             postSendGenRef.current += 1;
             setIsResolvingCard(false);
             setIsSendingViaPost(false);
+            setSentRequests([]);
             return;
         }
+        let cancelled = false;
+        setSentRequests([]);
         if (typeof marketService?.getSyncOverviewStatus === 'function') {
             Promise.resolve(marketService.getSyncOverviewStatus())
                 .then((overview) => {
-                    if (isMountedRef.current) {
+                    if (!cancelled && isMountedRef.current) {
                         setHasOwnSync(Boolean(overview?.hasOwnSync));
                     }
                 })
                 .catch(() => {});
         }
-    }, [isOpen]);
+        if (typeof postService?.getSentSignRequests === 'function' && effectiveTrackingId) {
+            Promise.resolve(postService.getSentSignRequests(effectiveTrackingId))
+                .then((rows) => {
+                    if (!cancelled && isMountedRef.current) {
+                        setSentRequests(Array.isArray(rows) ? rows : []);
+                    }
+                })
+                .catch(() => {});
+        }
+        return () => {
+            cancelled = true;
+        };
+    }, [isOpen, effectiveTrackingId]);
 
     useEffect(() => {
         if (contacts && contacts.length > 0) {
@@ -209,12 +231,19 @@ export function ExportSigningRequestModal({
                     }
                 }
 
-                if ((saved.path || saved.shared || saved.downloaded) && onSuccess) {
-                    onSuccess({
-                        path: saved.path ?? null,
-                        shared: saved.shared,
-                        downloaded: saved.downloaded,
-                    });
+                if (saved.path || saved.shared || saved.downloaded) {
+                    if (resolvedTargetDid && typeof postService?.recordSentSignRequest === 'function' && effectiveTrackingId) {
+                        void postService
+                            .recordSentSignRequest(effectiveTrackingId, resolvedTargetDid, 'file')
+                            .catch(() => {});
+                    }
+                    if (onSuccess) {
+                        onSuccess({
+                            path: saved.path ?? null,
+                            shared: saved.shared,
+                            downloaded: saved.downloaded,
+                        });
+                    }
                 }
 
                 resetAndClose();
@@ -261,11 +290,16 @@ export function ExportSigningRequestModal({
                     normalizedDid,
                     bundleBytes,
                     pwd || undefined,
+                    effectiveTrackingId,
                 );
             });
             if (!isMountedRef.current || postSendGenRef.current !== sendGen) return;
             const recipientDelivered = res?.recipientDepositedTo ?? 0;
             if (recipientDelivered > 0) {
+                setSentRequests((prev) => [
+                    { recipientDid: normalizedDid, sentAt: Math.floor(Date.now() / 1000), channel: 'postbox' },
+                    ...prev.filter((r) => !isSameIdentity(r.recipientDid, normalizedDid)),
+                ]);
                 setPostSuccessMsg(t('voucher.signRequest.sentViaPostSuccess', { count: recipientDelivered }));
             } else if (res && res.errors && res.errors.length > 0) {
                 setExportError(translateErrorList(res.errors, t, '; '));
@@ -294,6 +328,7 @@ export function ExportSigningRequestModal({
         setExportPasswordConfirm("");
         setExportError("");
         setPostSuccessMsg("");
+        setSentRequests([]);
         onClose();
     };
 
@@ -317,24 +352,50 @@ export function ExportSigningRequestModal({
         }
     }
 
+    const isAlreadySigned = (did: string): boolean =>
+        (alreadySignedDids ?? []).some((s) => isSameIdentity(s, did));
+
+    const findSentEntry = (did: string) => {
+        if (!did || isAlreadySigned(did)) return undefined;
+        return sentRequests.find((r) => isSameIdentity(r.recipientDid, did));
+    };
+
     const formatContactOptionLabel = (c: Contact): string => {
         const base = getContactBaseName(c);
         const suffix = `…${c.did.slice(-6)}`;
+        let label = base;
         if (!base) {
-            return `${t('contacts.unknownPerson', 'Unbekannte Person')} (${suffix})`;
-        }
-        if ((contactNameCounts.get(base.toLowerCase()) ?? 0) > 1) {
+            label = `${t('contacts.unknownPerson', 'Unbekannte Person')} (${suffix})`;
+        } else if ((contactNameCounts.get(base.toLowerCase()) ?? 0) > 1) {
             const city = c.profile?.address?.city?.trim();
             if (city) {
                 const pairKey = `${base.toLowerCase()}\x00${city.toLowerCase()}`;
-                return (contactNameCityCounts.get(pairKey) ?? 0) > 1
+                label = (contactNameCityCounts.get(pairKey) ?? 0) > 1
                     ? `${base} (${city}, ${suffix})`
                     : `${base} (${city})`;
+            } else {
+                label = `${base} (${suffix})`;
             }
-            return `${base} (${suffix})`;
         }
-        return base;
+        if (isAlreadySigned(c.did)) {
+            return `${label} (${t('voucher.signRequest.alreadySignedTag', 'bereits unterschrieben')})`;
+        }
+        const sent = findSentEntry(c.did);
+        if (sent) {
+            const tag = sent.channel === 'postbox'
+                ? t('voucher.signRequest.requestedTag', 'angefragt')
+                : t('voucher.signRequest.exportedTag', 'exportiert');
+            return `${label} (${tag}, ${formatSentAge(sent.sentAt, t)})`;
+        }
+        return label;
     };
+
+    const normalizedRecipientForHint = recipientId.trim()
+        ? (normalizeUserIdInput(recipientId) ?? recipientId.trim())
+        : '';
+    const selectedSentEntry = normalizedRecipientForHint
+        ? findSentEntry(normalizedRecipientForHint)
+        : undefined;
 
     const matchedContactForPost = recipientId.trim()
         ? findContactByDid(availableContacts, recipientId)
@@ -450,22 +511,60 @@ export function ExportSigningRequestModal({
                                     placeholder={t('voucher.export.pasteCardPlaceholder')}
                                     className="w-full px-4 py-3 border border-theme-subtle rounded-xl bg-bg-input text-theme-primary focus:outline-none focus:ring-2 focus:ring-theme-primary/20 focus:border-theme-primary shadow-inner-soft transition-all"
                                 />
+                                {normalizedRecipientForHint && !isResolvingCard && (
+                                    <div
+                                        data-testid="signing-request-recipient-preview"
+                                        className="flex flex-col px-2.5 py-1.5 rounded-lg bg-slate-50 border border-theme-subtle/70"
+                                    >
+                                        <span className="text-xs font-bold text-theme-primary truncate">
+                                            {matchedContactForPost
+                                                ? getContactBaseName(matchedContactForPost) ||
+                                                  t('contacts.unknownPerson', 'Unbekannte Person')
+                                                : t('contacts.unknownPerson', 'Unbekannte Person')}
+                                        </span>
+                                        <span className="text-[10px] font-mono text-theme-light break-all">
+                                            {truncateUserId(normalizedRecipientForHint)}
+                                        </span>
+                                    </div>
+                                )}
                             </div>
 
                             {recipientId.trim() && (
                                 <div className="pt-2 space-y-1.5">
                                     {hasKnownSyncCapability ? (
-                                        <Button
-                                            type="button"
-                                            variant="primary"
-                                            disabled={isResolvingCard || isSendingViaPost || isExporting}
-                                            onClick={handleSendSigningRequestViaPost}
-                                            data-testid="send-signing-request-post-button"
-                                            className="w-full gap-2 text-xs font-bold py-3 rounded-xl shadow-sm"
-                                        >
-                                            {isSendingViaPost ? <RefreshCw size={14} className="animate-spin" /> : <UploadCloud size={14} />}
-                                            {isSendingViaPost ? t('voucher.signRequest.sendingViaPost') : t('voucher.signRequest.sendViaPostButton')}
-                                        </Button>
+                                        <>
+                                            {selectedSentEntry && (
+                                                <p
+                                                    data-testid="signing-request-already-sent-hint"
+                                                    className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5"
+                                                >
+                                                    {selectedSentEntry.channel === 'postbox'
+                                                        ? t('voucher.signRequest.alreadyRequestedHint', {
+                                                              age: formatSentAge(selectedSentEntry.sentAt, t),
+                                                              defaultValue: `Bereits über das Postfach angefragt (${formatSentAge(selectedSentEntry.sentAt, t)}). Erneutes Senden aktualisiert die Anfrage.`,
+                                                          })
+                                                        : t('voucher.signRequest.alreadyExportedHint', {
+                                                              age: formatSentAge(selectedSentEntry.sentAt, t),
+                                                              defaultValue: `Für diesen Kontakt wurde bereits eine Datei exportiert (${formatSentAge(selectedSentEntry.sentAt, t)}).`,
+                                                          })}
+                                                </p>
+                                            )}
+                                            <Button
+                                                type="button"
+                                                variant="primary"
+                                                disabled={isResolvingCard || isSendingViaPost || isExporting}
+                                                onClick={handleSendSigningRequestViaPost}
+                                                data-testid="send-signing-request-post-button"
+                                                className="w-full gap-2 text-xs font-bold py-3 rounded-xl shadow-sm"
+                                            >
+                                                {isSendingViaPost ? <RefreshCw size={14} className="animate-spin" /> : <UploadCloud size={14} />}
+                                                {isSendingViaPost
+                                                    ? t('voucher.signRequest.sendingViaPost')
+                                                    : selectedSentEntry?.channel === 'postbox'
+                                                    ? t('voucher.signRequest.resendViaPostButton', 'Erneut über Postfach senden')
+                                                    : t('voucher.signRequest.sendViaPostButton')}
+                                            </Button>
+                                        </>
                                     ) : (
                                         <p className="text-[11px] text-theme-light leading-snug px-1">
                                             {t('voucher.signRequest.sentViaPostZeroSyncs')}

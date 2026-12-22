@@ -1,5 +1,5 @@
 // src/components/transfer/SendView.tsx
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Shield, Edit3, AlertTriangle, RefreshCw, CreditCard } from 'lucide-react';
 import { Button } from '../ui/Button';
@@ -18,6 +18,7 @@ import { useSendTransfer } from './useSendTransfer';
 import { SendConfirmPanel } from './SendConfirmPanel';
 import { parseHumocoInput } from '../../utils/humocoUri';
 import { evaluateWalletSyncAlert } from '../../utils/walletSyncAlert';
+import { formatAmount, getDecimalFractionLength, sumExactDecimalStrings } from '../../utils/format';
 
 export interface SendViewProps {
     initialRecipientId?: string;
@@ -68,6 +69,31 @@ export function SendView({
 
     const showEmptyBalanceState =
         flow.isDataLoaded && flow.availableVouchers.length === 0 && !flow.courtesyRedeemMeta;
+    const availableAmountsByKey = useMemo(() => {
+        const grouped = new Map<string, { stdUuid: string; amounts: string[] }>();
+        for (const v of flow.availableVouchers) {
+            const statusKey =
+                typeof v.status === 'string'
+                    ? v.status.toLowerCase()
+                    : (Object.keys(v.status || {})[0] || '').toLowerCase();
+            if (statusKey !== 'active') continue;
+            const key = `${v.voucherStandardUuid}:${v.isTestVoucher}`;
+            const entry = grouped.get(key) ?? { stdUuid: v.voucherStandardUuid, amounts: [] };
+            entry.amounts.push(v.currentAmount);
+            grouped.set(key, entry);
+        }
+        const out: Record<string, string> = {};
+        for (const [k, { stdUuid, amounts }] of grouped.entries()) {
+            const sum = sumExactDecimalStrings(amounts);
+            const stdScale = flow.uuidToPrecisionMap.get(stdUuid) ?? 4;
+            const decimals = Math.min(
+                18,
+                Math.max(stdScale > 0 ? Math.min(stdScale, 2) : 0, getDecimalFractionLength(sum.exact, true)),
+            );
+            out[k] = formatAmount(sum.exact, decimals);
+        }
+        return out;
+    }, [flow.availableVouchers, flow.uuidToPrecisionMap]);
     const syncAlertSummary = evaluateWalletSyncAlert(flow.appConfig?.lifecycle, t);
 
     return (
@@ -180,6 +206,7 @@ export function SendView({
                     <AssetInventory
                         filteredVouchers={flow.filteredVouchers}
                         activeAssetClasses={flow.activeAssetClasses}
+                        availableAmountsByKey={availableAmountsByKey}
                         selectedStandardId={state.selectedStandardId}
                         selectedIsTest={state.selectedIsTest}
                         onStandardSelect={flow.handleStandardSelect}

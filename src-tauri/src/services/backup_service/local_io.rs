@@ -125,6 +125,29 @@ pub(crate) fn export_wallet_backup_file_impl(
     )
 }
 
+fn has_active_sync_backup(
+    state: &AppState,
+    service: &mut AppService,
+    pw: Option<&str>,
+) -> bool {
+    state
+        .get_or_load_security_policy(service, pw)
+        .ok()
+        .is_some_and(|sp| {
+            let has_own = state
+                .get_or_load_own_sync_descriptor(service, pw)
+                .ok()
+                .flatten()
+                .is_some_and(|d| !d.write_url.trim().is_empty());
+            sp.sync_backup_enabled
+                && super::sync_upload::has_authorized_sync_backup_target(
+                    &sp,
+                    has_own,
+                    state.is_sync_backup_all_targets_unauthorized(),
+                )
+        })
+}
+
 pub(crate) fn mark_wallet_backup_exported_impl(
     password: Option<&str>,
     exported_seal_hash: Option<&str>,
@@ -143,11 +166,15 @@ pub(crate) fn mark_wallet_backup_exported_impl(
         (Some(recorded), Some(current)) => recorded != current,
         _ => false,
     };
+    let has_active_sync_backup = has_active_sync_backup(state, &mut service, pw);
     state
         .mutate_internal_lifecycle(&mut service, pw, |lc| {
             lc.last_backup_at = Some(Utc::now().to_rfc3339());
             lc.last_local_backup_seal_hash = recorded_hash.clone();
             lc.backup_dirty = still_dirty;
+            if !still_dirty && !has_active_sync_backup {
+                lc.critical_backup_pending = false;
+            }
         })
         .map_err(FrontendError::from)?;
     Ok(())
@@ -303,11 +330,15 @@ pub(crate) fn sync_wallet_backup_folder_with_standards_impl(
     }
 
     let synced_seal_hash = current_seal_hash(&service);
+    let has_active_sync = has_active_sync_backup(state, &mut service, password);
     state
         .mutate_internal_lifecycle(&mut service, password, |lc| {
             lc.last_backup_at = Some(summary.timestamp.clone());
             lc.last_local_backup_seal_hash = synced_seal_hash.clone();
             lc.backup_dirty = false;
+            if !has_active_sync {
+                lc.critical_backup_pending = false;
+            }
         })
         .map_err(FrontendError::from)?;
 

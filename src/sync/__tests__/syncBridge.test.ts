@@ -57,6 +57,7 @@ describe('syncBridge (H10 thin backend coordinator bridge)', () => {
           localBackup: false,
           syncBackup: false,
           syncBackupForce: false,
+          deferredBackup: false,
           post: true,
           market: true,
           marketForceUpload: false,
@@ -75,8 +76,10 @@ describe('syncBridge (H10 thin backend coordinator bridge)', () => {
   it('afterWalletMutation notifies backend coordinator, UI events, and syncMembers without member timers', async () => {
     const contactsSpy = vi.fn();
     const wotSpy = vi.fn();
+    const backupSpy = vi.fn();
     window.addEventListener(APP_EVENTS.CONTACTS_UPDATED, contactsSpy);
     window.addEventListener(APP_EVENTS.WOT_UPDATED, wotSpy);
+    window.addEventListener(APP_EVENTS.BACKUP_UPDATED, backupSpy);
 
     try {
       afterWalletMutation(null, {
@@ -93,6 +96,7 @@ describe('syncBridge (H10 thin backend coordinator bridge)', () => {
           localBackup: true,
           syncBackup: true,
           syncBackupForce: true,
+          deferredBackup: false,
           post: false,
           market: true,
           marketForceUpload: true,
@@ -101,14 +105,17 @@ describe('syncBridge (H10 thin backend coordinator bridge)', () => {
       });
       expect(contactsSpy).toHaveBeenCalledTimes(1);
       expect(wotSpy).toHaveBeenCalledTimes(1);
+      expect(backupSpy).toHaveBeenCalledTimes(1);
 
       vi.mocked(invoke).mockClear();
-      afterWalletMutation();
+      afterWalletMutation(null, { deferredBackup: true });
       expect(contactsSpy).toHaveBeenCalledTimes(1);
       expect(wotSpy).toHaveBeenCalledTimes(1);
+      expect(backupSpy).toHaveBeenCalledTimes(1);
     } finally {
       window.removeEventListener(APP_EVENTS.CONTACTS_UPDATED, contactsSpy);
       window.removeEventListener(APP_EVENTS.WOT_UPDATED, wotSpy);
+      window.removeEventListener(APP_EVENTS.BACKUP_UPDATED, backupSpy);
     }
   });
 

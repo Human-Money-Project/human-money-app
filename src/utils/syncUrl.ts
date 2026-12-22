@@ -53,3 +53,13 @@ export function formatShortSyncUrl(rawUrl: string): string {
         return trimmed.replace(/\/sync\.php\/?$/i, '');
     }
 }
+
+/**
+ * Formats a sync URL for compact UI display by omitting `/sync.php`, leading `https://`,
+ * and leading `www.` while keeping insecure `http://` visible. Do not use for share links.
+ */
+export function formatDisplaySyncUrl(rawUrl: string): string {
+    const short = formatShortSyncUrl(rawUrl);
+    if (!short) return '';
+    return short.replace(/^https:\/\//i, '').replace(/^www\./i, '');
+}

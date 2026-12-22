@@ -31,6 +31,27 @@ pub struct FrontendPendingSignRequest {
     pub created_at: u64,
     pub reply_syncs: Vec<FrontendSyncDescriptor>,
     pub container_bytes: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voucher_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SentSignRequestEntry {
+    pub sent_at: u64,
+    pub channel: String, // "postbox" | "file"
+}
+
+/// Bounded local cache (`StorageTier::Cache`): `voucher_id -> recipient_did -> SentSignRequestEntry`.
+pub type SentSignRequestsMap =
+    std::collections::BTreeMap<String, std::collections::BTreeMap<String, SentSignRequestEntry>>;
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendSentSignRequestDto {
+    pub recipient_did: String,
+    pub sent_at: u64,
+    pub channel: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

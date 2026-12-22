@@ -22,7 +22,7 @@ import {
   extractPeerUri,
   isValidUserIdFormat,
 } from '../humocoUri';
-import { formatShortSyncUrl, isSyncListJsonUrl } from '../syncUrl';
+import { formatDisplaySyncUrl, formatShortSyncUrl, isSyncListJsonUrl } from '../syncUrl';
 
 describe('humocoUri Utilities', () => {
   const sampleDid = 'did:key:z6MkuT52y5aBqB9R5e6v18c8P4h5M8Z7v';
@@ -567,6 +567,16 @@ describe('humocoUri Utilities', () => {
       expect(formatShortSyncUrl('https://sync.example.org/sync.php')).toBe('https://sync.example.org');
       expect(formatShortSyncUrl('https://sync.example.org/team/sync.php')).toBe('https://sync.example.org/team');
       expect(formatShortSyncUrl('https://verein.de/sync-list.json')).toBe('https://verein.de/sync-list.json');
+
+      expect(formatDisplaySyncUrl('https://www.hmsync.menschlich-miteinander.org/sync.php')).toBe(
+        'hmsync.menschlich-miteinander.org',
+      );
+      expect(formatDisplaySyncUrl('https://sync.example.org/team/sync.php')).toBe(
+        'sync.example.org/team',
+      );
+      expect(formatDisplaySyncUrl('http://127.0.0.1:18081/sync.php')).toBe(
+        'http://127.0.0.1:18081',
+      );
 
       const serverLink = buildSyncShareUri('https://sync.example.org/sync.php');
       expect(serverLink).toBe('humoco://sync?url=https%3A%2F%2Fsync.example.org');

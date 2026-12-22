@@ -33,6 +33,7 @@ vi.mock('../../../services/voucherService', () => ({
 vi.mock('../../../services/postService', () => ({
   postService: {
     sendSigningRequestViaPost: vi.fn(),
+    getSentSignRequests: vi.fn().mockResolvedValue([]),
   },
 }));
 
@@ -454,5 +455,56 @@ describe('ExportSigningRequestModal', () => {
     });
 
     expect(screen.queryByTestId('signing-request-post-success')).not.toBeInTheDocument();
+  });
+
+  it('shows send-via-post label after file-only export, resend after postbox send, and recipient name preview with short DID', async () => {
+    vi.mocked(postService.getSentSignRequests).mockResolvedValueOnce([
+      { recipientDid: 'did:key:z6MkFileOnly123456', sentAt: Math.floor(Date.now() / 1000), channel: 'file' },
+      { recipientDid: 'did:key:z6MkPostSent123456', sentAt: Math.floor(Date.now() / 1000), channel: 'postbox' },
+    ]);
+
+    render(
+      <ExportSigningRequestModal
+        isOpen={true}
+        voucherId="v-btn-label"
+        onClose={vi.fn()}
+        config={null}
+        protectAction={async (fn) => fn(null)}
+        onConfigRefresh={vi.fn()}
+        contacts={[
+          {
+            did: 'did:key:z6MkFileOnly123456',
+            profile: { id: 'did:key:z6MkFileOnly123456', firstName: 'Bob', lastName: 'Bauer' },
+            tags: [],
+            addedAt: '',
+            syncs: [],
+          },
+        ]}
+      />,
+    );
+
+    const input = screen.getByPlaceholderText(en['voucher.export.pasteCardPlaceholder']);
+    fireEvent.change(input, { target: { value: 'did:key:z6MkFileOnly123456' } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('signing-request-already-sent-hint')).toHaveTextContent(
+        /already exported/i,
+      );
+    });
+    expect(screen.getByTestId('signing-request-recipient-preview')).toHaveTextContent('Bob Bauer');
+    expect(screen.getByTestId('signing-request-recipient-preview')).toHaveTextContent(/z6Mk.*123456/);
+    expect(screen.getByTestId('send-signing-request-post-button')).toHaveTextContent(
+      en['voucher.signRequest.sendViaPostButton'],
+    );
+    expect(screen.getByTestId('send-signing-request-post-button')).not.toHaveTextContent(
+      en['voucher.signRequest.resendViaPostButton'],
+    );
+
+    fireEvent.change(input, { target: { value: 'did:key:z6MkPostSent123456' } });
+    await waitFor(() => {
+      expect(screen.getByTestId('send-signing-request-post-button')).toHaveTextContent(
+        en['voucher.signRequest.resendViaPostButton'],
+      );
+    });
   });
 });

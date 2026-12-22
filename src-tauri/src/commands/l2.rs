@@ -383,7 +383,7 @@ pub async fn create_guarantor_claim_bundle(
     password: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<FrontendClaimBundleDto, FrontendError> {
-    create_guarantor_claim_bundle_impl(
+    let res = create_guarantor_claim_bundle_impl(
         Some(&app),
         local_instance_id,
         guarantor_id,
@@ -394,7 +394,9 @@ pub async fn create_guarantor_claim_bundle(
         password,
         &state,
     )
-    .await
+    .await?;
+    crate::services::backup_service::mark_critical_backup_pending_in_state(&state);
+    Ok(res)
 }
 
 #[cfg(test)]

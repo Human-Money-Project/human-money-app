@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { invokeMock, triggerAutoBackupMock } = vi.hoisted(() => ({
+const { invokeMock, triggerAutoBackupMock, triggerDeferredBackupMock } = vi.hoisted(() => ({
     invokeMock: vi.fn(),
     triggerAutoBackupMock: vi.fn(),
+    triggerDeferredBackupMock: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -14,6 +15,7 @@ vi.mock("../../sync/syncBridge", async (importOriginal) => {
     return {
         ...actual,
         triggerAutoBackup: triggerAutoBackupMock,
+        triggerDeferredBackup: triggerDeferredBackupMock,
     };
 });
 
@@ -25,6 +27,7 @@ describe("postService notice & inbox event dispatch", () => {
     beforeEach(() => {
         invokeMock.mockReset();
         triggerAutoBackupMock.mockReset();
+        triggerDeferredBackupMock.mockReset();
     });
 
     afterEach(() => {
@@ -88,7 +91,8 @@ describe("postService notice & inbox event dispatch", () => {
                 password: "pw",
             });
             expect(onInbox).toHaveBeenCalledTimes(1);
-            expect(triggerAutoBackupMock).toHaveBeenCalledTimes(1);
+            expect(triggerDeferredBackupMock).toHaveBeenCalledTimes(1);
+            expect(triggerAutoBackupMock).not.toHaveBeenCalled();
         } finally {
             window.removeEventListener(APP_EVENTS.POST_INBOX_UPDATED, onInbox);
         }

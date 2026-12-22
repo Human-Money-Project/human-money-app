@@ -173,10 +173,16 @@ pub(crate) fn are_dids_equal(a: &str, b: &str) -> bool {
 }
 
 /// Built-in voucher standard TOMLs embedded directly in the binary (works identically on Desktop & Android).
-pub(crate) const BUNDLED_VOUCHER_STANDARD_ENTRIES: &[(&str, &str)] = &[(
-    "freetaler_v1",
-    include_str!("../../../voucher_standards/freetaler_v1/standard.toml"),
-)];
+pub(crate) const BUNDLED_VOUCHER_STANDARD_ENTRIES: &[(&str, &str)] = &[
+    (
+        "freetaler_v1",
+        include_str!("../../../voucher_standards/freetaler_v1/standard.toml"),
+    ),
+    (
+        "freetalent_v1",
+        include_str!("../../../voucher_standards/freetalent_v1/standard.toml"),
+    ),
+];
 
 /// Single source of truth determining whether a bundled voucher standard should replace an
 /// installed/supplied definition with the same UUID:
@@ -1649,8 +1655,8 @@ mod tests {
     fn test_app_builtin_standard_tomls_match_core_bytes_and_parse_v1() {
         assert_eq!(
             BUNDLED_VOUCHER_STANDARD_ENTRIES.len(),
-            1,
-            "App must only bundle the neutral freetaler_v1 test standard"
+            2,
+            "App must bundle the neutral freetaler_v1 and freetalent_v1 test standards"
         );
         let (slug, app_freetaler) = BUNDLED_VOUCHER_STANDARD_ENTRIES[0];
         assert_eq!(slug, "freetaler_v1");
@@ -1658,6 +1664,21 @@ mod tests {
             app_freetaler,
             human_money_core::BUILTIN_FREETALER_V1_TOML,
             "App freetaler_v1/standard.toml must stay byte-identical to Core"
+        );
+        let (talent_slug, app_freetalent) = BUNDLED_VOUCHER_STANDARD_ENTRIES[1];
+        assert_eq!(talent_slug, "freetalent_v1");
+        assert_eq!(
+            app_freetalent,
+            human_money_core::BUILTIN_FREETALENT_V1_TOML,
+            "App freetalent_v1/standard.toml must stay byte-identical to Core"
+        );
+        let (freetalent_def, _) = VoucherStandardDefinition::from_toml(app_freetalent)
+            .expect("bundled freetalent_v1 TOML must verify cleanly");
+        assert!(freetalent_def.immutable.features.test_only);
+        assert_eq!(freetalent_def.immutable.blueprint.unit, "Talent");
+        assert_eq!(
+            freetalent_def.immutable.issuance.validity_duration_range,
+            vec!["P7D".to_string(), "P3M".to_string()]
         );
         let (freetaler_def, _) = VoucherStandardDefinition::from_toml(app_freetaler)
             .expect("bundled freetaler_v1 TOML must verify cleanly");

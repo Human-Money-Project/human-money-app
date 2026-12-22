@@ -24,6 +24,7 @@ export function StandardsManager() {
     const [error, setError] = useState('');
     const [successMsg, setSuccessMsg] = useState('');
     const [lastImportedId, setLastImportedId] = useState<string | null>(null);
+    const [searchQuery, setSearchQuery] = useState('');
 
     // Modal States
     const [detailsTarget, setDetailsTarget] = useState<VoucherStandardInfo | null>(null);
@@ -94,7 +95,7 @@ export function StandardsManager() {
         return () => {
             active = false;
         };
-    }, [t]);
+    }, []);
 
     const handleImportClick = async () => {
         setError('');
@@ -148,11 +149,15 @@ export function StandardsManager() {
             setSuccessMsg(t('standards.deleteSuccess', { name: deleteTarget.displayName, defaultValue: `Standard '${deleteTarget.displayName}' wurde gelöscht.` }));
             await loadStandards();
         } catch (e) {
-            const translated = translateError(e, t);
-            if (translated.includes("in use") || translated.includes("VoucherStandardInUse") || translated.includes("still in use")) {
+            if (isBackendError(e) && e.code === 'standards.inUseError') {
                 setError(t('standards.inUseError'));
             } else {
-                setError(translated);
+                const translated = translateError(e, t);
+                if (translated.includes("in use") || translated.includes("VoucherStandardInUse") || translated.includes("still in use")) {
+                    setError(t('standards.inUseError'));
+                } else {
+                    setError(translated);
+                }
             }
         } finally {
             setIsDeleting(false);
@@ -209,8 +214,114 @@ export function StandardsManager() {
                     <p className="text-sm font-bold text-theme-secondary">{t('standards.noStandardsFound', 'Keine Gutschein-Standards gefunden.')}</p>
                 </div>
             ) : (
+                <div className="space-y-4">
+                    {standards.length > 4 && (
+                        <input
+                            type="search"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder={t('common.searchPlaceholder', 'Suchen...')}
+                            aria-label={t('common.searchPlaceholder', 'Suchen...')}
+                            className="w-full sm:max-w-xs px-3.5 py-2 rounded-xl border border-theme-subtle bg-white text-xs font-medium text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/20"
+                        />
+                    )}
+                    {(() => {
+                        const q = searchQuery.trim().toLowerCase();
+                        const visibleStandards = q
+                            ? standards.filter(
+                                  (s) =>
+                                      s.displayName.toLowerCase().includes(q) ||
+                                      s.id.toLowerCase().includes(q),
+                              )
+                            : standards;
+                        const isCompactList = standards.length > 4;
+                        if (isCompactList) {
+                            if (visibleStandards.length === 0) {
+                                return (
+                                    <p className="py-8 text-center text-sm font-medium text-theme-light bg-white/60 rounded-2xl border border-theme-subtle">
+                                        {t('standards.noStandardsFound', 'Keine Gutschein-Standards gefunden.')}
+                                    </p>
+                                );
+                            }
+                            return (
+                                <div className="divide-y divide-theme-subtle/60 bg-white rounded-2xl border border-theme-subtle overflow-hidden">
+                                    {visibleStandards.map((std) => {
+                                        const def = definitionsMap[std.id];
+                                        const unit = def?.immutable?.blueprint?.unit;
+                                        const revision = def?.mutable?.revision;
+                                        const isTestOnly = def?.immutable?.features?.testOnly;
+                                        return (
+                                            <div
+                                                key={std.id}
+                                                className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-bg-app/40 transition-colors"
+                                            >
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setDetailsTarget(std)}
+                                                    className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                                                >
+                                                    <ShieldCheck size={18} className="text-theme-primary shrink-0" />
+                                                    <div className="min-w-0">
+                                                        <p className="text-sm font-bold text-theme-primary truncate">
+                                                            {std.displayName}
+                                                        </p>
+                                                        <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                                                            {unit && (
+                                                                <span className="text-[10px] font-bold uppercase bg-emerald-500/10 text-emerald-700 px-2 py-0.5 rounded-full">
+                                                                    {unit}
+                                                                </span>
+                                                            )}
+                                                            {isTestOnly && (
+                                                                <span className="text-[10px] font-bold uppercase bg-amber-500/10 text-amber-800 px-2 py-0.5 rounded-full">
+                                                                    {t('voucher.mode.test')}
+                                                                </span>
+                                                            )}
+                                                            {revision !== undefined && (
+                                                                <span className="text-[10px] font-bold bg-slate-500/10 text-theme-secondary px-2 py-0.5 rounded-full">
+                                                                    v{revision}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                </button>
+                                                <div className="flex items-center gap-1.5 shrink-0">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setDetailsTarget(std)}
+                                                        className="p-2.5 rounded-lg border border-theme-subtle text-theme-secondary hover:bg-bg-app cursor-pointer"
+                                                        title={t('standards.detailsButton')}
+                                                        aria-label={t('standards.detailsButton')}
+                                                    >
+                                                        <Eye size={14} />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setExportTarget({ id: std.id, name: std.displayName })}
+                                                        className="p-2.5 rounded-lg border border-theme-subtle text-theme-secondary hover:bg-bg-app cursor-pointer"
+                                                        title={t('standards.export')}
+                                                        aria-label={t('standards.export')}
+                                                    >
+                                                        <Download size={14} />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setDeleteTarget(std)}
+                                                        className="p-2.5 rounded-lg border border-rose-200 text-rose-500 hover:bg-rose-50 cursor-pointer"
+                                                        title={t('standards.delete')}
+                                                        aria-label={t('standards.delete')}
+                                                    >
+                                                        <Trash2 size={14} />
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            );
+                        }
+                        return (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    {standards.map((std) => {
+                    {visibleStandards.map((std) => {
                         const def = definitionsMap[std.id];
                         const previewDesc = formatStandardPreviewText(
                             resolveStandardLocale(def, i18n.language)?.description,
@@ -225,8 +336,8 @@ export function StandardsManager() {
                                     className="space-y-3 cursor-pointer group"
                                     onClick={() => setDetailsTarget(std)}
                                 >
-                                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
-                                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                                    <div className="flex flex-col gap-2.5">
+                                        <div className="flex items-center gap-3 min-w-0">
                                             <div className="p-3 bg-theme-primary/10 text-theme-primary rounded-2xl group-hover:scale-105 transition-transform shrink-0">
                                                 <ShieldCheck size={24} />
                                             </div>
@@ -235,13 +346,13 @@ export function StandardsManager() {
                                                     {std.displayName}
                                                 </h4>
                                                 <Advanced>
-                                                    <p className="text-[10px] font-mono text-theme-light truncate max-w-[180px]">
+                                                    <p className="text-[10px] font-mono text-theme-light truncate">
                                                         {std.id}
                                                     </p>
                                                 </Advanced>
                                             </div>
                                         </div>
-                                        <div className="flex items-center gap-1.5 flex-wrap sm:justify-end min-w-0">
+                                        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                                             {unit && (
                                                 <span className="text-[10px] font-black uppercase tracking-wider bg-emerald-500/10 text-emerald-700 px-2.5 py-1 rounded-full border border-emerald-500/20">
                                                     {unit}
@@ -302,6 +413,9 @@ export function StandardsManager() {
                             </Card>
                         );
                     })}
+                </div>
+                        );
+                    })()}
                 </div>
             )}
 

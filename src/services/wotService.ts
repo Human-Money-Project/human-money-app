@@ -25,7 +25,7 @@ export const wotService = {
             maxHops,
             password: password ?? null,
         });
-        afterWalletMutation(password, { wotUpdated: true });
+        afterWalletMutation(password, { wotUpdated: true, deferredBackup: true });
         return result;
     },
 
@@ -44,7 +44,7 @@ export const wotService = {
             containerPassword: args.containerPassword,
             password: args.password,
         });
-        afterWalletMutation(args.password, { wotUpdated: true, contactsUpdated: true });
+        afterWalletMutation(args.password, { wotUpdated: true, contactsUpdated: true, deferredBackup: true });
         return result;
     },
 
@@ -62,7 +62,7 @@ export const wotService = {
             level,
             password: password ?? null,
         });
-        afterWalletMutation(password, { wotUpdated: true });
+        afterWalletMutation(password, { wotUpdated: true, deferredBackup: true });
         return result;
     },
 
@@ -74,7 +74,7 @@ export const wotService = {
             issuerDid,
             password: password ?? null,
         });
-        afterWalletMutation(password, { wotUpdated: true });
+        afterWalletMutation(password, { wotUpdated: true, deferredBackup: true });
         return result;
     },
 
@@ -86,7 +86,7 @@ export const wotService = {
             issuerDid,
             password: password ?? null,
         });
-        afterWalletMutation(password, { wotUpdated: true });
+        afterWalletMutation(password, { wotUpdated: true, deferredBackup: true });
         return result;
     },
 

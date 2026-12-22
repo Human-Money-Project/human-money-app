@@ -1,5 +1,5 @@
 // src/components/marketplace/AdEditorModal.tsx
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Tag, HandHeart, Search, Calendar, Upload, Trash2 } from 'lucide-react';
 import { AD_CATEGORIES, AD_CATEGORY_LABEL_KEYS, Ad, AdCategory, AdKind, FrontendAdInput, FrontendMyAd } from '../../types';
@@ -24,14 +24,19 @@ import {
     toEventTimeInputValue,
 } from '../../utils/adEventFormat';
 import { isFreePricingLabel } from '../../utils/adPricing';
+import { useStandardUnits } from '../../hooks/useStandardUnits';
 
-type PriceMode = 'none' | 'free' | 'negotiable' | 'freetaler' | 'freetext';
+type PriceMode = 'none' | 'free' | 'negotiable' | 'standard' | 'freetext';
 
-const parsePricingPreset = (raw?: string | null): { mode: PriceMode; amount: string; customText: string } => {
+const parsePricingPreset = (
+    raw?: string | null,
+    knownStandardNames: string[] = [],
+): { mode: PriceMode; amount: string; customText: string; standardName: string } => {
+    const fallbackStd = knownStandardNames[0] || 'FreeTaler';
     const trimmed = (raw || '').trim();
-    if (!trimmed) return { mode: 'none', amount: '', customText: '' };
+    if (!trimmed) return { mode: 'none', amount: '', customText: '', standardName: fallbackStd };
     if (isFreePricingLabel(trimmed)) {
-        return { mode: 'free', amount: '', customText: '' };
+        return { mode: 'free', amount: '', customText: '', standardName: fallbackStd };
     }
     const lower = trimmed.toLowerCase();
     if (
@@ -41,13 +46,20 @@ const parsePricingPreset = (raw?: string | null): { mode: PriceMode; amount: str
         lower === 'a convenir' ||
         lower === 'trattabile'
     ) {
-        return { mode: 'negotiable', amount: '', customText: '' };
+        return { mode: 'negotiable', amount: '', customText: '', standardName: fallbackStd };
     }
-    const ftMatch = trimmed.match(/^([0-9]+(?:[.,][0-9]+)?)\s*FreeTaler$/i);
-    if (ftMatch) {
-        return { mode: 'freetaler', amount: ftMatch[1], customText: '' };
+    const candidates = Array.from(new Set([...knownStandardNames, 'FreeTaler'])).sort(
+        (a, b) => b.length - a.length,
+    );
+    for (const stdName of candidates) {
+        const escaped = stdName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = new RegExp(`^([0-9]+(?:[.,][0-9]+)?)\\s*${escaped}$`, 'i');
+        const match = trimmed.match(re);
+        if (match) {
+            return { mode: 'standard', amount: match[1], customText: '', standardName: stdName };
+        }
     }
-    return { mode: 'freetext', amount: '', customText: trimmed };
+    return { mode: 'freetext', amount: '', customText: trimmed, standardName: fallbackStd };
 };
 
 export interface AdEditorModalProps {
@@ -92,10 +104,22 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
     const [kind, setKind] = useState<AdKind>('offer');
     const [category, setCategory] = useState<AdCategory>('other');
     const [title, setTitle] = useState('');
+    const { standards: installedStandards } = useStandardUnits();
+    const availablePriceStandards = useMemo(
+        () =>
+            Array.from(
+                new Set(installedStandards.map((s) => s.name || s.displayName).filter(Boolean)),
+            ),
+        [installedStandards],
+    );
+    const priceStandardOptions =
+        availablePriceStandards.length > 0 ? availablePriceStandards : ['FreeTaler'];
+    const hasUserEditedPriceRef = useRef(false);
     const [text, setText] = useState('');
     const [pricing, setPricing] = useState('');
     const [priceMode, setPriceMode] = useState<PriceMode>('none');
     const [priceAmount, setPriceAmount] = useState('');
+    const [priceStandardName, setPriceStandardName] = useState('FreeTaler');
     const [durationDays, setDurationDays] = useState<number>(90);
     const [eventDate, setEventDate] = useState('');
     const [eventTime, setEventTime] = useState('');
@@ -138,7 +162,8 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
         setImagePreviewUri(null);
 
         if (isOpen && targetAd) {
-            const parsed = parsePricingPreset(targetAd.pricing);
+            const parsed = parsePricingPreset(targetAd.pricing, availablePriceStandards);
+            setPriceStandardName(parsed.standardName);
             setKind(targetAd.kind);
             setCategory(targetAd.category ?? 'other');
             setTitle(targetAd.title);
@@ -181,10 +206,29 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
             setDurationDays(90);
             setEventDate('');
             setEventTime('');
-            setIsRemote(false);
+        setIsRemote(false);
         }
+        hasUserEditedPriceRef.current = false;
         setPublishNow(!targetAd && Boolean(cardPublished && !isLimitReached));
     }, [sessionKey, isOpen, targetAd, ownerDid, cardPublished, isLimitReached]);
+
+    useEffect(() => {
+        if (
+            !isOpen ||
+            !targetAd ||
+            hasUserEditedPriceRef.current ||
+            priceMode !== 'freetext' ||
+            availablePriceStandards.length === 0
+        ) {
+            return;
+        }
+        const parsed = parsePricingPreset(targetAd.pricing, availablePriceStandards);
+        if (parsed.mode === 'standard') {
+            setPriceMode('standard');
+            setPriceAmount(parsed.amount);
+            setPriceStandardName(parsed.standardName);
+        }
+    }, [isOpen, targetAd, priceMode, availablePriceStandards]);
 
     const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
@@ -587,6 +631,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                         <button
                             type="button"
                             onClick={() => {
+                                hasUserEditedPriceRef.current = true;
                                 if (priceMode === 'free') {
                                     setPriceMode('none');
                                     setPricing('');
@@ -608,6 +653,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                         <button
                             type="button"
                             onClick={() => {
+                                hasUserEditedPriceRef.current = true;
                                 if (priceMode === 'negotiable') {
                                     setPriceMode('none');
                                     setPricing('');
@@ -629,28 +675,36 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                         <button
                             type="button"
                             onClick={() => {
-                                if (priceMode === 'freetaler') {
+                                hasUserEditedPriceRef.current = true;
+                                if (priceMode === 'standard') {
                                     setPriceMode('none');
                                     setPriceAmount('');
                                     setPricing('');
                                 } else {
-                                    setPriceMode('freetaler');
+                                    const activeStd = priceStandardOptions.includes(priceStandardName)
+                                        ? priceStandardName
+                                        : priceStandardOptions[0];
+                                    setPriceStandardName(activeStd);
+                                    setPriceMode('standard');
                                     const amt = priceAmount.trim();
-                                    setPricing(amt ? `${amt} FreeTaler` : '');
+                                    setPricing(amt ? `${amt} ${activeStd}` : '');
                                 }
                             }}
                             className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                                priceMode === 'freetaler'
+                                priceMode === 'standard'
                                     ? 'bg-theme-primary text-white border-theme-primary'
                                     : 'bg-white text-theme-secondary border-theme-subtle hover:border-theme-primary/40'
                             }`}
                             data-testid="price-chip-freetaler"
                         >
-                            {t('marketplace.priceChipFreetaler', 'FreeTaler')}
+                            {priceStandardOptions.length > 1
+                                ? t('marketplace.priceChipStandard', 'Gutschein-Standard')
+                                : priceStandardOptions[0]}
                         </button>
                         <button
                             type="button"
                             onClick={() => {
+                                hasUserEditedPriceRef.current = true;
                                 if (priceMode === 'freetext') {
                                     setPriceMode('none');
                                     setPriceAmount('');
@@ -670,22 +724,43 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                         </button>
                     </div>
 
-                    {priceMode === 'freetaler' && (
-                        <div className="flex items-center gap-2">
+                    {priceMode === 'standard' && (
+                        <div className="flex items-center gap-2 flex-wrap">
                             <Input
                                 value={priceAmount}
                                 onChange={(e) => {
+                                    hasUserEditedPriceRef.current = true;
                                     const val = e.target.value;
                                     setPriceAmount(val);
-                                    setPricing(val.trim() ? `${val.trim()} FreeTaler` : '');
+                                    setPricing(val.trim() ? `${val.trim()} ${priceStandardName}` : '');
                                 }}
                                 placeholder={t('marketplace.adPriceAmountPlaceholder', 'z. B. 10')}
                                 className="max-w-[160px]"
                                 data-testid="ad-price-amount-input"
                             />
-                            <span className="text-xs font-bold text-theme-secondary">
-                                FreeTaler
-                            </span>
+                            {priceStandardOptions.length > 1 ? (
+                                <select
+                                    value={priceStandardName}
+                                    onChange={(e) => {
+                                        hasUserEditedPriceRef.current = true;
+                                        const nextStd = e.target.value;
+                                        setPriceStandardName(nextStd);
+                                        setPricing(priceAmount.trim() ? `${priceAmount.trim()} ${nextStd}` : '');
+                                    }}
+                                    className="px-3 py-2 rounded-xl border border-theme-subtle bg-white text-xs font-bold text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/20"
+                                    data-testid="ad-price-standard-select"
+                                >
+                                    {priceStandardOptions.map((stdName) => (
+                                        <option key={stdName} value={stdName}>
+                                            {stdName}
+                                        </option>
+                                    ))}
+                                </select>
+                            ) : (
+                                <span className="text-xs font-bold text-theme-secondary">
+                                    {priceStandardName}
+                                </span>
+                            )}
                         </div>
                     )}
 
@@ -695,6 +770,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                             <button
                                 type="button"
                                 onClick={() => {
+                                    hasUserEditedPriceRef.current = true;
                                     setPriceMode('none');
                                     setPriceAmount('');
                                     setPricing('');
@@ -713,6 +789,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                             <Input
                                 value={pricing}
                                 onChange={(e) => {
+                                    hasUserEditedPriceRef.current = true;
                                     setPriceMode('freetext');
                                     setPricing(e.target.value);
                                 }}

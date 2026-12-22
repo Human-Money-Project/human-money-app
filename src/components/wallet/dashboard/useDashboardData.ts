@@ -179,8 +179,8 @@ export function useDashboardData() {
             const countsByStandard: Record<string, number> = {};
             activeVoucherList.forEach((v: VoucherSummary) => {
                 if (v.voucherStandardUuid) {
-                    countsByStandard[v.voucherStandardUuid] =
-                        (countsByStandard[v.voucherStandardUuid] || 0) + 1;
+                    const key = `${v.voucherStandardUuid}:${v.displayCurrency}:${v.isTestVoucher ? 'test' : 'real'}`;
+                    countsByStandard[key] = (countsByStandard[key] || 0) + 1;
                 }
             });
             setVoucherCountsByStandard(countsByStandard);

@@ -150,6 +150,8 @@ pub struct FrontendAutoBackupStatusDto {
     pub has_unsaved_changes: bool,
     pub last_backup_at: Option<String>,
     pub backup_dirty: bool,
+    #[serde(default)]
+    pub critical_backup_pending: bool,
     pub sync_folder: Option<String>,
     pub changed_blobs: Option<usize>,
     pub sync_backup_enabled: bool,

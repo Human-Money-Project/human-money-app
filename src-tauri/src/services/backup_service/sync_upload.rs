@@ -177,6 +177,7 @@ pub fn compute_backup_status_dto(
         has_unsaved_changes,
         last_backup_at: lifecycle.last_backup_at.clone(),
         backup_dirty: lifecycle.backup_dirty,
+        critical_backup_pending: lifecycle.critical_backup_pending,
         sync_folder: folder_str,
         changed_blobs: None,
         sync_backup_enabled,
@@ -222,6 +223,22 @@ pub(crate) fn run_auto_backup_sync_impl(
     app: &tauri::AppHandle,
 ) -> Result<FrontendAutoBackupStatusDto, FrontendError> {
     run_auto_backup_sync_with_standards_impl(state, || collect_custom_standards(app))
+}
+
+pub fn mark_critical_backup_pending_in_state(state: &AppState) {
+    let Ok((session, resolved_pw)) =
+        state.authorize_and_begin_session_secret(crate::state::RequiredAccess::Unlocked, None)
+    else {
+        return;
+    };
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    let _ = state.mutate_internal_lifecycle_for_session(&session, pw, |lc| {
+        if lc.critical_backup_pending {
+            return false;
+        }
+        lc.critical_backup_pending = true;
+        true
+    });
 }
 
 pub(crate) fn run_auto_backup_sync_with_standards_impl(
@@ -333,11 +350,20 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
         match outcome {
             Ok(summary) => {
                 let synced_hash = super::local_io::current_seal_hash(service);
+                let has_active_sync_backup = security_policy.sync_backup_enabled
+                    && has_authorized_sync_backup_target(
+                        &security_policy,
+                        has_own_sync,
+                        all_sync_targets_unauthorized,
+                    );
                 let updated_lc = state
                     .mutate_internal_lifecycle(service, pw, |lc| {
                         lc.last_backup_at = Some(summary.timestamp.clone());
                         lc.last_local_backup_seal_hash = synced_hash.clone();
                         lc.backup_dirty = false;
+                        if !has_active_sync_backup {
+                            lc.critical_backup_pending = false;
+                        }
                     })
                     .ok();
                 let updated_pending = matches!(
@@ -1949,6 +1975,7 @@ fn commit_post_upload_backup_state(
         lc.last_sync_backup_at = Some(ts_clone);
         if clear_dirty {
             lc.backup_dirty = false;
+            lc.critical_backup_pending = false;
         }
         state
             .save_internal_lifecycle(service, lc, pw)

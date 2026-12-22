@@ -17,6 +17,7 @@ export interface ParsedStandardRecord {
     privacyMode: string | null;
     issuerName: string | null;
     defaultValidityDuration: string | null;
+    i18nUnits: Record<string, { unitSingular?: string; unitPlural?: string }>;
     raw: VoucherStandardInfo;
 }
 
@@ -101,6 +102,7 @@ export function parseStandardInfo(standard: VoucherStandardInfo): ParsedStandard
         privacyMode: null,
         issuerName: null,
         defaultValidityDuration: null,
+        i18nUnits: {},
         raw: standard,
     };
 
@@ -157,6 +159,18 @@ export function parseStandardInfo(standard: VoucherStandardInfo): ParsedStandard
         ) {
             if (key === 'default_validity_duration' || key === 'defaultValidityDuration') {
                 record.defaultValidityDuration = value;
+            }
+        }
+        if (section.startsWith('mutable.i18n.') && typeof value === 'string') {
+            const langTag = section.slice('mutable.i18n.'.length).trim().toLowerCase();
+            if (langTag && (key === 'unit_singular' || key === 'unitSingular' || key === 'unit_plural' || key === 'unitPlural')) {
+                const entry = record.i18nUnits[langTag] ?? {};
+                if (key === 'unit_singular' || key === 'unitSingular') {
+                    entry.unitSingular = value;
+                } else {
+                    entry.unitPlural = value;
+                }
+                record.i18nUnits[langTag] = entry;
             }
         }
     }

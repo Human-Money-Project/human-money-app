@@ -1,5 +1,5 @@
 // src/components/WalletView.tsx
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { voucherService } from "../../services/voucherService";
 import { logger } from "../../utils/log";
@@ -151,7 +151,13 @@ export function WalletView() {
 
     const allStatusNames = ['active', 'incomplete', 'pending_reconciliation', 'expired', 'archived', 'quarantined'];
     const availableStatuses = allStatusNames.filter(s => statusCounts[s] > 0 || statusFilters.includes(s));
-    const availableStandards = Array.from(new Set((vouchers || []).map(v => v?.displayStandardName).filter(Boolean))).sort() as string[];
+    const availableStandards = useMemo(
+        () =>
+            Array.from(
+                new Set((vouchers || []).map((v) => v?.displayStandardName).filter(Boolean)),
+            ).sort() as string[],
+        [vouchers],
+    );
     const activeEndorsementCount = (endorsementState.overview?.groups ?? []).reduce(
         (sum, g) => sum + g.givenActiveCount + g.receivedActiveCount,
         0,

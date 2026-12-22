@@ -968,6 +968,8 @@ pub fn run() {
             get_sync_overview_status,
             deposit_transfer_to_post,
             send_signing_request_via_post,
+            get_sent_sign_requests,
+            record_sent_sign_request,
             send_payment_request_via_post,
             send_resolution_endorsement_via_post,
             reply_detached_signature_via_post,
@@ -1009,6 +1011,49 @@ pub fn run() {
             download_verified_update,
         ])
         .on_window_event(|window, event| {
+            #[cfg(desktop)]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                use std::sync::atomic::{AtomicBool, Ordering};
+                static FLUSHING_CLOSE: AtomicBool = AtomicBool::new(false);
+                if !FLUSHING_CLOSE.swap(true, Ordering::SeqCst) {
+                    let app_handle = window.app_handle().clone();
+                    let state = app_handle.state::<AppState>();
+                    let needs_flush = state
+                        .service
+                        .try_lock()
+                        .ok()
+                        .and_then(|mut s| {
+                            let (has_local_auto, has_active_sync) =
+                                crate::services::sync_coordinator::resolve_auto_backup_targets(
+                                    &state, &mut s,
+                                );
+                            let is_online = state.sync_control_snapshot().is_online;
+                            if !has_local_auto && !(is_online && has_active_sync) {
+                                return Some(false);
+                            }
+                            state
+                                .get_or_load_internal_lifecycle(&mut s, None)
+                                .ok()
+                                .map(|lc| lc.critical_backup_pending || lc.backup_dirty)
+                        })
+                        .unwrap_or(false);
+                    if needs_flush {
+                        api.prevent_close();
+                        let win = window.clone();
+                        tauri::async_runtime::spawn(async move {
+                            crate::services::sync_coordinator::flush_critical_backup_best_effort(
+                                &app_handle,
+                                std::time::Duration::from_secs(2),
+                            )
+                            .await;
+                            let _ = win.close();
+                            FLUSHING_CLOSE.store(false, Ordering::SeqCst);
+                        });
+                        return;
+                    }
+                    FLUSHING_CLOSE.store(false, Ordering::SeqCst);
+                }
+            }
             if let tauri::WindowEvent::DragDrop(drag_event) = event {
                 let target_label = window.label();
                 match drag_event {

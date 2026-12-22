@@ -1552,9 +1552,153 @@ pub async fn deposit_transfer_to_post_impl(
 /// The `container_bytes` payload is already a signed, AEAD-encrypted Core `SecureContainer`
 /// (`SigningRequestBundle`) carrying the voucher together with its anchor manifest and
 /// delegations inside the ciphertext.
-pub async fn send_signing_request_via_post_impl(
+const SENT_SIGN_REQUEST_TTL_SECS: u64 = 30 * 86_400;
+const MAX_SENT_SIGN_REQUEST_VOUCHERS: usize = 200;
+const MAX_SENT_SIGN_REQUEST_VOUCHER_ID_LEN: usize = 128;
+const MAX_SENT_SIGN_REQUEST_RECIPIENTS_PER_VOUCHER: usize = 50;
+
+fn record_sent_sign_request_for_session(
+    voucher_id: &str,
+    recipient_did: &str,
+    channel: &str,
+    session: &crate::session::SessionToken,
+    pw: Option<&str>,
+    state: &AppState,
+) -> Result<(), FrontendError> {
+    let vid = voucher_id.trim();
+    if vid.is_empty() {
+        return Ok(());
+    }
+    if vid.len() > MAX_SENT_SIGN_REQUEST_VOUCHER_ID_LEN {
+        return Err(FrontendError::from("Invalid voucher ID".to_string()));
+    }
+    let validated_recipient = ValidatedUserId::parse(recipient_did).map_err(FrontendError::from)?;
+    let did = validated_recipient.as_str().to_string();
+    let ch = match channel {
+        "postbox" | "file" => channel.to_string(),
+        _ => {
+            return Err(FrontendError::from(
+                "Invalid signing request channel".to_string(),
+            ))
+        }
+    };
+    let now_secs = sync_client::current_unix_timestamp();
+    state.with_session_required(
+        session,
+        "Active wallet session changed before recording signing request",
+        |service| {
+            let mut map: crate::models::SentSignRequestsMap = crate::state::load_store_or_default(
+                service,
+                crate::state::STORE_SENT_SIGN_REQUESTS,
+                pw,
+            )
+            .map_err(FrontendError::from)?;
+            let cutoff = now_secs.saturating_sub(SENT_SIGN_REQUEST_TTL_SECS);
+            map.retain(|_, recipients| {
+                recipients.retain(|_, entry| entry.sent_at >= cutoff);
+                !recipients.is_empty()
+            });
+            while !map.contains_key(vid) && map.len() >= MAX_SENT_SIGN_REQUEST_VOUCHERS {
+                if let Some(oldest_key) = map
+                    .iter()
+                    .min_by_key(|(_, recs)| recs.values().map(|e| e.sent_at).max().unwrap_or(0))
+                    .map(|(k, _)| k.clone())
+                {
+                    map.remove(&oldest_key);
+                } else {
+                    break;
+                }
+            }
+            let entry_map = map.entry(vid.to_string()).or_default();
+            while !entry_map.contains_key(&did)
+                && entry_map.len() >= MAX_SENT_SIGN_REQUEST_RECIPIENTS_PER_VOUCHER
+            {
+                if let Some(oldest_rec) = entry_map
+                    .iter()
+                    .min_by_key(|(_, e)| e.sent_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    entry_map.remove(&oldest_rec);
+                } else {
+                    break;
+                }
+            }
+            entry_map.insert(
+                did,
+                crate::models::SentSignRequestEntry {
+                    sent_at: now_secs,
+                    channel: ch,
+                },
+            );
+            crate::state::save_store(service, crate::state::STORE_SENT_SIGN_REQUESTS, &map, pw)
+                .map_err(FrontendError::from)?;
+            Ok(())
+        },
+    )
+}
+
+/// Records a sent signing request in the bounded local `StorageTier::Cache` store.
+/// Never bumps `WalletSeal` and is excluded from backups.
+pub fn record_sent_sign_request_impl(
+    voucher_id: &str,
+    recipient_did: &str,
+    channel: &str,
+    password: Option<&str>,
+    state: &AppState,
+) -> Result<(), FrontendError> {
+    let vid = voucher_id.trim();
+    if vid.is_empty() {
+        return Ok(());
+    }
+    if vid.len() > MAX_SENT_SIGN_REQUEST_VOUCHER_ID_LEN {
+        return Err(FrontendError::from("Invalid voucher ID".to_string()));
+    }
+    let (session, resolved_pw) =
+        state.authorize_and_begin_session_secret(crate::state::RequiredAccess::DailyPay, password)?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    record_sent_sign_request_for_session(vid, recipient_did, channel, &session, pw, state)
+}
+
+/// Returns non-expired outgoing signing request records for a single `voucher_id`.
+pub fn get_sent_sign_requests_impl(
+    voucher_id: &str,
+    state: &AppState,
+) -> Result<Vec<crate::models::FrontendSentSignRequestDto>, FrontendError> {
+    let vid = voucher_id.trim();
+    if vid.is_empty() || vid.len() > MAX_SENT_SIGN_REQUEST_VOUCHER_ID_LEN {
+        return Ok(Vec::new());
+    }
+    let now_secs = sync_client::current_unix_timestamp();
+    let cutoff = now_secs.saturating_sub(SENT_SIGN_REQUEST_TTL_SECS);
+    let mut service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
+    let map: crate::models::SentSignRequestsMap = crate::state::load_store_or_default(
+        &mut service,
+        crate::state::STORE_SENT_SIGN_REQUESTS,
+        None,
+    )
+    .map_err(FrontendError::from)?;
+    let mut out: Vec<crate::models::FrontendSentSignRequestDto> = map
+        .get(vid)
+        .map(|recipients| {
+            recipients
+                .iter()
+                .filter(|(_, e)| e.sent_at >= cutoff)
+                .map(|(did, e)| crate::models::FrontendSentSignRequestDto {
+                    recipient_did: did.clone(),
+                    sent_at: e.sent_at,
+                    channel: e.channel.clone(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by_key(|r| std::cmp::Reverse(r.sent_at));
+    Ok(out)
+}
+
+pub async fn send_signing_request_via_post_with_tracking_impl(
     recipient_did: String,
     container_bytes: Vec<u8>,
+    voucher_id: Option<String>,
     password: Option<String>,
     state: &AppState,
 ) -> Result<FrontendPostDepositResult, FrontendError> {
@@ -1594,7 +1738,34 @@ pub async fn send_signing_request_via_post_impl(
         now_secs,
     )?;
 
-    persist_and_flush_post_box(state, &session, &baseline, &mut post_state, msg_id, pw).await
+    let res =
+        persist_and_flush_post_box(state, &session, &baseline, &mut post_state, msg_id, pw).await?;
+    if res.recipient_deposited_to > 0 {
+        if let Some(ref vid) = voucher_id {
+            if let Err(err) =
+                record_sent_sign_request_for_session(vid, &recipient_did, "postbox", &session, pw, state)
+            {
+                log::warn!("Failed to record sent signing request: {}", err.message);
+            }
+        }
+    }
+    Ok(res)
+}
+
+pub async fn send_signing_request_via_post_impl(
+    recipient_did: String,
+    container_bytes: Vec<u8>,
+    password: Option<String>,
+    state: &AppState,
+) -> Result<FrontendPostDepositResult, FrontendError> {
+    send_signing_request_via_post_with_tracking_impl(
+        recipient_did,
+        container_bytes,
+        None,
+        password,
+        state,
+    )
+    .await
 }
 
 /// Replies with a detached voucher signature container via Post and clears any matching request.

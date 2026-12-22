@@ -22,6 +22,7 @@ interface TransactionHistoryRowProps {
     onSaveBundle: (record: TransactionRecord) => void;
     onRedeposit: (bundleId: string) => void;
     onOpenContactDialog: (data: { did: string; name?: string }) => void;
+    onOpenVoucher?: (localInstanceId: string) => void;
 }
 
 export function TransactionHistoryRow({
@@ -40,6 +41,7 @@ export function TransactionHistoryRow({
     onSaveBundle,
     onRedeposit,
     onOpenContactDialog,
+    onOpenVoucher,
 }: TransactionHistoryRowProps) {
     const { t } = useTranslation();
     const isSent = record.direction === 'sent';
@@ -179,6 +181,7 @@ export function TransactionHistoryRow({
                     onSaveBundle={onSaveBundle}
                     onRedeposit={onRedeposit}
                     onOpenContactDialog={onOpenContactDialog}
+                    onOpenVoucher={onOpenVoucher}
                 />
             )}
         </div>

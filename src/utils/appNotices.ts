@@ -18,7 +18,10 @@ export function describeAppNotice(notice: FrontendAppNotice, t: TFunction): Desc
                 subtitle: t("common.noticePaymentDesc", "{{count}} neue Zahlung(en) empfangen", {
                     count: notice.importedPayments,
                 }),
-                target: { view: "wallet" },
+                target: {
+                    view: "transaction_history",
+                    ...(notice.bundleId ? { initialExpandedId: notice.bundleId } : {}),
+                },
             };
 
         case "message": {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { formatUtcCalendarDate } from '../format';
+import { formatSummary, formatUtcCalendarDate } from '../format';
 
 describe('formatUtcCalendarDate', () => {
   afterEach(() => {
@@ -28,5 +28,12 @@ describe('formatUtcCalendarDate', () => {
   it('returns Invalid Date for NaN numbers and invalid Date instances', () => {
     expect(formatUtcCalendarDate(Number.NaN)).toBe('Invalid Date');
     expect(formatUtcCalendarDate(new Date(Number.NaN))).toBe('Invalid Date');
+  });
+});
+
+describe('formatSummary', () => {
+  it('preserves exact unit label without hardcoded English plural suffix', () => {
+    expect(formatSummary(undefined, { Stunde: 3 })).toBe('3 Stunde');
+    expect(formatSummary(undefined, { Gutschein: 1 })).toBe('1 Gutschein');
   });
 });

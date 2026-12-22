@@ -127,13 +127,22 @@ export function resolveEventCounterpartyLabel(
     return 'Unknown';
 }
 
-export function formatWalletEventAmount(event: WalletEvent): string {
-    const { amount, displayCurrency } = event.bffData;
+export type FormatUnitFn = (
+    displayCurrency: string,
+    amount: string | number | null | undefined,
+    opts?: { standardUuid?: string | null; standardName?: string | null; isTestVoucher?: boolean },
+) => string;
+
+export function formatWalletEventAmount(event: WalletEvent, formatUnit?: FormatUnitFn): string {
+    const { amount, displayCurrency, isTestVoucher } = event.bffData;
     if (!displayCurrency) return '';
     const trimmed = String(amount ?? '').trim();
-    if (!trimmed) return displayCurrency;
+    const resolvedUnit = formatUnit
+        ? formatUnit(displayCurrency, trimmed || amount, { isTestVoucher })
+        : displayCurrency;
+    if (!trimmed) return resolvedUnit;
     const decimals = Math.min(18, getDecimalFractionLength(trimmed));
-    return `${formatAmount(trimmed, decimals)} ${displayCurrency}`;
+    return `${formatAmount(trimmed, decimals)} ${resolvedUnit}`;
 }
 
 /**
@@ -145,12 +154,13 @@ export function getWalletEventPresentation(
     context: 'dashboard' | 'history',
     translate: TranslateFn,
     resolveIdentity?: ResolveIdentityFn,
+    formatUnit?: FormatUnitFn,
 ): WalletEventPresentation {
     const kind = normalizeWalletEventKind(event.eventType);
     const direction = getWalletEventDirection(event);
     const { color, bgColor } = EVENT_STYLE_BY_KIND[kind];
     const counterparty = resolveEventCounterpartyLabel(event, resolveIdentity);
-    const amountDisplay = formatWalletEventAmount(event);
+    const amountDisplay = formatWalletEventAmount(event, formatUnit);
 
     let label: string;
     if (context === 'dashboard') {

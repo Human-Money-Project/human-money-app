@@ -203,22 +203,25 @@ export function summarizeSyncResults(
 
 export function dispatchPostSyncEvents(res: FrontendPostSyncResult | null | undefined): {
     hasBackupChanges: boolean;
+    hasCriticalBackupChanges: boolean;
 } {
     if (!res) {
-        return { hasBackupChanges: false };
+        return { hasBackupChanges: false, hasCriticalBackupChanges: false };
     }
-    const hasBackupChanges =
-        res.uploadedTo > 0 ||
+    const hasCriticalBackupChanges =
         res.importedPayments > 0 ||
         res.importedReceipts > 0 ||
         res.importedSignatures > 0 ||
+        (res.newTolerancePayments ?? 0) > 0;
+    const hasBackupChanges =
+        hasCriticalBackupChanges ||
+        res.uploadedTo > 0 ||
         res.newSignRequests > 0 ||
         res.newWotHandshakes > 0 ||
         (res.newPaymentRequests ?? 0) > 0 ||
         (res.importedWotLists ?? 0) > 0 ||
         res.newMessageThreads > 0 ||
         res.newThreadMessages > 0 ||
-        (res.newTolerancePayments ?? 0) > 0 ||
         (res.newUnsupportedMessages ?? 0) > 0;
     const hasInboxChanges =
         hasBackupChanges || (res.newNonContactPayments ?? 0) > 0 || res.prunedBoxes > 0;
@@ -233,7 +236,7 @@ export function dispatchPostSyncEvents(res: FrontendPostSyncResult | null | unde
     if (hasInboxChanges || res.polledSyncs > 0) {
         notifyAppNoticesUpdated();
     }
-    return { hasBackupChanges };
+    return { hasBackupChanges, hasCriticalBackupChanges };
 }
 
 export function dispatchMarketSyncEvents(res: FrontendMarketSyncResult | null | undefined): void {

@@ -123,7 +123,7 @@ describe('UserAvatar, NotificationBell and EventToastStack', () => {
         await waitFor(() => {
             expect(mockProtectAction).toHaveBeenCalled();
             expect(marketService.markAppNoticesRead).toHaveBeenCalledWith('n1', undefined);
-            expect(mockNavigate).toHaveBeenCalledWith({ view: 'wallet' });
+            expect(mockNavigate).toHaveBeenCalledWith({ view: 'transaction_history' });
         });
     });
 
@@ -343,7 +343,46 @@ describe('UserAvatar, NotificationBell and EventToastStack', () => {
         await waitFor(() => {
             expect(mockProtectAction).toHaveBeenCalled();
             expect(marketService.markAppNoticesRead).toHaveBeenCalledWith('n-toast-1', 'toast-pw');
-            expect(mockNavigate).toHaveBeenCalledWith({ view: 'wallet' });
+            expect(mockNavigate).toHaveBeenCalledWith({ view: 'transaction_history' });
+        });
+    });
+
+    it('routes payment notice with bundleId directly to expanded transaction_history entry', async () => {
+        const nowSecs = Math.floor(Date.now() / 1000);
+        vi.mocked(marketService.getAppNotices).mockResolvedValueOnce({
+            lastSyncAt: nowSecs - 30,
+            notices: [
+                {
+                    id: 'n-bundle-1',
+                    kind: 'payment',
+                    createdAt: nowSecs - 10,
+                    read: false,
+                    importedPayments: 1,
+                    importedReceipts: 0,
+                    importedSignatures: 0,
+                    newSignRequests: 0,
+                    newWotHandshakes: 0,
+                    newMessageThreads: 0,
+                    newThreadMessages: 0,
+                    importedCards: 0,
+                    newAds: 0,
+                    bundleId: 'bundle-deep-link-42',
+                },
+            ],
+        });
+        vi.mocked(marketService.markAppNoticesRead).mockResolvedValueOnce({
+            lastSyncAt: nowSecs - 30,
+            notices: [],
+        });
+
+        render(<NotificationBell />);
+        fireEvent.click(await screen.findByTestId('notification-bell-button'));
+        fireEvent.click(await screen.findByText('Zahlung über Sync empfangen'));
+        await waitFor(() => {
+            expect(mockNavigate).toHaveBeenCalledWith({
+                view: 'transaction_history',
+                initialExpandedId: 'bundle-deep-link-42',
+            });
         });
     });
 

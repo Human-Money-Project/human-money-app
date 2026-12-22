@@ -1,5 +1,5 @@
 // src/components/transfer/useTransactionHistory.ts
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { transferService } from '../../services/transferService';
 import { postService } from '../../services/postService';
@@ -38,12 +38,26 @@ export function useTransactionHistory(initialExpandedId?: string) {
     const [bundleFeedback, setBundleFeedback] = useState<Record<string, string>>({});
     const [isSavingBundle, setIsSavingBundle] = useState<string | null>(null);
     const [expandedId, setExpandedId] = useState<string | null>(initialExpandedId ?? null);
+    const resolvedInitialForRef = useRef<string | undefined>(undefined);
 
     useEffect(() => {
+        resolvedInitialForRef.current = undefined;
         if (initialExpandedId !== undefined) {
             setExpandedId(initialExpandedId);
         }
     }, [initialExpandedId]);
+
+    useEffect(() => {
+        if (!initialExpandedId || history.length === 0) return;
+        if (resolvedInitialForRef.current === initialExpandedId) return;
+        const match = history.find(
+            (record) => record.id === initialExpandedId || record.bundleId === initialExpandedId,
+        );
+        if (match) {
+            resolvedInitialForRef.current = initialExpandedId;
+            setExpandedId(match.id);
+        }
+    }, [initialExpandedId, history]);
     const [unacknowledgedPayments, setUnacknowledgedPayments] = useState<string[]>([]);
     const [isRedepositingId, setIsRedepositingId] = useState<string | null>(null);
     const [redepositFeedback, setRedepositFeedback] = useState<Record<string, string>>({});

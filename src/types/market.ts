@@ -453,6 +453,7 @@ export interface FrontendAppNotice {
     newAds: number;
     counterpartyName?: string | null;
     threadId?: string | null;
+    bundleId?: string | null;
 }
 
 export interface FrontendAppNoticesResponse {

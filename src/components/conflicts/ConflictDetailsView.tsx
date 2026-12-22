@@ -486,7 +486,7 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
 
             <div
                 data-testid="conflict-three-questions"
-                className="bg-bg-card rounded-lg border border-theme-subtle shadow-sm p-6 grid grid-cols-1 md:grid-cols-3 gap-4"
+                className="bg-white rounded-lg border border-theme-subtle shadow-sm p-6 grid grid-cols-1 md:grid-cols-3 gap-4"
             >
                 <div className="space-y-1">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-theme-primary">
@@ -516,7 +516,7 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
 
             <div data-testid="conflict-columns-row" className="flex flex-col md:flex-row gap-6">
                 <div className="flex-1 min-w-0 space-y-6">
-                    <div className="bg-bg-card-alternate rounded-lg border border-theme-subtle shadow-sm p-6">
+                    <div className="bg-slate-50 rounded-lg border border-theme-subtle shadow-sm p-6">
                         <div className="flex flex-wrap items-center justify-between gap-2 mb-4 border-b border-theme-subtle pb-2">
                             <h2 className="text-lg font-bold text-theme-primary">{t('conflict.offenderInfoTitle')}</h2>
                             <Advanced>
@@ -583,7 +583,7 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
                         </div>
                     </div>
 
-                    <div className="flex-1 min-w-0 bg-bg-card rounded-lg border border-theme-subtle shadow-sm p-6">
+                    <div className="flex-1 min-w-0 bg-white rounded-lg border border-theme-subtle shadow-sm p-6">
                         <h2 className="text-lg font-bold text-theme-primary mb-4 border-b border-theme-subtle pb-2">{t('conflict.metadataTitle')}</h2>
                         <div className="space-y-4">
                             <div className="grid grid-cols-2 gap-4">
@@ -631,7 +631,7 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
                 </div>
 
                 <Advanced>
-                    <div data-testid="conflict-evidence-section" className="bg-bg-card rounded-lg border border-theme-subtle shadow-sm p-6">
+                    <div data-testid="conflict-evidence-section" className="bg-white rounded-lg border border-theme-subtle shadow-sm p-6">
                         <h2 className="text-lg font-bold text-theme-primary mb-4 border-b border-theme-subtle pb-2">{t('conflict.evidenceTitle')}</h2>
                         <p className="text-xs text-theme-light mb-4">{t('conflict.evidenceDescription')}</p>
                         
@@ -668,7 +668,7 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
             {/* Subjective WoT Network Resolution Notes */}
             <div
                 data-testid="conflict-endorsements-section"
-                className="bg-bg-card rounded-lg border border-theme-subtle shadow-sm p-6 space-y-4"
+                className="bg-white rounded-lg border border-theme-subtle shadow-sm p-6 space-y-4"
             >
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-theme-subtle pb-3">
                     <div>
@@ -698,7 +698,7 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
                 {hasOwnEndorsement && (
                     <div
                         data-testid="conflict-send-via-post-bar"
-                        className="p-3.5 rounded-xl border border-theme-subtle bg-bg-card-alternate flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        className="p-3.5 rounded-xl border border-theme-subtle bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                     >
                         <div className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-center gap-2">
                             <span className="text-xs font-semibold text-theme-secondary shrink-0">
@@ -754,7 +754,7 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
                 {canEndorse && showEndorseForm && (
                     <div
                         data-testid="conflict-endorse-form"
-                        className="p-4 rounded-xl border border-theme-subtle bg-bg-card-alternate space-y-3"
+                        className="p-4 rounded-xl border border-theme-subtle bg-slate-50 space-y-3"
                     >
                         <p className="text-xs text-theme-secondary font-medium">
                             {t('conflict.signResolutionImmutableHint')}
@@ -839,7 +839,7 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
                                             ? 'bg-sky-50/50 border-sky-200'
                                             : hasPositiveWot && !res.wotTrust?.blockedByOffender
                                                 ? 'bg-emerald-50/40 border-emerald-200'
-                                                : 'bg-bg-card-alternate border-theme-subtle opacity-85'
+                                                : 'bg-slate-50 border-theme-subtle opacity-85'
                                     }`}
                                 >
                                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -901,7 +901,7 @@ export function ConflictDetailsView({ proofId, onBack }: ConflictDetailsViewProp
             {/* Manual Local Override (Always visible, subjective decision) */}
             <div
                 data-testid="conflict-local-override-section"
-                className="bg-bg-card rounded-lg border border-theme-subtle p-6 shadow-sm space-y-4"
+                className="bg-white rounded-lg border border-theme-subtle p-6 shadow-sm space-y-4"
             >
                 <div className="text-center space-y-2">
                     <h3 className="text-lg font-bold text-theme-primary">{t('conflict.resolutionTitle')}</h3>

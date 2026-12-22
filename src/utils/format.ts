@@ -85,7 +85,7 @@ export function formatSummary(
         return `${formatAmount(amount)} ${unit}`;
     });
     const c = Object.entries(countable || {}).map(([unit, total]) => {
-        return `${total} ${unit}${total > 1 ? 's' : ''}`;
+        return `${total} ${unit}`;
     });
     const all = [...s, ...c];
     return all.length > 0 ? all.join(', ') : '0.00';

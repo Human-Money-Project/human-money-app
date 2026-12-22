@@ -55,6 +55,7 @@ pub(crate) struct MessageNoticeTarget {
 #[derive(Default)]
 pub(crate) struct PostDispatchStats {
     pub imported_payments: usize,
+    pub last_payment_bundle_id: Option<String>,
     pub imported_receipts: usize,
     pub imported_signatures: usize,
     pub imported_resolutions: usize,
@@ -70,6 +71,17 @@ pub(crate) struct PostDispatchStats {
     pub pruned_boxes: usize,
     pub message_notice_targets: Vec<MessageNoticeTarget>,
     pub errors: Vec<String>,
+}
+
+impl PostDispatchStats {
+    pub(crate) fn record_imported_payment(&mut self, bundle_id: &str) {
+        if self.imported_payments == 0 && !bundle_id.trim().is_empty() {
+            self.last_payment_bundle_id = Some(bundle_id.to_string());
+        } else {
+            self.last_payment_bundle_id = None;
+        }
+        self.imported_payments += 1;
+    }
 }
 
 /// Borrowed context shared by all incoming Post payload handlers.
@@ -900,7 +912,7 @@ async fn handle_non_contact_transaction_bundle(
     };
 
     enum AutoCommitOutcome {
-        Committed(Box<StoredPostState>),
+        Committed(Box<StoredPostState>, String),
         CoreError(human_money_core::Error),
     }
 
@@ -940,22 +952,23 @@ async fn handle_non_contact_transaction_bundle(
                     result,
                     post_state: committed_post_state,
                 } => {
+                    let bundle_id = result.header.bundle_id.clone();
                     crate::services::transfer_service::apply_receive_companion_side_effects(
                         service,
                         ctx.state,
                         &result,
                         ctx.password,
                     );
-                    Ok(AutoCommitOutcome::Committed(committed_post_state))
+                    Ok(AutoCommitOutcome::Committed(committed_post_state, bundle_id))
                 }
                 PostBundleCommitResult::CoreError(e) => Ok(AutoCommitOutcome::CoreError(e)),
             });
 
     match commit_res {
-        Ok(Some(AutoCommitOutcome::Committed(committed_post_state))) => {
+        Ok(Some(AutoCommitOutcome::Committed(committed_post_state, bundle_id))) => {
             *post_state = *committed_post_state;
             *baseline_post_state = post_state.clone();
-            stats.imported_payments += 1;
+            stats.record_imported_payment(&bundle_id);
             PostDispatchOutcome::Handled
         }
         Ok(Some(AutoCommitOutcome::CoreError(e))) => {
@@ -1270,7 +1283,7 @@ async fn handle_transaction_bundle(
     let is_conflict = l2_evidence_owned.as_ref().is_some_and(|e| e.is_conflict);
 
     enum HandleCommitOutcome {
-        Committed(Box<StoredPostState>),
+        Committed(Box<StoredPostState>, String),
         CoreError(human_money_core::Error),
     }
 
@@ -1301,13 +1314,14 @@ async fn handle_transaction_bundle(
                     result,
                     post_state: committed_post_state,
                 } => {
+                    let bundle_id = result.header.bundle_id.clone();
                     crate::services::transfer_service::apply_receive_companion_side_effects(
                         service,
                         ctx.state,
                         &result,
                         ctx.password,
                     );
-                    Ok(HandleCommitOutcome::Committed(committed_post_state))
+                    Ok(HandleCommitOutcome::Committed(committed_post_state, bundle_id))
                 }
                 PostBundleCommitResult::CoreError(e) => Ok(HandleCommitOutcome::CoreError(e)),
             });
@@ -1329,10 +1343,10 @@ async fn handle_transaction_bundle(
     };
 
     match outcome {
-        HandleCommitOutcome::Committed(committed_post_state) => {
+        HandleCommitOutcome::Committed(committed_post_state, bundle_id) => {
             *post_state = *committed_post_state;
             *baseline_post_state = post_state.clone();
-            stats.imported_payments += 1;
+            stats.record_imported_payment(&bundle_id);
             if is_conflict {
                 if let Some(app_handle) = ctx.app {
                     use tauri::Emitter;
@@ -1425,7 +1439,7 @@ fn handle_voucher_for_signing(
         return PostDispatchOutcome::Handled;
     }
     enum SignRequestCheck {
-        Valid(bool),
+        Valid(bool, Option<String>),
         UnsupportedFuture(PostDispatchOutcome),
     }
     let check = match ctx.state.with_session(ctx.session, |service| {
@@ -1456,7 +1470,12 @@ fn handle_voucher_for_signing(
                         }
                     }
                 }
-                Ok(SignRequestCheck::Valid(valid))
+                let voucher_id = if valid && !bundle.voucher.voucher_id.trim().is_empty() {
+                    Some(bundle.voucher.voucher_id.clone())
+                } else {
+                    None
+                };
+                Ok(SignRequestCheck::Valid(valid, voucher_id))
             }
             Err(human_money_core::Error::UnsupportedFutureFormat {
                 component, found, ..
@@ -1471,16 +1490,16 @@ fn handle_voucher_for_signing(
                     ctx.sender_did,
                     e
                 );
-                Ok(SignRequestCheck::Valid(false))
+                Ok(SignRequestCheck::Valid(false, None))
             }
         }
     }) {
         Ok(Some(res)) => res,
         Ok(None) | Err(_) => return PostDispatchOutcome::RetryLater,
     };
-    let validated = match check {
+    let (validated, voucher_id) = match check {
         SignRequestCheck::UnsupportedFuture(outcome) => return outcome,
-        SignRequestCheck::Valid(v) => v,
+        SignRequestCheck::Valid(v, vid) => (v, vid),
     };
     if !validated {
         stats.errors.push(format!(
@@ -1489,19 +1508,32 @@ fn handle_voucher_for_signing(
         ));
         return PostDispatchOutcome::Handled;
     }
+    // Compute queue limits excluding any replaceable entry from the same sender for the same
+    // voucher_id BEFORE calling retain(), so a rejected replacement never destroys the valid one.
+    let is_replaceable = |r: &FrontendPendingSignRequest| -> bool {
+        voucher_id.as_deref().is_some_and(|vid| {
+            are_dids_equal(&r.sender_did, ctx.sender_did) && r.voucher_id.as_deref() == Some(vid)
+        })
+    };
     let sender_pending_count = post_state
         .pending_sign_requests
         .iter()
-        .filter(|r| are_dids_equal(&r.sender_did, ctx.sender_did))
+        .filter(|r| !is_replaceable(r) && are_dids_equal(&r.sender_did, ctx.sender_did))
         .count();
-    let current_bytes: usize = post_state
+    let retained_total_count = post_state
         .pending_sign_requests
         .iter()
+        .filter(|r| !is_replaceable(r))
+        .count();
+    let retained_bytes: usize = post_state
+        .pending_sign_requests
+        .iter()
+        .filter(|r| !is_replaceable(r))
         .map(|r| r.container_bytes.len())
         .sum();
     if sender_pending_count >= MAX_PENDING_SIGN_REQUESTS_PER_SENDER
-        || post_state.pending_sign_requests.len() >= MAX_PENDING_SIGN_REQUESTS
-        || current_bytes.saturating_add(ctx.envelope.container_bytes.len())
+        || retained_total_count >= MAX_PENDING_SIGN_REQUESTS
+        || retained_bytes.saturating_add(ctx.envelope.container_bytes.len())
             > MAX_PENDING_QUEUE_BYTES
     {
         stats.errors.push(
@@ -1509,6 +1541,9 @@ fn handle_voucher_for_signing(
                 .to_string(),
         );
         return PostDispatchOutcome::RetryLater;
+    }
+    if voucher_id.is_some() {
+        post_state.pending_sign_requests.retain(|r| !is_replaceable(r));
     }
     let (sender_name, _, _) =
         resolve_counterparty_info_for_session(ctx.state, ctx.session, ctx.sender_did, ctx.password);
@@ -1524,6 +1559,7 @@ fn handle_voucher_for_signing(
                 humoco_market::MAX_CARD_DROPS,
             ),
             container_bytes: ctx.envelope.container_bytes.clone(),
+            voucher_id,
         });
     stats.new_sign_requests += 1;
     queue_ack_receipt(ctx, post_state, None);
@@ -3585,5 +3621,135 @@ mod tests {
         assert!(super::is_standard_mismatch_error(&std_err));
         assert!(super::is_standard_mismatch_error(&uuid_err));
         assert!(!super::is_standard_mismatch_error(&unrelated));
+    }
+
+    #[tokio::test]
+    async fn todo_0118_handle_voucher_for_signing_preserves_existing_on_rejected_replacement() {
+        let base_dir_guard = TempDirGuard(temp_test_dir("handlers_todo_0118_replace"));
+        let password = "TestPassword123!";
+        let mut service = setup_test_app(&base_dir_guard.0, "Alice", ALICE_PHRASE, password);
+        service.unlock_session(password, 600).unwrap();
+
+        let creator_id = service
+            .with_wallet(|w| w.get_user_id().to_string())
+            .unwrap();
+        let mut v_data = human_money_core::test_utils::create_minuto_voucher_data(
+            human_money_core::models::profile::PublicProfile {
+                id: Some(creator_id.clone()),
+                ..Default::default()
+            },
+        );
+        v_data.validity_duration = Some("P3Y".to_string());
+        let voucher = service
+            .create_new_voucher(
+                human_money_core::BUILTIN_MINUTO_V1_TOML,
+                v_data,
+                Some(password),
+            )
+            .unwrap();
+        let voucher_id = voucher.voucher_id.clone();
+
+        let state = create_test_state(service);
+        let (session, my_identity, bytes) = {
+            let s = state.service.lock().unwrap();
+            let session = state.session_token_for_service(&s).unwrap();
+            let id = s.with_wallet_and_identity(|_, id| id.clone()).unwrap();
+            let bundle = human_money_core::models::signature::SigningRequestBundle {
+                schema_version: 1,
+                voucher,
+                anchor_manifest: None,
+                anchor_delegations_json: None,
+            };
+            let payload_bytes = serde_json::to_vec(&bundle).unwrap();
+            let container = human_money_core::models::secure_container::SecureContainer::seal(
+                &id,
+                &human_money_core::models::secure_container::ContainerConfig::TargetDid(
+                    creator_id.clone(),
+                    human_money_core::models::secure_container::PrivacyMode::TrialDecryption,
+                ),
+                &payload_bytes,
+                PayloadType::VoucherForSigning,
+            )
+            .unwrap();
+            (session, id, serde_json::to_vec(&container).unwrap())
+        };
+
+        let existing = FrontendPendingSignRequest {
+            msg_id: "msg-orig".to_string(),
+            sender_did: creator_id.clone(),
+            sender_name: Some("Alice".to_string()),
+            created_at: 1_750_000_000,
+            reply_syncs: Vec::new(),
+            container_bytes: vec![1u8; 64],
+            voucher_id: Some(voucher_id.clone()),
+        };
+        let filler_len = MAX_PENDING_QUEUE_BYTES - bytes.len() + 1;
+        let other = FrontendPendingSignRequest {
+            msg_id: "msg-other".to_string(),
+            sender_did: human_money_core::test_utils::ACTORS.bob.user_id.to_string(),
+            sender_name: Some("Bob".to_string()),
+            created_at: 1_750_000_000,
+            reply_syncs: Vec::new(),
+            container_bytes: vec![2u8; filler_len],
+            voucher_id: Some("other-voucher".to_string()),
+        };
+
+        let envelope = humoco_market::PostEnvelope {
+            msg_id: "msg-replacement".to_string(),
+            sender_did: creator_id.clone(),
+            recipient_did: creator_id.clone(),
+            created_at: 1_750_000_060,
+            reply_drops: Vec::new(),
+            reply_open_token_b64: None,
+            container_bytes: bytes,
+            sender_sig_b64: String::new(),
+        };
+        let tag16 = [19u8; 16];
+        let ctx = PostEnvelopeContext {
+            state: &state,
+            session: &session,
+            app: None,
+            extra_standards: None,
+            password: Some(password),
+            my_identity: &my_identity,
+            my_ed_sk: &my_identity.signing_key,
+            own_reply_syncs: &[],
+            sender_did: &creator_id,
+            envelope: &envelope,
+            tag16: &tag16,
+            decrypted_bytes: &[],
+            now_secs: 1_750_000_060,
+        };
+
+        let mut post_state = StoredPostState {
+            pending_sign_requests: vec![existing.clone(), other],
+            ..Default::default()
+        };
+        let mut stats = PostDispatchStats::default();
+        let outcome = super::handle_voucher_for_signing(&ctx, &mut post_state, &mut stats);
+        assert_eq!(outcome, PostDispatchOutcome::RetryLater);
+        assert!(
+            post_state.pending_sign_requests.iter().any(|r| r.msg_id == "msg-orig"),
+            "rejected replacement must NEVER delete existing valid pending signing request"
+        );
+
+        // Once queue space exists, replacement succeeds cleanly (even when sender has 3 other vouchers = 4 total)
+        post_state.pending_sign_requests.retain(|r| r.msg_id == "msg-orig");
+        for i in 0..3 {
+            post_state.pending_sign_requests.push(FrontendPendingSignRequest {
+                msg_id: format!("msg-extra-{i}"),
+                sender_did: creator_id.clone(),
+                sender_name: Some("Alice".to_string()),
+                created_at: 1_750_000_000,
+                reply_syncs: Vec::new(),
+                container_bytes: vec![0u8; 8],
+                voucher_id: Some(format!("other-v-{i}")),
+            });
+        }
+        let ok_outcome = super::handle_voucher_for_signing(&ctx, &mut post_state, &mut stats);
+        assert_eq!(ok_outcome, PostDispatchOutcome::Handled);
+        assert_eq!(post_state.pending_sign_requests.len(), 4);
+        assert!(post_state.pending_sign_requests.iter().any(|r| r.msg_id == "msg-replacement"));
+        assert!(!post_state.pending_sign_requests.iter().any(|r| r.msg_id == "msg-orig"));
     }
 }

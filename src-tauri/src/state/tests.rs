@@ -2532,6 +2532,7 @@ fn test_sync_wake_request_is_empty_and_merge_each_flag() {
             local_backup: true,
             sync_backup: true,
             sync_backup_force: true,
+            deferred_backup: false,
             post: true,
             market: true,
             market_force_upload: true,
@@ -3430,6 +3431,7 @@ fn make_test_notice(
         new_ads: 0,
         counterparty_name: None,
         thread_id: None,
+        bundle_id: None,
     }
 }
 
@@ -3454,6 +3456,7 @@ fn test_apply_app_notices_update_coalesces_message_threads_and_caps_max() {
                 new_ads: 0,
                 counterparty_name: Some("Alice".to_string()),
                 thread_id: Some("thr-1".to_string()),
+                bundle_id: None,
             },
             crate::models::FrontendAppNotice {
                 id: "msg-t3-keep".to_string(),
@@ -3471,6 +3474,7 @@ fn test_apply_app_notices_update_coalesces_message_threads_and_caps_max() {
                 new_ads: 0,
                 counterparty_name: Some("Clara".to_string()),
                 thread_id: Some("thr-3".to_string()),
+                bundle_id: None,
             },
             crate::models::FrontendAppNotice {
                 id: "msg-t2-read".to_string(),
@@ -3488,6 +3492,7 @@ fn test_apply_app_notices_update_coalesces_message_threads_and_caps_max() {
                 new_ads: 0,
                 counterparty_name: None,
                 thread_id: Some("thr-2".to_string()),
+                bundle_id: None,
             },
             make_test_notice("pay-keep", "payment", 80, false),
         ],
@@ -3515,6 +3520,7 @@ fn test_apply_app_notices_update_coalesces_message_threads_and_caps_max() {
                 new_ads: 0,
                 counterparty_name: None,
                 thread_id: Some("thr-1".to_string()),
+                bundle_id: None,
             },
             crate::models::FrontendAppNotice {
                 id: "msg-t2-new".to_string(),
@@ -3532,6 +3538,7 @@ fn test_apply_app_notices_update_coalesces_message_threads_and_caps_max() {
                 new_ads: 0,
                 counterparty_name: Some("Bob".to_string()),
                 thread_id: Some("thr-2".to_string()),
+                bundle_id: None,
             },
         ],
     );
@@ -3626,6 +3633,7 @@ fn test_reconcile_app_notices_with_post_state_marks_read_by_thread_and_trust_que
         created_at: 10,
         reply_syncs: vec![],
         container_bytes: vec![1, 2, 3],
+        voucher_id: None,
     };
 
     let post_state_partial = super::StoredPostState {

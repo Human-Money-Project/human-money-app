@@ -800,4 +800,56 @@ describe('TransactionHistoryView', () => {
         const rowButton = screen.getByRole('button', { expanded: true });
         expect(rowButton).toHaveAttribute('aria-expanded', 'true');
     });
+
+    it('resolves initialExpandedId from bundleId, opens clicked voucher details with expanded previousView, and collapses cleanly', async () => {
+        vi.mocked(transferService.getHistory).mockResolvedValue([
+            {
+                id: 'tx-record-99',
+                direction: 'received',
+                senderId: 'did:key:zAlice',
+                recipientId: 'did:key:zMe',
+                timestamp: '2026-12-22T10:00:00Z',
+                summableAmounts: { 'TEST-Talent': '5' },
+                countableItems: {},
+                involvedVouchers: ['v-talent-1'],
+                bundleId: 'bundle-xyz-99',
+                involvedSourcesDetails: [
+                    {
+                        localInstanceId: 'v-talent-1',
+                        voucherId: 'vid-talent-1',
+                        standardName: 'FreeTalent',
+                        amount: '5',
+                        unit: 'Talent',
+                        isTestVoucher: true,
+                        displayCurrency: 'TEST-Talent',
+                        displayStandardName: 'FreeTalent',
+                    },
+                ],
+            },
+        ]);
+
+        render(<TransactionHistoryView initialExpandedId="bundle-xyz-99" />);
+
+        await waitFor(() => {
+            expect(screen.getByTestId('tx-detail-voucher-row-v-talent-1')).toBeInTheDocument();
+        });
+
+        // Clicking an individual voucher row navigates to voucher_details and preserves expanded return target
+        fireEvent.click(screen.getByTestId('tx-detail-voucher-row-v-talent-1'));
+        expect(mockNavigate).toHaveBeenCalledWith({
+            view: 'voucher_details',
+            voucherId: 'v-talent-1',
+            previousView: {
+                view: 'transaction_history',
+                initialExpandedId: 'tx-record-99',
+            },
+        });
+
+        // Clicking the header row collapses cleanly on the first click (not stuck on bundleId)
+        const expandedRow = screen.getByRole('button', { expanded: true });
+        fireEvent.click(expandedRow);
+        await waitFor(() => {
+            expect(screen.queryByTestId('tx-detail-voucher-row-v-talent-1')).not.toBeInTheDocument();
+        });
+    });
 });

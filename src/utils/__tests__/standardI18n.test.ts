@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+    formatDisplayCurrencyForAmount,
     formatIsoDuration,
     formatStandardAbbreviation,
     formatStandardUnit,
     formatValidityDurationRange,
+    isSingularAmount,
     resolveRuleMessage,
     resolveStandardLocale,
 } from "../standardI18n";
@@ -162,5 +164,38 @@ describe("standardI18n", () => {
         expect(formatValidityDurationRange(["P6M", "P30D"], tDe)).toBe("6 Monate – 30 Tage");
         expect(formatValidityDurationRange([], tDe)).toBe("Unbegrenzt");
         expect(formatValidityDurationRange(undefined, tDe)).toBe("Unbegrenzt");
+    });
+
+    it("detects exact singular amounts and formats localized display units with TEST- prefix preserved", () => {
+        expect(isSingularAmount("1")).toBe(true);
+        expect(isSingularAmount("1.0")).toBe(true);
+        expect(isSingularAmount("1,00")).toBe(true);
+        expect(isSingularAmount("-1")).toBe(true);
+        expect(isSingularAmount("-1.00")).toBe(true);
+        expect(isSingularAmount("0")).toBe(false);
+        expect(isSingularAmount("0.5")).toBe(false);
+        expect(isSingularAmount("1.5")).toBe(false);
+        expect(isSingularAmount("-2")).toBe(false);
+        expect(isSingularAmount("2")).toBe(false);
+        expect(isSingularAmount("")).toBe(false);
+
+        const talentUnits = {
+            de: { unitSingular: "Talent", unitPlural: "Talente" },
+            en: { unitSingular: "Talent", unitPlural: "Talents" },
+            fr: { unitSingular: "Talent", unitPlural: "Talents" },
+            es: { unitSingular: "Talento", unitPlural: "Talentos" },
+            it: { unitSingular: "Talento", unitPlural: "Talenti" },
+        };
+
+        expect(formatDisplayCurrencyForAmount("Talent", "1", talentUnits, "de", false)).toBe("Talent");
+        expect(formatDisplayCurrencyForAmount("Talent", "2", talentUnits, "de", false)).toBe("Talente");
+        expect(formatDisplayCurrencyForAmount("TEST-Talent", "1.00", talentUnits, "de", true)).toBe("TEST-Talent");
+        expect(formatDisplayCurrencyForAmount("TEST-Talent", "1.50", talentUnits, "de", true)).toBe("TEST-Talente");
+        expect(formatDisplayCurrencyForAmount("Talent", "1", talentUnits, "es", false)).toBe("Talento");
+        expect(formatDisplayCurrencyForAmount("Talent", "3", talentUnits, "es", false)).toBe("Talentos");
+        expect(formatDisplayCurrencyForAmount("Talent", "2", talentUnits, "it", false)).toBe("Talenti");
+        expect(formatDisplayCurrencyForAmount("Talent", "2", talentUnits, "en", false)).toBe("Talents");
+        expect(formatDisplayCurrencyForAmount("Talent", "2", talentUnits, "fr", false)).toBe("Talents");
+        expect(formatDisplayCurrencyForAmount("TEST-Custom", "2", null, "de", true)).toBe("TEST-Custom");
     });
 });

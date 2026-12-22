@@ -13,6 +13,7 @@ export interface SyncWakeScopes {
     localBackup?: boolean;
     syncBackup?: boolean;
     syncBackupForce?: boolean;
+    deferredBackup?: boolean;
     post?: boolean;
     market?: boolean;
     marketForceUpload?: boolean;
@@ -25,6 +26,7 @@ export interface WalletMutationOptions {
     scheduleMarket?: boolean;
     contactsUpdated?: boolean;
     wotUpdated?: boolean;
+    deferredBackup?: boolean;
 }
 
 export const BACKUP_UPDATED_EVENT = APP_EVENTS.BACKUP_UPDATED;
@@ -53,6 +55,7 @@ export async function wakeSyncCoordinator(scopes: SyncWakeScopes): Promise<void>
                 localBackup: Boolean(scopes.localBackup),
                 syncBackup: Boolean(scopes.syncBackup),
                 syncBackupForce: Boolean(scopes.syncBackupForce),
+                deferredBackup: Boolean(scopes.deferredBackup),
                 post: Boolean(scopes.post),
                 market: Boolean(scopes.market),
                 marketForceUpload: Boolean(scopes.marketForceUpload),
@@ -72,6 +75,12 @@ export function triggerAutoBackup(forceSyncBackup: boolean = true): void {
     });
 }
 
+export function triggerDeferredBackup(): void {
+    void wakeSyncCoordinator({
+        deferredBackup: true,
+    });
+}
+
 /**
  * Triggers standard post-mutation side effects: UI event emission and debounced backend backup +
  * optional member/market coordinator wakes (with zero frontend interval/timer loops).
@@ -80,16 +89,23 @@ export function afterWalletMutation(
     _password?: string | null,
     options?: WalletMutationOptions,
 ): void {
+    const backupScope: SyncWakeScopes = options?.deferredBackup
+        ? { deferredBackup: true }
+        : {
+              localBackup: true,
+              syncBackup: true,
+              syncBackupForce: true,
+          };
     void wakeSyncCoordinator({
-        localBackup: true,
-        syncBackup: true,
-        syncBackupForce: true,
+        ...backupScope,
         ...(options?.post ? { post: true } : {}),
         ...(options?.scheduleMarket ? { market: true, marketForceUpload: true } : {}),
         ...(options?.syncMembers ? { syncMembers: true } : {}),
     });
 
-    dispatchBackupUpdated();
+    if (!options?.deferredBackup) {
+        dispatchBackupUpdated();
+    }
 
     if (options?.contactsUpdated) {
         emitAppEvent(APP_EVENTS.CONTACTS_UPDATED);

@@ -40,6 +40,9 @@ export const CreatorBalanceBadge: React.FC<CreatorBalanceBadgeProps> = ({
                     currency: balance.unit,
                     defaultValue: 'Du hast {{amount}} {{currency}} von dieser Person',
                 })}
+                {balance.extraStandardsCount && balance.extraStandardsCount > 0
+                    ? ` (+${balance.extraStandardsCount})`
+                    : ''}
             </span>
         </span>
     );

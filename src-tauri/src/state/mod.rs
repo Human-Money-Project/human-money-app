@@ -73,6 +73,8 @@ pub struct SyncWakeRequest {
     #[serde(default)]
     pub sync_backup_force: bool,
     #[serde(default)]
+    pub deferred_backup: bool,
+    #[serde(default)]
     pub post: bool,
     #[serde(default)]
     pub market: bool,
@@ -91,6 +93,7 @@ impl SyncWakeRequest {
         self.local_backup |= other.local_backup;
         self.sync_backup |= other.sync_backup;
         self.sync_backup_force |= other.sync_backup_force;
+        self.deferred_backup |= other.deferred_backup;
         self.post |= other.post;
         self.market |= other.market;
         self.market_force_upload |= other.market_force_upload;
@@ -104,6 +107,7 @@ impl SyncWakeRequest {
             || self.local_backup
             || self.sync_backup
             || self.sync_backup_force
+            || self.deferred_backup
             || self.post
             || self.market
             || self.market_force_upload

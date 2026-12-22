@@ -343,7 +343,7 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
             data-phase={showPhase1 ? "start" : "security"}
         >
             <Card
-                variant="glass"
+                variant="default"
                 className="p-4 sm:p-5 border border-theme-subtle/60 bg-gradient-to-br from-white/90 to-theme-subtle/10 shadow-sm"
             >
                 <div className="flex items-start sm:items-center justify-between gap-2 pb-3 border-b border-theme-subtle/40 mb-3">

@@ -91,7 +91,7 @@ pub const STORE_HMNN_STATE_ANCHOR: StoreSpec<
 > = StoreSpec::new(StorageTier::DeviceState, "hmnn_state_anchor");
 
 // =============================================================================
-// StorageTier::Cache (5 encrypted local caches, excluded from backup, clearable)
+// StorageTier::Cache (6 encrypted local caches, excluded from backup, clearable)
 // =============================================================================
 
 pub const STORE_MARKET_CARDS: StoreSpec<humoco_market::CardStore> =
@@ -105,6 +105,8 @@ pub const STORE_PENDING_NON_CONTACT_PAYMENTS: StoreSpec<
 > = StoreSpec::new(StorageTier::Cache, "pending_non_contact_payments");
 pub const STORE_APP_NOTICES: StoreSpec<crate::models::StoredAppNotices> =
     StoreSpec::new(StorageTier::Cache, "app_notices");
+pub const STORE_SENT_SIGN_REQUESTS: StoreSpec<crate::models::SentSignRequestsMap> =
+    StoreSpec::new(StorageTier::Cache, "sent_sign_requests");
 
 /// Loads raw encrypted blob bytes from `tier`, returning `Ok(None)` only on `StorageError::NotFound`.
 ///

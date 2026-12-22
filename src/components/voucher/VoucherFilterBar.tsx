@@ -55,6 +55,7 @@ export function VoucherFilterBar({
 }: VoucherFilterBarProps) {
     const { t } = useTranslation();
     const [isFiltersExpanded, setIsFiltersExpanded] = useState(false);
+    const [showAllStandards, setShowAllStandards] = useState(false);
 
     const getStatusLabel = (status: string) => {
         switch (status.toLowerCase()) {
@@ -143,7 +144,7 @@ export function VoucherFilterBar({
             </div>
 
             {/* Expandable Filter Panel */}
-            <div className={`transition-all duration-300 ease-in-out ${isFiltersExpanded ? 'max-h-[800px] pt-3 opacity-100' : 'max-h-0 opacity-0 overflow-hidden'}`}>
+            <div className={`transition-all duration-300 ease-in-out ${isFiltersExpanded ? 'max-h-[70vh] overflow-y-auto pt-3 opacity-100' : 'max-h-0 opacity-0 overflow-hidden'}`}>
                 <div className="space-y-4 pt-3 border-t border-theme-subtle/30">
                     {/* Origin & Mode & Validity Quick Chips */}
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -253,28 +254,51 @@ export function VoucherFilterBar({
                             <label className="text-[10px] font-black text-theme-light uppercase tracking-widest px-1">
                                 {t('voucher.filter.byStandard')}
                             </label>
-                            <div className="flex flex-wrap gap-1.5">
-                                {availableStandards.map(standard => {
-                                    const isActive = standardFilters.includes(standard);
-                                    return (
-                                        <button
-                                            key={standard}
-                                            type="button"
-                                            onClick={() => toggleStandardFilter(standard)}
-                                            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all border flex items-center gap-1.5 ${
-                                                isActive 
-                                                ? 'bg-theme-accent text-white border-theme-accent shadow-xs' 
-                                                : 'bg-white text-theme-secondary border-theme-subtle/50 hover:border-theme-accent hover:bg-white shadow-xs'
-                                            }`}
-                                        >
-                                            <span className="capitalize">{standard}</span>
-                                            <span className={`text-[10px] px-1.5 py-0.2 rounded-md ${isActive ? 'bg-white/20 text-white' : 'bg-theme-subtle/30 text-theme-light'}`}>
-                                                {standardCounts[standard] || 0}
-                                            </span>
-                                        </button>
-                                    );
-                                })}
-                            </div>
+                            {(() => {
+                                const visibleStandards =
+                                    showAllStandards || availableStandards.length <= 6
+                                        ? availableStandards
+                                        : availableStandards.filter((s, idx) => idx < 6 || standardFilters.includes(s));
+                                const hiddenStandardsCount = availableStandards.length - visibleStandards.length;
+                                const showToggle = showAllStandards
+                                    ? availableStandards.length > 6
+                                    : hiddenStandardsCount > 0;
+                                return (
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {visibleStandards.map(standard => {
+                                            const isActive = standardFilters.includes(standard);
+                                            return (
+                                                <button
+                                                    key={standard}
+                                                    type="button"
+                                                    onClick={() => toggleStandardFilter(standard)}
+                                                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all border flex items-center gap-1.5 ${
+                                                        isActive
+                                                        ? 'bg-theme-accent text-white border-theme-accent shadow-xs'
+                                                        : 'bg-white text-theme-secondary border-theme-subtle/50 hover:border-theme-accent hover:bg-white shadow-xs'
+                                                    }`}
+                                                >
+                                                    <span className="capitalize">{standard}</span>
+                                                    <span className={`text-[10px] px-1.5 py-0.2 rounded-md ${isActive ? 'bg-white/20 text-white' : 'bg-theme-subtle/30 text-theme-light'}`}>
+                                                        {standardCounts[standard] || 0}
+                                                    </span>
+                                                </button>
+                                            );
+                                        })}
+                                        {showToggle && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowAllStandards((prev) => !prev)}
+                                                className="px-3 py-1.5 rounded-xl text-xs font-bold text-theme-primary bg-white border border-theme-subtle/60 hover:border-theme-primary cursor-pointer"
+                                            >
+                                                {showAllStandards
+                                                    ? t('common.showLess', 'Weniger')
+                                                    : `+${hiddenStandardsCount}`}
+                                            </button>
+                                        )}
+                                    </div>
+                                );
+                            })()}
                         </div>
                     )}
                     

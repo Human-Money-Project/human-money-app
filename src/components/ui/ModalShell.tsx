@@ -101,7 +101,7 @@ export function ModalShell({
                 aria-modal="true"
                 aria-label={ariaLabel}
                 aria-labelledby={!ariaLabel && title ? titleId : undefined}
-                className={`relative w-full ${maxWidthClass} max-h-[90dvh] flex flex-col rounded-2xl sm:rounded-3xl bg-bg-card border border-theme-subtle shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 ${className}`}
+                className={`relative w-full ${maxWidthClass} max-h-[90dvh] flex flex-col rounded-2xl sm:rounded-3xl bg-white border border-theme-subtle shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 ${className}`}
             >
                 {onClose && !hideCloseButton && (
                     <button

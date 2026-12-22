@@ -77,6 +77,8 @@ export function VoucherDetailsModals({
             <ExportSigningRequestModal
                 isOpen={showExportModal}
                 voucherId={voucherId}
+                trackingVoucherId={voucher.voucherId}
+                alreadySignedDids={(voucher.signatures ?? []).map((s) => s.signerId).filter((id): id is string => Boolean(id))}
                 onClose={onCloseExportModal}
                 config={config}
                 protectAction={protectAction}

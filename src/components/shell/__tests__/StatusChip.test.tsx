@@ -1052,12 +1052,36 @@ describe('StatusChip Component', () => {
             /Manuell gesichert/i,
         );
 
-        // Transaction invalidates manual backup -> orange warning immediately
+        // Minor non-critical change in manualOnly (e.g. reading chat) stays green with honest hint
         await act(async () => {
             emitAppEvent(APP_EVENTS.BACKUP_UPDATED, {
                 status: 'pending',
                 backupMode: 'manualOnly',
                 hasUnsavedChanges: true,
+                criticalBackupPending: false,
+                lastBackupAt: new Date().toISOString(),
+                backupDirty: false,
+                syncFolder: null,
+                changedBlobs: null,
+                syncBackupEnabled: false,
+                lastSyncBackupAt: null,
+                hasAuthorizedSyncBackupTarget: false,
+            });
+        });
+        await waitFor(() => {
+            expect(screen.getByTestId('status-chip-row-backup')).toHaveTextContent(
+                /unkritische Änderungen noch nicht exportiert/i,
+            );
+        });
+        expect(screen.getByTestId('status-chip-button')).toHaveTextContent('Alles in Ordnung');
+
+        // Critical voucher change invalidates manual backup -> orange warning immediately
+        await act(async () => {
+            emitAppEvent(APP_EVENTS.BACKUP_UPDATED, {
+                status: 'pending',
+                backupMode: 'manualOnly',
+                hasUnsavedChanges: true,
+                criticalBackupPending: true,
                 lastBackupAt: new Date().toISOString(),
                 backupDirty: false,
                 syncFolder: null,
@@ -1074,12 +1098,13 @@ describe('StatusChip Component', () => {
             /Neue Änderungen noch nicht gesichert/i,
         );
 
-        // Online-Postfach pending upload -> orange warning with postbox-specific message
+        // Online-Postfach deferred/pending upload -> stays green with calm background hint
         await act(async () => {
             emitAppEvent(APP_EVENTS.BACKUP_UPDATED, {
                 status: 'pending',
                 backupMode: 'onlinePostbox',
                 hasUnsavedChanges: true,
+                criticalBackupPending: false,
                 lastBackupAt: null,
                 backupDirty: false,
                 syncFolder: null,
@@ -1090,10 +1115,11 @@ describe('StatusChip Component', () => {
             });
         });
         await waitFor(() => {
-            expect(screen.getByTestId('status-chip-row-backup')).toHaveTextContent(
-                /Online-Postfach gesichert/i,
-            );
+            expect(screen.getByTestId('status-chip-button')).toHaveTextContent('Alles in Ordnung');
         });
+        expect(screen.getByTestId('status-chip-row-backup')).toHaveTextContent(
+            /stündlich gebündelt gesichert/i,
+        );
     });
 
     it('PLAN-10 regression: treats ghost postbox (stale lastSyncBackupAt with backupMode none) as warning, never healthy', async () => {
@@ -1128,5 +1154,76 @@ describe('StatusChip Component', () => {
         expect(screen.getByTestId('status-chip-row-backup')).toHaveTextContent(
             /Noch keine Sicherung vorhanden\./i,
         );
+    });
+
+    it('hides Setup button while background PoW connect is active and keeps failed PoW attempt visible', async () => {
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue(healthyBackup);
+        vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValue({
+            connectedCount: 0,
+            pendingCount: 0,
+            friendSyncs: 0,
+            publicSyncs: 0,
+            hasOwnSync: false,
+            lastSyncAt: null,
+        });
+
+        render(<StatusChip />);
+        await waitFor(() => {
+            expect(screen.getByTestId('status-chip-button')).toBeInTheDocument();
+        });
+
+        await act(async () => {
+            window.dispatchEvent(
+                new CustomEvent('humoco:sync-connect-status', {
+                    detail: {
+                        jobId: 1,
+                        phase: 'solving_pow',
+                        serverHost: 'hmsync.example.org',
+                        writeUrl: 'https://hmsync.example.org/sync.php',
+                        registerUrl: null,
+                        registrationGates: ['pow'],
+                        difficultyBits: 20,
+                        attempt: 1,
+                        total: 1,
+                        highLoadFallback: false,
+                        isStarterSync: true,
+                        errorCode: null,
+                        errorMessage: null,
+                    },
+                }),
+            );
+        });
+
+        fireEvent.click(screen.getByTestId('status-chip-button'));
+        const syncRowActive = screen.getByTestId('status-chip-row-sync');
+        expect(within(syncRowActive).getByTestId('status-chip-cancel-connect-btn')).toBeInTheDocument();
+        expect(within(syncRowActive).queryByRole('button', { name: 'Einrichten' })).not.toBeInTheDocument();
+
+        await act(async () => {
+            window.dispatchEvent(
+                new CustomEvent('humoco:sync-connect-status', {
+                    detail: {
+                        jobId: 1,
+                        phase: 'failed',
+                        serverHost: 'hmsync.example.org',
+                        writeUrl: 'https://hmsync.example.org/sync.php',
+                        registerUrl: null,
+                        registrationGates: ['pow'],
+                        difficultyBits: 20,
+                        attempt: 1,
+                        total: 1,
+                        highLoadFallback: false,
+                        isStarterSync: true,
+                        errorCode: 'error.sync.timeout',
+                        errorMessage: 'Request timed out',
+                    },
+                }),
+            );
+        });
+
+        const syncRowFailed = screen.getByTestId('status-chip-row-sync');
+        expect(syncRowFailed).toHaveTextContent(/hmsync\.example\.org/);
+        expect(within(syncRowFailed).getByRole('button', { name: 'Einrichten' })).toBeInTheDocument();
+        expect(screen.getByTestId('status-chip-button')).toHaveTextContent('1 Empfehlung');
     });
 });

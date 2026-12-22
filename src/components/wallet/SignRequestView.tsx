@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { voucherService } from '../../services/voucherService';
 import { postService } from '../../services/postService';
 import { settingsService } from '../../services/settingsService';
-import { triggerAutoBackup } from '../../sync/syncBridge';
+import { triggerDeferredBackup } from '../../sync/syncBridge';
 import { standardsService } from '../../services/standardsService';
 import { profileService } from '../../services/profileService';
 import { marketService } from '../../services/marketService';
@@ -487,7 +487,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
 
             if (!bundleBytes) return;
             if (postDeposited) {
-                triggerAutoBackup();
+                triggerDeferredBackup();
                 setPostSentSuccess(true);
             }
 

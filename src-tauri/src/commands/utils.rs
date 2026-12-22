@@ -78,6 +78,33 @@ fn write_atomic_standard_toml(target_path: &Path, content: &str) -> Result<(), S
 /// **only already-installed** bundled standards in-place when `logic_hash` matches and
 /// `bundled.mutable.revision > installed.mutable.revision`. Explicitly deleted standards are
 /// never recreated, and higher local revisions are never downgraded.
+const SEEDED_BUNDLED_MARKER_FILE: &str = ".seeded_bundled_slugs";
+
+fn load_seeded_bundled_slugs(standards_dir: &Path) -> std::collections::BTreeSet<String> {
+    let marker_path = standards_dir.join(SEEDED_BUNDLED_MARKER_FILE);
+    fs::read_to_string(marker_path)
+        .map(|raw| {
+            raw.lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn save_seeded_bundled_slugs(
+    standards_dir: &Path,
+    slugs: &std::collections::BTreeSet<String>,
+) -> Result<(), String> {
+    let marker_path = standards_dir.join(SEEDED_BUNDLED_MARKER_FILE);
+    let mut content = slugs.iter().cloned().collect::<Vec<_>>().join("\n");
+    if !content.is_empty() {
+        content.push('\n');
+    }
+    write_atomic_standard_toml(&marker_path, &content)
+}
+
 pub(crate) fn sync_bundled_standards_in_dir(
     standards_dir: &Path,
     bundled: &[(&str, &str)],
@@ -123,6 +150,13 @@ pub(crate) fn sync_bundled_standards_in_dir(
         }
     }
 
+    let mut seeded_slugs = if dir_exists {
+        load_seeded_bundled_slugs(standards_dir)
+    } else {
+        std::collections::BTreeSet::new()
+    };
+    let mut seeded_changed = false;
+
     if !dir_exists || !has_any_standard {
         fs::create_dir_all(standards_dir)
             .map_err(|e| format!("Failed to create standards directory in app data: {}", e))?;
@@ -131,6 +165,10 @@ pub(crate) fn sync_bundled_standards_in_dir(
                 continue;
             }
             write_atomic_standard_toml(&standards_dir.join(slug).join("standard.toml"), raw_toml)?;
+            seeded_changed |= seeded_slugs.insert(slug.to_string());
+        }
+        if seeded_changed || !standards_dir.join(SEEDED_BUNDLED_MARKER_FILE).exists() {
+            save_seeded_bundled_slugs(standards_dir, &seeded_slugs)?;
         }
         return Ok(());
     }
@@ -144,6 +182,7 @@ pub(crate) fn sync_bundled_standards_in_dir(
         if let Some((installed_path, installed_logic_hash, installed_rev, installed_test_only)) =
             installed_by_uuid.get(uuid)
         {
+            seeded_changed |= seeded_slugs.insert(slug.to_string());
             let should_replace = crate::services::common::should_bundled_replace_installed(
                 installed_logic_hash,
                 *installed_rev,
@@ -166,7 +205,13 @@ pub(crate) fn sync_bundled_standards_in_dir(
                     slug, uuid
                 );
             }
+        } else if !seeded_slugs.contains(slug) && is_safe_filename_component(slug) {
+            write_atomic_standard_toml(&standards_dir.join(slug).join("standard.toml"), raw_toml)?;
+            seeded_changed |= seeded_slugs.insert(slug.to_string());
         }
+    }
+    if seeded_changed {
+        save_seeded_bundled_slugs(standards_dir, &seeded_slugs)?;
     }
 
     Ok(())
@@ -1129,7 +1174,7 @@ mod launch_queue_tests {
         assert!(!after_mixed_2_def.immutable.features.test_only);
         assert_eq!(after_mixed_2_def.immutable.blueprint.unit, "NonTestBundled");
 
-        // Deleted test_only standard stays deleted even when bundled hash changes.
+        // Seed a test_only standard once, then delete it explicitly -> it must stay deleted even when bundled hash changes.
         let (deleted_test_def, _) =
             human_money_core::test_utils::create_custom_standard(&parsed_real, |s| {
                 s.immutable.identity.uuid = "dddddddd-1111-4222-8333-444444444444".to_string();
@@ -1137,6 +1182,16 @@ mod launch_queue_tests {
                 s.immutable.blueprint.unit = "OldDeletedTest".to_string();
             });
         let deleted_test_toml = render_signed_standard_toml(real_entry.1, &deleted_test_def);
+        super::sync_bundled_standards_in_dir(
+            &standards_dir,
+            &[
+                (real_entry.0, toml_non_test_bundled.as_str()),
+                ("deleted_test", deleted_test_toml.as_str()),
+            ],
+        )
+        .unwrap();
+        assert!(standards_dir.join("deleted_test").is_dir());
+        std::fs::remove_dir_all(standards_dir.join("deleted_test")).unwrap();
         super::sync_bundled_standards_in_dir(
             &standards_dir,
             &[
@@ -1232,5 +1287,44 @@ mod launch_queue_tests {
         assert!(!path1.exists(), "share >=30m old must be pruned");
         assert!(path2.is_file());
         assert!(path3.is_file());
+    }
+
+    #[test]
+    fn test_sync_bundled_standards_seeds_new_bundled_once_in_existing_profile_and_respects_delete() {
+        let dir_guard = TempDirGuard(temp_test_dir("utils_sync_bundled_one_time_seed"));
+        let standards_dir = dir_guard.0.join("voucher_standards");
+        let freetaler = super::BUNDLED_VOUCHER_STANDARD_ENTRIES[0];
+        let freetalent = super::BUNDLED_VOUCHER_STANDARD_ENTRIES[1];
+
+        // Existing profile created before marker existed: only freetaler_v1 present
+        std::fs::create_dir_all(standards_dir.join(freetaler.0)).unwrap();
+        std::fs::write(
+            standards_dir.join(freetaler.0).join("standard.toml"),
+            freetaler.1,
+        )
+        .unwrap();
+
+        // Sync seeds newly added freetalent_v1 exactly once
+        super::sync_bundled_standards_in_dir(
+            &standards_dir,
+            super::BUNDLED_VOUCHER_STANDARD_ENTRIES,
+        )
+        .unwrap();
+        assert!(standards_dir
+            .join(freetalent.0)
+            .join("standard.toml")
+            .is_file());
+
+        // User explicitly deletes freetalent_v1 -> next sync must NOT re-seed it
+        std::fs::remove_dir_all(standards_dir.join(freetalent.0)).unwrap();
+        super::sync_bundled_standards_in_dir(
+            &standards_dir,
+            super::BUNDLED_VOUCHER_STANDARD_ENTRIES,
+        )
+        .unwrap();
+        assert!(
+            !standards_dir.join(freetalent.0).exists(),
+            "deleted newly-seeded bundled standard must stay deleted"
+        );
     }
 }

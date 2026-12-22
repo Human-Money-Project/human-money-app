@@ -22,6 +22,7 @@ export const contactService = {
             syncMembers: true,
             scheduleMarket: (contact.trustLevel ?? 0) >= 1,
             contactsUpdated: true,
+            deferredBackup: true,
         });
         return result;
     },
@@ -39,6 +40,7 @@ export const contactService = {
         afterWalletMutation(password, {
             syncMembers: true,
             contactsUpdated: true,
+            deferredBackup: true,
         });
         return result;
     }

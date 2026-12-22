@@ -232,6 +232,7 @@ export interface FrontendAutoBackupStatusDto {
     hasUnsavedChanges?: boolean;
     lastBackupAt?: string | null;
     backupDirty: boolean;
+    criticalBackupPending?: boolean;
     syncFolder?: string | null;
     changedBlobs?: number | null;
     syncBackupEnabled: boolean;

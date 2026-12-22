@@ -325,9 +325,7 @@ pub fn save_my_market_profile_impl(
 
 pub(crate) fn wake_market_and_backup(state: &AppState, wake_market: bool) {
     state.wake_sync_coordinator(crate::state::SyncWakeRequest {
-        local_backup: true,
-        sync_backup: true,
-        sync_backup_force: true,
+        deferred_backup: true,
         market: wake_market,
         ..Default::default()
     });

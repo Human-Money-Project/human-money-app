@@ -325,7 +325,9 @@ pub async fn create_new_voucher(
     password: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<crate::models::FrontendVoucherDetails, FrontendError> {
-    create_new_voucher_impl(standard_toml_content, data, password, &state).await
+    let res = create_new_voucher_impl(standard_toml_content, data, password, &state).await?;
+    crate::services::backup_service::mark_critical_backup_pending_in_state(&state);
+    Ok(res)
 }
 
 pub(crate) fn map_confirmed_restored_status(
@@ -386,7 +388,9 @@ pub fn confirm_restored_voucher_unspent(
     password: Option<String>,
     state: tauri::State<AppState>,
 ) -> Result<String, FrontendError> {
-    confirm_restored_voucher_unspent_impl(&local_instance_id, password.as_deref(), &state)
+    let res = confirm_restored_voucher_unspent_impl(&local_instance_id, password.as_deref(), &state)?;
+    crate::services::backup_service::mark_critical_backup_pending_in_state(&state);
+    Ok(res)
 }
 
 pub(crate) fn create_signing_request_bundle_impl(
@@ -931,6 +935,8 @@ pub fn process_and_attach_signature(
             e
         );
     }
+    drop(service);
+    crate::services::backup_service::mark_critical_backup_pending_in_state(&state);
     Ok(voucher_id)
 }
 
@@ -959,6 +965,8 @@ pub fn remove_voucher_signature(
             e
         );
     }
+    drop(service);
+    crate::services::backup_service::mark_critical_backup_pending_in_state(&state);
     Ok(())
 }
 

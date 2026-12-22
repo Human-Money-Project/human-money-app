@@ -322,37 +322,61 @@ export function EndorsementsTab({ externalState, onOpenVoucherDetails }: Endorse
                             <span className="text-[11px] font-black uppercase tracking-wider text-theme-light mr-1">
                                 {t("voucher.standardLabel")}:
                             </span>
-                            {uniqueStandards.map((std) => {
-                                const isSelected = std.key === effectiveStandardKey;
-                                return (
-                                    <button
-                                        key={std.key}
-                                        type="button"
-                                        data-testid={`endorsement-std-${std.key}`}
-                                        onClick={() => {
-                                            setSelectedStandardKey(std.key);
-                                            setSelectedRole(std.roles[0] ?? "");
-                                        }}
-                                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all border ${
-                                            isSelected
-                                                ? "bg-theme-primary text-white border-theme-primary shadow-sm"
-                                                : "bg-white text-theme-secondary border-theme-subtle hover:border-theme-primary/40"
-                                        }`}
-                                    >
-                                        <span>{std.displayStandardName}</span>
-                                        {std.isTestVoucher && (
-                                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-black uppercase">
-                                                {t("voucher.mode.test")}
-                                            </span>
-                                        )}
-                                        {std.roles.length > 1 && !isSelected && (
-                                            <span className="text-[10px] opacity-75">
-                                                {t("wallet.endorsements.otherRoleCount", { count: std.roles.length - 1 })}
-                                            </span>
-                                        )}
-                                    </button>
-                                );
-                            })}
+                            {uniqueStandards.length > 4 ? (
+                                <select
+                                    data-testid="endorsement-std-select"
+                                    aria-label={t("voucher.standardLabel")}
+                                    value={effectiveStandardKey}
+                                    onChange={(e) => {
+                                        const chosen = uniqueStandards.find((s) => s.key === e.target.value);
+                                        if (chosen) {
+                                            setSelectedStandardKey(chosen.key);
+                                            setSelectedRole(chosen.roles[0] ?? "");
+                                        }
+                                    }}
+                                    className="px-3 py-1.5 rounded-xl border border-theme-subtle bg-white text-xs font-bold text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/20"
+                                >
+                                    {uniqueStandards.map((std) => (
+                                        <option key={std.key} value={std.key}>
+                                            {std.isTestVoucher
+                                                ? `${std.displayStandardName} (${t("voucher.mode.test")})`
+                                                : std.displayStandardName}
+                                        </option>
+                                    ))}
+                                </select>
+                            ) : (
+                                uniqueStandards.map((std) => {
+                                    const isSelected = std.key === effectiveStandardKey;
+                                    return (
+                                        <button
+                                            key={std.key}
+                                            type="button"
+                                            data-testid={`endorsement-std-${std.key}`}
+                                            onClick={() => {
+                                                setSelectedStandardKey(std.key);
+                                                setSelectedRole(std.roles[0] ?? "");
+                                            }}
+                                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all border ${
+                                                isSelected
+                                                    ? "bg-theme-primary text-white border-theme-primary shadow-sm"
+                                                    : "bg-white text-theme-secondary border-theme-subtle hover:border-theme-primary/40"
+                                            }`}
+                                        >
+                                            <span>{std.displayStandardName}</span>
+                                            {std.isTestVoucher && (
+                                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-black uppercase">
+                                                    {t("voucher.mode.test")}
+                                                </span>
+                                            )}
+                                            {std.roles.length > 1 && !isSelected && (
+                                                <span className="text-[10px] opacity-75">
+                                                    {t("wallet.endorsements.otherRoleCount", { count: std.roles.length - 1 })}
+                                                </span>
+                                            )}
+                                        </button>
+                                    );
+                                })
+                            )}
                         </div>
                     )}
 

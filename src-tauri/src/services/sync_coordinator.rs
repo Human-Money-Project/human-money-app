@@ -36,6 +36,7 @@ pub const LOCAL_BACKUP_DEBOUNCE: Duration = Duration::from_secs(2);
 pub const SYNC_BACKUP_INITIAL_DELAY: Duration = Duration::from_secs(3);
 pub const SYNC_BACKUP_DAILY_INTERVAL: Duration = Duration::from_secs(86_400);
 pub const SYNC_BACKUP_DEBOUNCE: Duration = Duration::from_secs(5);
+pub const DEFERRED_BACKUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 pub const POST_INITIAL_DELAY: Duration = Duration::from_secs(1);
 pub const POST_PERIODIC_INTERVAL: Duration = Duration::from_secs(90);
@@ -71,11 +72,13 @@ pub(crate) fn jitter_duration(base: Duration, factor_bp: u32) -> Duration {
 
 fn should_throttle_sync_backup(
     forced: bool,
+    deferred_due: bool,
     consecutive_failures: u32,
     last_success_at: Option<Instant>,
     now: Instant,
 ) -> bool {
     !forced
+        && !deferred_due
         && consecutive_failures == 0
         && last_success_at
             .is_some_and(|last| now.saturating_duration_since(last) < SYNC_BACKUP_DAILY_INTERVAL)
@@ -94,6 +97,7 @@ pub(crate) struct CoordinatorSchedule {
     pub next_local_backup_at: Option<Instant>,
     pub next_sync_backup_at: Option<Instant>,
     pub next_sync_backup_forced: bool,
+    pub deferred_backup_pending: bool,
     pub sync_backup_deferred_for_wifi: bool,
     pub last_sync_backup_success_at: Option<Instant>,
     pub sync_backup_consecutive_failures: u32,
@@ -124,9 +128,10 @@ impl CoordinatorSchedule {
         self.seal_net_force_upload = false;
         self.next_hmnn_anchor_at = Some(now + HMNN_ANCHOR_INITIAL_DELAY);
         self.last_hmnn_anchor_at = None;
-        self.next_local_backup_at = Some(now + LOCAL_BACKUP_INITIAL_DELAY);
-        self.next_sync_backup_at = Some(now + SYNC_BACKUP_INITIAL_DELAY);
+        self.next_local_backup_at = None;
+        self.next_sync_backup_at = None;
         self.next_sync_backup_forced = false;
+        self.deferred_backup_pending = false;
         self.sync_backup_deferred_for_wifi = false;
         self.last_sync_backup_success_at = None;
         self.sync_backup_consecutive_failures = 0;
@@ -159,6 +164,7 @@ impl CoordinatorSchedule {
         self.next_local_backup_at = None;
         self.next_sync_backup_at = None;
         self.next_sync_backup_forced = false;
+        self.deferred_backup_pending = false;
         self.sync_backup_deferred_for_wifi = false;
         self.last_sync_backup_success_at = None;
         self.sync_backup_consecutive_failures = 0;
@@ -381,6 +387,7 @@ impl CoordinatorSchedule {
             self.sync_backup_consecutive_failures = 0;
             if wake.sync_backup_force {
                 self.next_sync_backup_forced = true;
+                self.deferred_backup_pending = false;
             }
             let target = if wake.sync_backup_force {
                 now + SYNC_BACKUP_DEBOUNCE
@@ -391,6 +398,23 @@ impl CoordinatorSchedule {
                 self.next_sync_backup_at
                     .map_or(target, |prev| prev.min(target)),
             );
+        }
+        if wake.deferred_backup && !wake.sync_backup_force && !self.next_sync_backup_forced {
+            let target = now + DEFERRED_BACKUP_INTERVAL;
+            self.deferred_backup_pending = true;
+            self.next_local_backup_at = Some(
+                self.next_local_backup_at
+                    .map_or(target, |prev| prev.min(target)),
+            );
+            if !self.sync_backup_no_targets
+                && !self.sync_backup_deferred_for_wifi
+                && self.sync_backup_consecutive_failures == 0
+            {
+                self.next_sync_backup_at = Some(
+                    self.next_sync_backup_at
+                        .map_or(target, |prev| prev.min(target)),
+                );
+            }
         }
         if wake.post {
             self.post_forced = true;
@@ -454,6 +478,80 @@ impl CoordinatorSchedule {
 
 /// Spawns the central background sync coordinator task. Must only be called from `lib.rs::setup()`
 /// after `app.manage(app_state)` has been registered (never from `AppState::new`).
+pub(crate) fn resolve_auto_backup_targets(
+    state: &AppState,
+    service: &mut human_money_core::app_service::AppService,
+) -> (bool, bool) {
+    let sp = match state.get_or_load_security_policy(service, None) {
+        Ok(sp) => sp,
+        Err(_) => return (false, false),
+    };
+    let has_local_auto = sp.auto_backup_enabled
+        && sp
+            .backup_sync_folder
+            .as_deref()
+            .is_some_and(|f| !f.trim().is_empty())
+        && sp.backup_protection_mode.as_deref() != Some("custom_password");
+    let has_own = state
+        .get_or_load_own_sync_descriptor(service, None)
+        .ok()
+        .flatten()
+        .is_some_and(|d| !d.write_url.trim().is_empty());
+    let has_active_sync = sp.sync_backup_enabled
+        && backup_service::has_authorized_sync_backup_target(
+            &sp,
+            has_own,
+            state.is_sync_backup_all_targets_unauthorized(),
+        );
+    (has_local_auto, has_active_sync)
+}
+
+/// Best-effort bounded flush of critical voucher backups before logout or desktop window close.
+/// Returns immediately when no critical backup is pending or no automatic backup target is active.
+pub(crate) async fn flush_critical_backup_best_effort(
+    app: &tauri::AppHandle,
+    max_wait: Duration,
+) {
+    let state = app.state::<AppState>();
+    let Some(generation) = active_session_generation(&state) else {
+        return;
+    };
+    let (should_flush, has_local_auto, has_active_sync) = state
+        .lock_service()
+        .ok()
+        .and_then(|mut s| {
+            let (local_ok, sync_ok) = resolve_auto_backup_targets(&state, &mut s);
+            state
+                .get_or_load_internal_lifecycle(&mut s, None)
+                .ok()
+                .map(|lc| (lc.critical_backup_pending || lc.backup_dirty, local_ok, sync_ok))
+        })
+        .unwrap_or((false, false, false));
+    let ctrl = state.sync_control_snapshot();
+    if !should_flush || (!has_local_auto && !(ctrl.is_online && has_active_sync)) {
+        return;
+    }
+    let app_clone = app.clone();
+    let _ = tokio::time::timeout(max_wait, async move {
+        let s = app_clone.state::<AppState>();
+        if !is_session_active_for_generation(&s, generation) {
+            return;
+        }
+        if has_local_auto {
+            let app_local = app_clone.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let st = app_local.state::<AppState>();
+                let _ = backup_service::run_auto_backup_sync_impl(&st, &app_local);
+            })
+            .await;
+        }
+        if ctrl.is_online && has_active_sync && is_session_active_for_generation(&s, generation) {
+            let _ = backup_service::sync_backup_impl(None, Some(ctrl.is_wifi), &s, &app_clone).await;
+        }
+    })
+    .await;
+}
+
 pub fn spawn_background_sync_coordinator(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         run_coordinator_loop(app).await;
@@ -562,13 +660,10 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
             now,
         );
         if !pending_wake.is_empty() {
-            let backup_woken = pending_wake.local_backup
-                || pending_wake.sync_backup
-                || pending_wake.sync_backup_force;
-            schedule.apply_wake(pending_wake, now);
-            if backup_woken {
-                let _ = app.emit("humoco://backup-updated", serde_json::Value::Null);
+            if pending_wake.sync_backup_force || pending_wake.local_backup {
+                backup_service::mark_critical_backup_pending_in_state(&state);
             }
+            schedule.apply_wake(pending_wake, now);
         }
         schedule.promote_wifi_deferred(ctrl.is_online, ctrl.is_wifi, now);
         if !schedule.was_online && ctrl.is_online {
@@ -576,22 +671,114 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
         }
         schedule.was_online = ctrl.is_online;
 
-        // 1. WalletSeal check (local check; triggers backup immediately when PendingUpload is detected)
+        // 1. WalletSeal check (local check; only critical/dirty state triggers immediate backup,
+        // non-critical PendingUpload coalesces into the 1-hour deferred window)
         if schedule.next_seal_at.is_some_and(|t| now >= t) {
             schedule.next_seal_at = Some(now + SEAL_CHECK_INTERVAL);
+            let lc_flags = state.lock_service().ok().and_then(|mut s| {
+                let (has_local_auto, has_active_sync) = resolve_auto_backup_targets(&state, &mut s);
+                state
+                    .get_or_load_internal_lifecycle(&mut s, None)
+                    .ok()
+                    .map(|lc| {
+                        let sync_stale = lc
+                            .last_sync_backup_at
+                            .as_deref()
+                            .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
+                            .is_none_or(|dt| {
+                                chrono::Utc::now()
+                                    .signed_duration_since(dt.with_timezone(&chrono::Utc))
+                                    .num_seconds()
+                                    >= SYNC_BACKUP_DAILY_INTERVAL.as_secs() as i64
+                            });
+                        (
+                            lc.critical_backup_pending,
+                            lc.backup_dirty,
+                            lc.last_backup_at.is_none(),
+                            sync_stale,
+                            has_local_auto,
+                            has_active_sync,
+                        )
+                    })
+            });
+            let (
+                critical_pending,
+                backup_dirty,
+                never_local,
+                sync_stale_or_missing,
+                has_local_auto,
+                has_active_sync,
+            ) = lc_flags.unwrap_or((false, false, false, false, false, false));
+            let recently_synced = schedule
+                .last_sync_backup_success_at
+                .is_some_and(|t| now.saturating_duration_since(t) < SYNC_BACKUP_DAILY_INTERVAL);
             match l2_anchor_service::get_seal_sync_status_impl(&state) {
-                Ok(status) if status == "PendingUpload" => {
-                    log::debug!("Seal check detected PendingUpload; scheduling backup");
-                    schedule.next_local_backup_at = Some(now);
-                    if !schedule.sync_backup_deferred_for_wifi
+                Ok(status) if critical_pending || backup_dirty => {
+                    log::debug!(
+                        "Seal check detected critical/dirty backup (seal={}); scheduling immediately",
+                        status
+                    );
+                    if has_local_auto
+                        && schedule
+                            .next_local_backup_at
+                            .is_none_or(|prev| prev > now + LOCAL_BACKUP_PERIODIC_INTERVAL)
+                    {
+                        schedule.next_local_backup_at = Some(now);
+                    }
+                    if has_active_sync
+                        && !schedule.sync_backup_deferred_for_wifi
                         && !schedule.sync_backup_no_targets
                         && schedule.sync_backup_consecutive_failures == 0
                     {
                         schedule.next_sync_backup_forced = true;
+                        schedule.deferred_backup_pending = false;
                         schedule.next_sync_backup_at = Some(now);
                     }
                 }
-                Ok(_) => {}
+                Ok(status) if status == "PendingUpload" => {
+                    let target = now + DEFERRED_BACKUP_INTERVAL;
+                    schedule.deferred_backup_pending = has_local_auto || has_active_sync;
+                    if has_local_auto {
+                        schedule.next_local_backup_at = Some(
+                            schedule
+                                .next_local_backup_at
+                                .map_or(target, |prev| prev.min(target)),
+                        );
+                    }
+                    if has_active_sync
+                        && !schedule.sync_backup_deferred_for_wifi
+                        && !schedule.sync_backup_no_targets
+                        && schedule.sync_backup_consecutive_failures == 0
+                    {
+                        schedule.next_sync_backup_at = Some(
+                            schedule
+                                .next_sync_backup_at
+                                .map_or(target, |prev| prev.min(target)),
+                        );
+                    }
+                }
+                Ok(_) => {
+                    if never_local && has_local_auto {
+                        schedule.next_local_backup_at = Some(
+                            schedule
+                                .next_local_backup_at
+                                .map_or(now, |prev| prev.min(now)),
+                        );
+                    }
+                    if sync_stale_or_missing
+                        && has_active_sync
+                        && !recently_synced
+                        && !schedule.sync_backup_deferred_for_wifi
+                        && !schedule.sync_backup_no_targets
+                        && schedule.sync_backup_consecutive_failures == 0
+                    {
+                        schedule.next_sync_backup_at = Some(
+                            schedule
+                                .next_sync_backup_at
+                                .map_or(now, |prev| prev.min(now)),
+                        );
+                    }
+                }
                 Err(e) => {
                     log::warn!("Seal status check failed [{}]: {}", e.code, e.message);
                 }
@@ -679,7 +866,7 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
         if schedule.next_local_backup_at.is_some_and(|t| now >= t)
             && is_session_active_for_generation(&state, generation)
         {
-            schedule.next_local_backup_at = Some(now + LOCAL_BACKUP_PERIODIC_INTERVAL);
+            schedule.next_local_backup_at = None;
             let app_clone = app.clone();
             let res = tokio::task::spawn_blocking(move || {
                 let s = app_clone.state::<AppState>();
@@ -689,13 +876,21 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
             if is_session_active_for_generation(&state, generation) {
                 match res {
                     Ok(Ok(dto)) => {
+                        if dto.status == "disconnected" || dto.status == "error" {
+                            schedule.next_local_backup_at =
+                                Some(Instant::now() + LOCAL_BACKUP_PERIODIC_INTERVAL);
+                        }
                         log::debug!("Auto-backup pass completed");
                         let _ = app.emit("humoco://backup-updated", &dto);
                     }
                     Ok(Err(e)) => {
+                        schedule.next_local_backup_at =
+                            Some(Instant::now() + LOCAL_BACKUP_PERIODIC_INTERVAL);
                         log::warn!("Auto-backup pass failed [{}]: {}", e.code, e.message);
                     }
                     Err(join_err) => {
+                        schedule.next_local_backup_at =
+                            Some(Instant::now() + LOCAL_BACKUP_PERIODIC_INTERVAL);
                         log::error!("Auto-backup worker task failed: {}", join_err);
                     }
                 }
@@ -713,10 +908,12 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
             && is_session_active_for_generation(&state, generation)
         {
             let forced = std::mem::take(&mut schedule.next_sync_backup_forced);
+            let deferred_due = std::mem::take(&mut schedule.deferred_backup_pending);
             let now_run = Instant::now();
             schedule.next_sync_backup_at = Some(now_run + SYNC_BACKUP_DAILY_INTERVAL);
             let throttled = should_throttle_sync_backup(
                 forced,
+                deferred_due,
                 schedule.sync_backup_consecutive_failures,
                 schedule.last_sync_backup_success_at,
                 now_run,
@@ -729,6 +926,9 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                             log::debug!("Off-site sync backup deferred (wifi-only)");
                             if forced {
                                 schedule.next_sync_backup_forced = true;
+                            }
+                            if deferred_due {
+                                schedule.deferred_backup_pending = true;
                             }
                             schedule.sync_backup_deferred_for_wifi = true;
                         } else if res.authorized_targets == 0 && res.errors.is_empty() {
@@ -821,30 +1021,41 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                                 schedule.post_deferred_for_wifi = true;
                                 log::info!("PoST sync skipped (wifi-only policy active)");
                             }
-                            let has_backup_changes = res.uploaded_to > 0
-                                || res.imported_payments > 0
+                            let has_critical_changes = res.imported_payments > 0
                                 || res.imported_receipts > 0
                                 || res.imported_signatures > 0
+                                || res.new_tolerance_payments > 0;
+                            let has_deferred_changes = res.uploaded_to > 0
                                 || res.imported_wot_lists > 0
                                 || res.new_sign_requests > 0
                                 || res.new_wot_handshakes > 0
                                 || res.new_payment_requests > 0
                                 || res.new_message_threads > 0
                                 || res.new_thread_messages > 0
-                                || res.new_tolerance_payments > 0
                                 || res.new_unsupported_messages > 0;
-                            had_activity = has_backup_changes;
+                            had_activity = has_critical_changes || has_deferred_changes;
                             log::debug!(
-                                "PoST sync round: activity={}, skipped_wifi={}",
-                                had_activity,
+                                "PoST sync round: critical={}, deferred={}, skipped_wifi={}",
+                                has_critical_changes,
+                                has_deferred_changes,
                                 res.skipped_wifi_only
                             );
-                            if has_backup_changes {
+                            if has_critical_changes {
+                                backup_service::mark_critical_backup_pending_in_state(&state);
+                                let _ = app.emit("humoco://backup-updated", serde_json::Value::Null);
                                 schedule.apply_wake(
                                     SyncWakeRequest {
                                         local_backup: true,
                                         sync_backup: true,
                                         sync_backup_force: true,
+                                        ..Default::default()
+                                    },
+                                    Instant::now(),
+                                );
+                            } else if has_deferred_changes {
+                                schedule.apply_wake(
+                                    SyncWakeRequest {
+                                        deferred_backup: true,
                                         ..Default::default()
                                     },
                                     Instant::now(),
@@ -1019,10 +1230,7 @@ mod tests {
         sched.reset_for_session(1, t0);
         assert_eq!(sched.active_generation, 1);
         assert_eq!(sched.next_seal_at, Some(t0 + SEAL_INITIAL_DELAY));
-        assert_eq!(
-            sched.next_local_backup_at,
-            Some(t0 + LOCAL_BACKUP_INITIAL_DELAY)
-        );
+        assert_eq!(sched.next_local_backup_at, None);
         assert_eq!(sched.next_post_at, Some(t0 + POST_INITIAL_DELAY));
         assert_eq!(sched.next_market_at, Some(t0 + MARKET_INITIAL_DELAY));
 
@@ -1285,14 +1493,9 @@ mod tests {
         sched.reset_for_session(2, t0);
         assert_eq!(sched.active_generation, 2);
         assert_eq!(sched.next_seal_at, Some(t0 + SEAL_INITIAL_DELAY));
-        assert_eq!(
-            sched.next_local_backup_at,
-            Some(t0 + LOCAL_BACKUP_INITIAL_DELAY)
-        );
-        assert_eq!(
-            sched.next_sync_backup_at,
-            Some(t0 + SYNC_BACKUP_INITIAL_DELAY)
-        );
+        assert_eq!(sched.next_local_backup_at, None);
+        assert_eq!(sched.next_sync_backup_at, None);
+        assert!(!sched.deferred_backup_pending);
         assert_eq!(sched.next_post_at, Some(t0 + POST_INITIAL_DELAY));
         assert_eq!(sched.next_market_at, Some(t0 + MARKET_INITIAL_DELAY));
         assert!(!sched.next_sync_backup_forced);
@@ -1544,18 +1747,109 @@ mod tests {
         );
 
         let recent = now + Duration::from_secs(60);
-        assert!(should_throttle_sync_backup(false, 0, Some(now), recent));
+        assert!(should_throttle_sync_backup(false, false, 0, Some(now), recent));
         assert!(
-            !should_throttle_sync_backup(false, 1, Some(now), recent),
+            !should_throttle_sync_backup(false, true, 0, Some(now), recent),
+            "due deferred backup must bypass 24h throttle"
+        );
+        assert!(
+            !should_throttle_sync_backup(false, false, 1, Some(now), recent),
             "partial-failure backoff must bypass 24h throttle"
         );
-        assert!(!should_throttle_sync_backup(true, 0, Some(now), recent));
+        assert!(!should_throttle_sync_backup(true, false, 0, Some(now), recent));
         assert!(!should_throttle_sync_backup(
+            false,
             false,
             0,
             Some(now),
             now + SYNC_BACKUP_DAILY_INTERVAL
         ));
+    }
+
+    #[test]
+    fn todo_0118_deferred_backup_uses_fixed_1h_window_without_downgrading_urgent_or_flushing_on_hide() {
+        assert_eq!(DEFERRED_BACKUP_INTERVAL, Duration::from_secs(3600));
+        let t0 = Instant::now();
+        let mut sched = CoordinatorSchedule {
+            was_visible: true,
+            ..Default::default()
+        };
+
+        // First deferred event arms fixed 1h window without forcing immediate upload
+        sched.apply_wake(
+            SyncWakeRequest {
+                deferred_backup: true,
+                ..Default::default()
+            },
+            t0,
+        );
+        assert!(sched.deferred_backup_pending);
+        assert!(!sched.next_sync_backup_forced);
+        assert_eq!(sched.next_local_backup_at, Some(t0 + DEFERRED_BACKUP_INTERVAL));
+        assert_eq!(sched.next_sync_backup_at, Some(t0 + DEFERRED_BACKUP_INTERVAL));
+
+        // Second deferred event 10m later must NOT slide the window forward
+        let t1 = t0 + Duration::from_secs(600);
+        sched.apply_wake(
+            SyncWakeRequest {
+                deferred_backup: true,
+                ..Default::default()
+            },
+            t1,
+        );
+        assert_eq!(sched.next_sync_backup_at, Some(t0 + DEFERRED_BACKUP_INTERVAL));
+
+        // Hiding the app must NOT flush a deferred-only backup immediately
+        sched.update_visibility(false, false, false, t1);
+        assert_eq!(sched.next_sync_backup_at, Some(t0 + DEFERRED_BACKUP_INTERVAL));
+
+        // Urgent wake overrides deferred window immediately, and subsequent deferred cannot downgrade it
+        let t2 = t1 + Duration::from_secs(30);
+        sched.apply_wake(
+            SyncWakeRequest {
+                local_backup: true,
+                sync_backup: true,
+                sync_backup_force: true,
+                ..Default::default()
+            },
+            t2,
+        );
+        assert!(sched.next_sync_backup_forced);
+        assert!(!sched.deferred_backup_pending);
+        assert_eq!(sched.next_sync_backup_at, Some(t2 + SYNC_BACKUP_DEBOUNCE));
+
+        let t3 = t2 + Duration::from_secs(1);
+        sched.apply_wake(
+            SyncWakeRequest {
+                deferred_backup: true,
+                ..Default::default()
+            },
+            t3,
+        );
+        assert!(sched.next_sync_backup_forced);
+        assert!(!sched.deferred_backup_pending);
+        assert_eq!(sched.next_sync_backup_at, Some(t2 + SYNC_BACKUP_DEBOUNCE));
+
+        // Merged urgent + deferred wake in the same tick must stay urgent and never re-arm deferred
+        let mut merged = SyncWakeRequest {
+            deferred_backup: true,
+            ..Default::default()
+        };
+        merged.merge(SyncWakeRequest {
+            local_backup: true,
+            sync_backup: true,
+            sync_backup_force: true,
+            ..Default::default()
+        });
+        let mut fresh = CoordinatorSchedule {
+            was_visible: true,
+            ..Default::default()
+        };
+        fresh.apply_wake(merged, t3);
+        assert!(fresh.next_sync_backup_forced);
+        assert!(!fresh.deferred_backup_pending);
+        assert_eq!(fresh.next_local_backup_at, Some(t3 + LOCAL_BACKUP_DEBOUNCE));
+        assert_eq!(fresh.next_sync_backup_at, Some(t3 + SYNC_BACKUP_DEBOUNCE));
     }
 
     #[test]

@@ -672,6 +672,7 @@ pub async fn sync_market_channels_with_options(
                 new_ads,
                 counterparty_name: None,
                 thread_id: None,
+                bundle_id: None,
             });
         }
         let last_sync_ts = if uploaded_to > 0 || any_poll_succeeded {

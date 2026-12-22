@@ -12,6 +12,7 @@ export interface ResolvedCreatorBalance {
     activeCount: number;
     expiredAmount?: string;
     expiredCount: number;
+    extraStandardsCount?: number;
 }
 
 /**
@@ -48,10 +49,11 @@ export function useCreatorBalances() {
             if (!targetDid || summaries.length === 0) return null;
             const summary = summaries.find((s) => isExactSameUserId(s.creatorDid, targetDid));
             if (!summary) return null;
-            const preferred =
-                summary.balances.find((b) => !b.isTestVoucher && b.activeCount > 0) ||
-                summary.balances.find((b) => b.activeCount > 0);
+            const activeBalances = summary.balances.filter((b) => b.activeCount > 0);
+            const realActiveBalances = activeBalances.filter((b) => !b.isTestVoucher);
+            const preferred = realActiveBalances[0] || activeBalances[0];
             if (!preferred) return null;
+            const countPool = realActiveBalances.length > 0 ? realActiveBalances : activeBalances;
             return {
                 creatorDid: summary.creatorDid,
                 amount: preferred.activeAmount,
@@ -59,6 +61,7 @@ export function useCreatorBalances() {
                 activeCount: preferred.activeCount,
                 expiredAmount: preferred.expiredCount > 0 ? preferred.expiredAmount : undefined,
                 expiredCount: preferred.expiredCount,
+                extraStandardsCount: Math.max(0, countPool.length - 1),
             };
         },
         [summaries],

@@ -192,9 +192,8 @@ pub fn patch_ui_preferences_impl(
             let trigger_backup = !patch.is_expiry_snooze_only();
             wake = crate::state::SyncWakeRequest {
                 seal: wifi_unlocked,
-                local_backup: trigger_backup && has_local_auto_backup,
-                sync_backup: wifi_unlocked || (trigger_backup && has_active_sync_backup),
-                sync_backup_force: trigger_backup && has_active_sync_backup,
+                deferred_backup: trigger_backup && (has_local_auto_backup || has_active_sync_backup),
+                sync_backup: wifi_unlocked,
                 market: wifi_unlocked
                     || muted_changed
                     || (!was_market && prefs.market_sync_enabled)

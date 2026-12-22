@@ -15,12 +15,8 @@ import { Button } from "./Button";
 import { TrustBadge } from "./TrustBadge";
 import { VoucherProtectionBadge } from "./VoucherProtectionBadge";
 import { Advanced } from "./Advanced";
-import {
-    formatAmount,
-    formatDate,
-    getDecimalFractionLength,
-    parseDecimalToScaledBigInt,
-} from "../../utils/format";
+import { formatAmount, formatDate, getDecimalFractionLength, parseDecimalToScaledBigInt } from "../../utils/format";
+import { useStandardUnits } from "../../hooks/useStandardUnits";
 import { UserAvatar } from "./UserAvatar";
 
 interface VoucherCardProps {
@@ -81,6 +77,7 @@ export const VoucherCard = React.memo(({
     onRequestSignature
 }: VoucherCardProps) => {
     const { t } = useTranslation();
+    const { formatUnit } = useStandardUnits();
     const { name: statusName, color, bgColor, icon: StatusIcon } = getVoucherStatus(voucher.status);
 
     const getStatusLabel = (status: string) => {
@@ -230,7 +227,10 @@ export const VoucherCard = React.memo(({
                                         {formatAmount(displayAmount, precision)}
                                     </h3>
                                     <span className="text-lg font-bold text-theme-light uppercase">
-                                        {voucher.displayCurrency}
+                                        {formatUnit(voucher.displayCurrency, displayAmount, {
+                                            standardUuid: voucher.voucherStandardUuid,
+                                            isTestVoucher: voucher.isTestVoucher,
+                                        })}
                                     </span>
                                 </div>
                                 <div className="flex items-center gap-2 mt-1">
@@ -314,7 +314,10 @@ export const VoucherCard = React.memo(({
                                             >
                                                 {t('transfer.partialSendOfMax', {
                                                     max: formattedMax,
-                                                    unit: voucher.displayCurrency,
+                                                    unit: formatUnit(voucher.displayCurrency, voucher.currentAmount, {
+                                                        standardUuid: voucher.voucherStandardUuid,
+                                                        isTestVoucher: voucher.isTestVoucher,
+                                                    }),
                                                 })}
                                             </span>
                                         </div>

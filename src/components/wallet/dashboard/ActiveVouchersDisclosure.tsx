@@ -1,11 +1,12 @@
 // src/components/wallet/dashboard/ActiveVouchersDisclosure.tsx
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Layers } from 'lucide-react';
 import { Button } from '../../ui/Button';
 import { Advanced } from '../../ui/Advanced';
 import { Disclosure } from '../../ui/Disclosure';
 import { VoucherProtectionBadge } from '../../ui/VoucherProtectionBadge';
-import { formatAmount } from '../../../utils/format';
+import { useStandardUnits } from '../../../hooks/useStandardUnits';
 import { formatRelativeExpiry } from '../../../utils/walletEvents';
 import type { useNavigation } from '../../../context/NavigationContext';
 import type { VoucherSummary } from '../../../types';
@@ -24,8 +25,12 @@ export function ActiveVouchersDisclosure({
     onNavigate,
 }: ActiveVouchersDisclosureProps) {
     const { t } = useTranslation();
+    const { formatUnit } = useStandardUnits();
+    const [showAll, setShowAll] = useState(false);
+    const INITIAL_LIMIT = 5;
 
     if (activeVouchers.length === 0) return null;
+    const visibleVouchers = showAll ? activeVouchers : activeVouchers.slice(0, INITIAL_LIMIT);
 
     return (
         <section>
@@ -43,7 +48,7 @@ export function ActiveVouchersDisclosure({
                 contentClassName="px-5 pb-4 pt-2 border-t border-theme-subtle/60 space-y-2.5"
             >
                 <div className="space-y-2">
-                    {activeVouchers.map((voucher) => {
+                    {visibleVouchers.map((voucher) => {
                         const fullCreatorName = [
                             voucher.creatorFirstName,
                             voucher.creatorLastName,
@@ -69,8 +74,10 @@ export function ActiveVouchersDisclosure({
                                 <div className="min-w-0 space-y-0.5">
                                     <div className="flex items-center gap-2 flex-wrap">
                                         <span className="font-bold text-sm text-theme-secondary tabular-nums">
-                                            {formatAmount(voucher.currentAmount)}{' '}
-                                            {voucher.displayCurrency}
+                                            {formatUnit(voucher.displayCurrency, voucher.currentAmount, {
+                                                standardUuid: voucher.voucherStandardUuid,
+                                                isTestVoucher: voucher.isTestVoucher,
+                                            })}
                                         </span>
                                         {voucher.isTestVoucher && (
                                             <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded bg-amber-100 text-amber-800 border border-amber-200">
@@ -99,6 +106,23 @@ export function ActiveVouchersDisclosure({
                         );
                     })}
                 </div>
+
+                {activeVouchers.length > INITIAL_LIMIT && (
+                    <div className="pt-1 flex justify-center">
+                        <button
+                            type="button"
+                            onClick={() => setShowAll((prev) => !prev)}
+                            className="text-xs font-bold text-theme-primary hover:underline cursor-pointer px-3 py-1"
+                        >
+                            {showAll
+                                ? t('common.showLess', 'Weniger anzeigen')
+                                : t('common.showAllCount', {
+                                      count: activeVouchers.length,
+                                      defaultValue: `Alle anzeigen (${activeVouchers.length})`,
+                                  })}
+                        </button>
+                    </div>
+                )}
 
                 <Advanced>
                     <div className="pt-1 flex justify-end">

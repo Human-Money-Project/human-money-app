@@ -31,6 +31,7 @@ import {
 import type { VoucherDetails, FrontendLifecycleStateDto } from "../../types";
 import { evaluateWalletSyncAlert } from "../../utils/walletSyncAlert";
 import { useVoucherCreation, standardRequiresCreatorGender } from "../../hooks/useVoucherCreation";
+import { useStandardUnits } from "../../hooks/useStandardUnits";
 import { translateSignatureRole } from "../../utils/signatureHints";
 import { summarizeDisclosedFields } from "../../utils/profileDisclosure";
 import { resolveCreationProtectionPreview } from "../../utils/voucherProtection";
@@ -44,6 +45,7 @@ interface CreateVoucherProps {
 
 export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps) {
     const { t } = useTranslation();
+    const { formatUnit } = useStandardUnits();
     const { protectAction } = useSession();
     const navigation = useOptionalNavigation();
     const {
@@ -376,6 +378,12 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                                 let displayUnit = abbreviation || unit || t('voucher.create.units');
                                 if (nonRedeemable && !displayUnit.trimStart().toUpperCase().startsWith("TEST")) {
                                     displayUnit = `TEST-${displayUnit}`;
+                                }
+                                if (parsedStandard.immutable.blueprint.unit) {
+                                    displayUnit = formatUnit(displayUnit, amount, {
+                                        standardUuid: parsedStandard.immutable.identity.uuid,
+                                        isTestVoucher: nonRedeemable,
+                                    });
                                 }
                                 return `${amount} ${displayUnit}`;
                             })()}

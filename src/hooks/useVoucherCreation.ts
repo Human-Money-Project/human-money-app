@@ -23,6 +23,7 @@ import {
     prefillCreatorFromProfile,
 } from "../utils/profileDisclosure";
 import { APP_EVENTS, useAppEvent } from "../utils/appEvents";
+import { parseStandardInfo } from "./useParsedStandards";
 import { SYNC_STATUS_UPDATED_EVENT } from "../utils/syncEvents";
 import { isSelectableLockServer } from "../utils/voucherProtection";
 import { resolveStandardLocale } from "../utils/standardI18n";
@@ -302,7 +303,10 @@ export function useVoucherCreation() {
     useEffect(() => {
         if (!hasAutoSelectedStandardRef.current && standards.length > 0 && !selectedStandardId) {
             hasAutoSelectedStandardRef.current = true;
-            void handleStandardChange(standards[0].id);
+            const preferred =
+                standards.find((s) => !parseStandardInfo(s).testOnly) ??
+                standards[0];
+            void handleStandardChange(preferred.id);
         }
     }, [standards, selectedStandardId, handleStandardChange]);
 

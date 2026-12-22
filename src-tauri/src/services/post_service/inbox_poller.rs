@@ -1698,6 +1698,11 @@ fn build_post_notices(
             new_ads: 0,
             counterparty_name: None,
             thread_id: None,
+            bundle_id: if stats.imported_payments == 1 {
+                stats.last_payment_bundle_id.clone()
+            } else {
+                None
+            },
         });
     }
 
@@ -1749,6 +1754,7 @@ fn build_post_notices(
                 new_ads: 0,
                 counterparty_name: cp_name,
                 thread_id: Some(thread_id),
+                bundle_id: None,
             });
         }
     }
@@ -1771,6 +1777,7 @@ fn build_post_notices(
             new_ads: 0,
             counterparty_name: None,
             thread_id: None,
+            bundle_id: None,
         });
     }
     post_notices
@@ -2668,5 +2675,30 @@ mod tests {
                 .any(|t| t.write_url == "https://market-relocated.example/sync.php"),
             "M8: revoked market_selected_syncs must stop polling after 20d grace window expires"
         );
+    }
+
+    #[test]
+    fn test_build_post_notices_sets_bundle_id_only_for_single_payment() {
+        let post_state = StoredPostState::default();
+
+        let mut single_stats = PostDispatchStats::default();
+        single_stats.record_imported_payment("bundle-only-1");
+        let single_notices = build_post_notices(&single_stats, &post_state, 100);
+        assert_eq!(single_notices.len(), 1);
+        assert_eq!(single_notices[0].kind, "payment");
+        assert_eq!(single_notices[0].imported_payments, 1);
+        assert_eq!(
+            single_notices[0].bundle_id.as_deref(),
+            Some("bundle-only-1")
+        );
+
+        let mut multi_stats = PostDispatchStats::default();
+        multi_stats.record_imported_payment("bundle-first");
+        multi_stats.record_imported_payment("bundle-second");
+        let multi_notices = build_post_notices(&multi_stats, &post_state, 200);
+        assert_eq!(multi_notices.len(), 1);
+        assert_eq!(multi_notices[0].kind, "payment");
+        assert_eq!(multi_notices[0].imported_payments, 2);
+        assert_eq!(multi_notices[0].bundle_id, None);
     }
 }

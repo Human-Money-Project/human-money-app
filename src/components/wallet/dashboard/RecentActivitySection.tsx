@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { Card } from '../../ui/Card';
 import { formatDateTime, formatSummary } from '../../../utils/format';
+import { useStandardUnits } from '../../../hooks/useStandardUnits';
 import {
     formatRecentActivityTimestamp,
     getWalletEventPresentation,
@@ -46,6 +47,7 @@ export function RecentActivitySection({
     onNavigate,
 }: RecentActivitySectionProps) {
     const { t } = useTranslation();
+    const { formatUnit } = useStandardUnits();
     const [, setClockTick] = useState(0);
     const nowMs = Date.now();
 
@@ -159,6 +161,7 @@ export function RecentActivitySection({
                             'dashboard',
                             t,
                             resolveIdentity,
+                            formatUnit,
                         );
                         const Icon = ICON_BY_KIND[presentation.kind];
                         return (

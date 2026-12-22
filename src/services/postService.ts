@@ -12,7 +12,7 @@ import {
     ThreadContext,
 } from "../types";
 import type { RejectDelayedBundleResult } from "./transferService";
-import { afterWalletMutation, triggerAutoBackup } from "../sync/syncBridge";
+import { afterWalletMutation, triggerAutoBackup, triggerDeferredBackup } from "../sync/syncBridge";
 import { APP_EVENTS, emitAppEvent } from "../utils/appEvents";
 import { detectIsWifiConnection } from "../utils/networkStatus";
 import { dispatchPostSyncEvents, notifyAppNoticesUpdated } from "../utils/syncEvents";
@@ -43,16 +43,45 @@ export const postService = {
     sendSigningRequestViaPost: async (
         recipientDid: string,
         containerBytes: number[] | Uint8Array,
-        password?: string
+        password?: string,
+        voucherId?: string
     ): Promise<FrontendPostDepositResult> => {
         const bytes = Array.isArray(containerBytes) ? containerBytes : Array.from(containerBytes);
         const res = await invoke<FrontendPostDepositResult>("send_signing_request_via_post", {
             recipientDid,
             containerBytes: bytes,
+            voucherId: voucherId || undefined,
             password: password || undefined,
         });
         notifyPostInboxUpdated();
         return res;
+    },
+
+    getSentSignRequests: async (
+        voucherId: string
+    ): Promise<Array<{ recipientDid: string; sentAt: number; channel: 'postbox' | 'file' }>> => {
+        if (!voucherId) return [];
+        const res = await invoke<Array<{ recipientDid: string; sentAt: number; channel: 'postbox' | 'file' }>>(
+            "get_sent_sign_requests",
+            { voucherId },
+        );
+        return Array.isArray(res) ? res : [];
+    },
+
+    recordSentSignRequest: async (
+        voucherId: string,
+        recipientDid: string,
+        channel: 'postbox' | 'file',
+        password?: string
+    ): Promise<void> => {
+        if (!voucherId || !recipientDid) return;
+        await invoke<void>("record_sent_sign_request", {
+            voucherId,
+            recipientDid,
+            channel,
+            password: password || undefined,
+        });
+        notifyPostInboxUpdated();
     },
 
     replyDetachedSignatureViaPost: async (
@@ -91,6 +120,7 @@ export const postService = {
             scheduleMarket: trustLevel >= 1,
             contactsUpdated: true,
             wotUpdated: true,
+            deferredBackup: true,
         });
         notifyPostInboxUpdated();
         notifyAppNoticesUpdated();
@@ -267,7 +297,9 @@ export const postService = {
             senderDid,
             password: password || undefined,
         });
-        afterWalletMutation(password);
+        if (res?.returnBundle) {
+            afterWalletMutation(password);
+        }
         notifyPostInboxUpdated();
         notifyAppNoticesUpdated();
         return res;
@@ -292,7 +324,7 @@ export const postService = {
             password: password || undefined,
         });
         notifyPostInboxUpdated();
-        triggerAutoBackup();
+        triggerDeferredBackup();
         return res;
     },
 
@@ -309,9 +341,11 @@ export const postService = {
         if (!res) {
             return res;
         }
-        const { hasBackupChanges } = dispatchPostSyncEvents(res);
-        if (hasBackupChanges) {
+        const { hasBackupChanges, hasCriticalBackupChanges } = dispatchPostSyncEvents(res);
+        if (hasCriticalBackupChanges) {
             triggerAutoBackup();
+        } else if (hasBackupChanges) {
+            triggerDeferredBackup();
         }
         return res;
     },

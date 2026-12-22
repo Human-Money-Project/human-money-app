@@ -3766,6 +3766,7 @@ fn wave4_counterparty_resolver_cache_and_dynamic_inbox_enrichment() {
                 created_at: now,
                 reply_syncs: vec![],
                 container_bytes: vec![],
+                voucher_id: None,
             });
         ps.pending_wot_handshakes
             .push(crate::models::FrontendPendingWotHandshake {
@@ -8657,4 +8658,48 @@ async fn incoming_non_contact_payment_standard_hash_mismatch_surfaces_banner_and
             .all(|v| v.is_empty()),
         "non-contact standard mismatch must be ACKed off Postbox"
     );
+}
+
+#[test]
+fn todo_0118_sent_sign_request_cache_roundtrip_and_channel_validation() {
+    let dir = TempDirGuard(crate::test_support::temp_test_dir("sent_sign_req_cache"));
+    let pw = "TestPassword123!";
+    let mut alice_svc =
+        crate::test_support::setup_test_app(&dir.0, "Alice", crate::test_support::ALICE_PHRASE, pw);
+    alice_svc.unlock_session(pw, 600).unwrap();
+    let bob_did = human_money_core::test_utils::ACTORS.bob.user_id.to_string();
+    let alice_state = crate::test_support::create_test_state(alice_svc);
+
+    // Invalid channel is rejected with exact error message
+    let bad = super::record_sent_sign_request_impl("voucher-1", &bob_did, "sms", Some(pw), &alice_state);
+    assert_eq!(
+        bad.unwrap_err().message,
+        "Invalid signing request channel"
+    );
+
+    // Positive baseline: empty before any send
+    assert!(super::get_sent_sign_requests_impl("voucher-1", &alice_state).unwrap().is_empty());
+
+    // File export recorded, then overwritten cleanly by postbox send for same (voucher, recipient)
+    super::record_sent_sign_request_impl("voucher-1", &bob_did, "file", Some(pw), &alice_state)
+        .unwrap();
+    let first = super::get_sent_sign_requests_impl("voucher-1", &alice_state).unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].channel, "file");
+    assert_eq!(first[0].recipient_did, bob_did);
+
+    super::record_sent_sign_request_impl("voucher-1", &bob_did, "postbox", Some(pw), &alice_state)
+        .unwrap();
+    let updated = super::get_sent_sign_requests_impl("voucher-1", &alice_state).unwrap();
+    assert_eq!(updated.len(), 1);
+    assert_eq!(updated[0].channel, "postbox");
+
+    // Oversized voucher_id is rejected on write and returns empty on read
+    let too_long = "x".repeat(129);
+    let len_err = super::record_sent_sign_request_impl(&too_long, &bob_did, "file", Some(pw), &alice_state);
+    assert_eq!(len_err.unwrap_err().message, "Invalid voucher ID");
+    assert!(super::get_sent_sign_requests_impl(&too_long, &alice_state).unwrap().is_empty());
+
+    // Isolated per voucher_id
+    assert!(super::get_sent_sign_requests_impl("voucher-other", &alice_state).unwrap().is_empty());
 }
