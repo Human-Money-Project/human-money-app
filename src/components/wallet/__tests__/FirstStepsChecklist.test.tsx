@@ -76,8 +76,24 @@ describe('FirstStepsChecklist (2-phase guided onboarding)', () => {
         fireEvent.click(screen.getByTestId('checklist-step-sync'));
         expect(onConnectStarterSync).toHaveBeenCalledTimes(1);
 
-        // Offline bypass moves straight to step 2 (profileCard)
+        // Offline bypass opens warning dialog first; Escape closes without skipping
         fireEvent.click(screen.getByTestId('checklist-skip-sync-offline-btn'));
+        expect(screen.getByTestId('skip-sync-confirm-setup-btn')).toBeInTheDocument();
+        expect(screen.getByTestId('skip-sync-confirm-continue-btn')).toBeInTheDocument();
+        fireEvent.keyDown(window, { key: 'Escape' });
+        expect(screen.queryByTestId('skip-sync-confirm-setup-btn')).not.toBeInTheDocument();
+        expect(screen.getByTestId('checklist-step-sync')).toBeInTheDocument();
+        expect(screen.getByText('0 von 3 erledigt')).toBeInTheDocument();
+
+        // Primary action inside warning dialog triggers the existing setup handler
+        fireEvent.click(screen.getByTestId('checklist-skip-sync-offline-btn'));
+        fireEvent.click(screen.getByTestId('skip-sync-confirm-setup-btn'));
+        expect(onConnectStarterSync).toHaveBeenCalledTimes(2);
+        expect(screen.getByTestId('checklist-step-sync')).toBeInTheDocument();
+
+        // Explicit secondary confirmation skips to step 2 (profileCard)
+        fireEvent.click(screen.getByTestId('checklist-skip-sync-offline-btn'));
+        fireEvent.click(screen.getByTestId('skip-sync-confirm-continue-btn'));
         expect(screen.getByText('1 von 3 erledigt')).toBeInTheDocument();
         expect(screen.getByTestId('checklist-step-profileCard')).toBeInTheDocument();
         expect(screen.queryByTestId('checklist-step-sync')).not.toBeInTheDocument();

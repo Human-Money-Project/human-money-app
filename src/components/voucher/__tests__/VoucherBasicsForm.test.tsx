@@ -264,7 +264,7 @@ describe('VoucherBasicsForm', () => {
         fireEvent.click(screen.getByTestId('required-sig-inc-guarantor'));
         expect(onReqChange).toHaveBeenCalledWith({ guarantor: 3 });
 
-        // 4. min == 0 && max > 0 (FreeTaler [0, 12]) -> hidden inside <Advanced> in Simple Mode, visible in Expert Mode
+        // 4. min == 0 && max > 0 (FreeTaler [0, 12]) -> visible in both Simple and Expert Mode
         const optionalStd: VoucherStandardDefinition = {
             ...mockParsedStandard,
             immutable: {
@@ -300,7 +300,11 @@ describe('VoucherBasicsForm', () => {
                 />
             </UiModeProvider>
         );
-        expect(screen.queryByTestId('required-signatures-card')).not.toBeInTheDocument();
+        expect(screen.getByTestId('required-signatures-card')).toBeInTheDocument();
+        expect(screen.getByTestId('required-sig-count-guarantor')).toHaveTextContent('0');
+        fireEvent.click(screen.getByTestId('required-sig-inc-guarantor'));
+        expect(onReqChange).toHaveBeenCalledWith({ guarantor: 1 });
+        onReqChange.mockClear();
         rerender(
             <UiModeProvider initialMode="expert">
                 <VoucherBasicsForm

@@ -131,4 +131,67 @@ describe('VoucherCard view-mode expand button', () => {
     expect(screen.getByTestId('voucher-card-l2-badge')).toHaveAttribute('data-protection-kind', 'protection_expired');
     expect(screen.getByTestId('voucher-card-l2-badge')).toHaveTextContent(/Check window ended|Prüffenster abgelaufen/i);
   });
+
+  it('keeps the full voucher amount visible during partial transfer and lets users restore the raw full amount without deselecting', () => {
+    const onToggleSelect = vi.fn();
+    const onAmountChange = vi.fn();
+    const fractionalVoucher: VoucherSummary = {
+      ...baseVoucher,
+      currentAmount: '10.1234',
+      displayCurrency: 'FT',
+    };
+
+    const { rerender } = render(
+      <UiModeProvider initialMode="simple">
+        <VoucherCard
+          voucher={fractionalVoucher}
+          mode="adjustable"
+          isSelected={true}
+          selectedAmount="5"
+          precision={2}
+          onToggleSelect={onToggleSelect}
+          onAmountChange={onAmountChange}
+        />
+      </UiModeProvider>,
+    );
+
+    expect(screen.getByTestId('voucher-card-partial-max')).toHaveTextContent(/10[.,]1234\s+FT/);
+    const fullBtn = screen.getByTestId('voucher-card-select-full-btn');
+    fireEvent.click(fullBtn);
+    expect(onAmountChange).toHaveBeenCalledWith('v-1', '10.1234', '10.1234');
+    expect(onToggleSelect).not.toHaveBeenCalled();
+
+    // Exact decimal equality (e.g. "10.12340" === "10.1234") hides the Full button
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <VoucherCard
+          voucher={fractionalVoucher}
+          mode="adjustable"
+          isSelected={true}
+          selectedAmount="10.12340"
+          precision={2}
+          onToggleSelect={onToggleSelect}
+          onAmountChange={onAmountChange}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.queryByTestId('voucher-card-select-full-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('voucher-card-partial-max')).toHaveTextContent(/10[.,]1234\s+FT/);
+
+    // Empty input still offers the Full button to recover the full amount
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <VoucherCard
+          voucher={fractionalVoucher}
+          mode="adjustable"
+          isSelected={true}
+          selectedAmount=""
+          precision={2}
+          onToggleSelect={onToggleSelect}
+          onAmountChange={onAmountChange}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.getByTestId('voucher-card-select-full-btn')).toBeInTheDocument();
+  });
 });

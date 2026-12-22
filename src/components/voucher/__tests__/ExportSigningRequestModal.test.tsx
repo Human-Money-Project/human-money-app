@@ -211,7 +211,7 @@ describe('ExportSigningRequestModal', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it('handles sendSigningRequestViaPost errors, zero syncs, and auto-close after success', async () => {
+  it('handles sendSigningRequestViaPost errors, zero syncs, and stays open on success until OK is clicked', async () => {
     const onClose = vi.fn();
     vi.mocked(voucherService.createSigningRequest).mockResolvedValue([9, 8]);
 
@@ -265,15 +265,19 @@ describe('ExportSigningRequestModal', () => {
         }
       });
 
-      expect(screen.getByText(/deposited to 2 postbox/i)).toBeInTheDocument();
+      expect(screen.getByTestId('signing-request-post-success')).toHaveTextContent(/deposited to 2 postbox/i);
+      // Form and duplicate send action must be hidden while confirmation is shown
+      expect(screen.queryByTestId('send-signing-request-post-button')).not.toBeInTheDocument();
+      // Must stay open even after a long wait — never auto-closes
       act(() => {
-        vi.advanceTimersByTime(1599);
+        vi.advanceTimersByTime(10000);
       });
       expect(onClose).not.toHaveBeenCalled();
 
-      act(() => {
-        vi.advanceTimersByTime(1);
-      });
+      // Only one action button (OK) closes the dialog
+      const okBtn = screen.getByRole('button', { name: en['common.ok'] });
+      expect(screen.queryByRole('button', { name: en['common.cancel'] })).not.toBeInTheDocument();
+      fireEvent.click(okBtn);
       expect(onClose).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
@@ -388,5 +392,67 @@ describe('ExportSigningRequestModal', () => {
         }),
       );
     });
+  });
+
+  it('discards a stale sendSigningRequestViaPost success response after closing and reopening the modal', async () => {
+    let resolveSend!: (val: { depositedTo: number; recipientDepositedTo: number; msgId: string; errors: string[] }) => void;
+    vi.mocked(voucherService.createSigningRequest).mockResolvedValueOnce([1, 2, 3]);
+    vi.mocked(postService.sendSigningRequestViaPost).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveSend = resolve;
+      }),
+    );
+
+    const onClose = vi.fn();
+    const { rerender } = render(
+      <ExportSigningRequestModal
+        isOpen={true}
+        voucherId="v-stale-1"
+        onClose={onClose}
+        config={null}
+        protectAction={async (fn) => fn(null)}
+        onConfigRefresh={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByPlaceholderText(en['voucher.export.pasteCardPlaceholder']), {
+      target: { value: 'did:key:z6MkStaleTarget' },
+    });
+    fireEvent.click(screen.getByTestId('send-signing-request-post-button'));
+
+    await waitFor(() => {
+      expect(postService.sendSigningRequestViaPost).toHaveBeenCalledTimes(1);
+    });
+
+    // User closes modal while send is still in flight, then reopens for a different voucher
+    rerender(
+      <ExportSigningRequestModal
+        isOpen={false}
+        voucherId="v-stale-1"
+        onClose={onClose}
+        config={null}
+        protectAction={async (fn) => fn(null)}
+        onConfigRefresh={vi.fn()}
+      />,
+    );
+    rerender(
+      <ExportSigningRequestModal
+        isOpen={true}
+        voucherId="v-fresh-2"
+        onClose={onClose}
+        config={null}
+        protectAction={async (fn) => fn(null)}
+        onConfigRefresh={vi.fn()}
+      />,
+    );
+
+    await act(async () => {
+      resolveSend({ depositedTo: 1, recipientDepositedTo: 1, msgId: 'msg-stale', errors: [] });
+      for (let i = 0; i < 4; i += 1) {
+        await Promise.resolve();
+      }
+    });
+
+    expect(screen.queryByTestId('signing-request-post-success')).not.toBeInTheDocument();
   });
 });

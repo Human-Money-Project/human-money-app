@@ -88,19 +88,23 @@ export function ExportSigningRequestModal({
     const [hasOwnSync, setHasOwnSync] = useState(false);
     const isMountedRef = useRef(true);
     const cardResolveGenRef = useRef(0);
+    const postSendGenRef = useRef(0);
 
     useEffect(() => {
         isMountedRef.current = true;
         return () => {
             isMountedRef.current = false;
             cardResolveGenRef.current += 1;
+            postSendGenRef.current += 1;
         };
     }, []);
 
     useEffect(() => {
         if (!isOpen) {
             cardResolveGenRef.current += 1;
+            postSendGenRef.current += 1;
             setIsResolvingCard(false);
+            setIsSendingViaPost(false);
             return;
         }
         if (typeof marketService?.getSyncOverviewStatus === 'function') {
@@ -226,13 +230,16 @@ export function ExportSigningRequestModal({
 
     const handleSendSigningRequestViaPost = async () => {
         if (!voucherId || isResolvingCard) return;
+        const sendGen = ++postSendGenRef.current;
         let normalizedDid: string | null = null;
         try {
             normalizedDid = await resolveTargetRecipientId(recipientId);
         } catch (e) {
+            if (!isMountedRef.current || postSendGenRef.current !== sendGen) return;
             setExportError(translateError(e, t));
             return;
         }
+        if (!isMountedRef.current || postSendGenRef.current !== sendGen) return;
         if (!normalizedDid) {
             setExportError(t('voucher.errorEnterRecipientDid'));
             return;
@@ -248,7 +255,7 @@ export function ExportSigningRequestModal({
             const bundleBytes = await protectAction(async (pwd) => {
                 return await voucherService.createSigningRequest(voucherId, config, pwd || undefined);
             });
-            if (!bundleBytes) return;
+            if (!bundleBytes || !isMountedRef.current || postSendGenRef.current !== sendGen) return;
             const res = await protectAction(async (pwd) => {
                 return await postService.sendSigningRequestViaPost(
                     normalizedDid,
@@ -256,27 +263,30 @@ export function ExportSigningRequestModal({
                     pwd || undefined,
                 );
             });
+            if (!isMountedRef.current || postSendGenRef.current !== sendGen) return;
             const recipientDelivered = res?.recipientDepositedTo ?? 0;
             if (recipientDelivered > 0) {
                 setPostSuccessMsg(t('voucher.signRequest.sentViaPostSuccess', { count: recipientDelivered }));
-                setTimeout(() => {
-                    resetAndClose();
-                }, 1600);
             } else if (res && res.errors && res.errors.length > 0) {
                 setExportError(translateErrorList(res.errors, t, '; '));
             } else {
                 setExportError(t('voucher.signRequest.sentViaPostZeroSyncs'));
             }
         } catch (e) {
+            if (!isMountedRef.current || postSendGenRef.current !== sendGen) return;
             setExportError(translateError(e, t));
         } finally {
-            setIsSendingViaPost(false);
+            if (isMountedRef.current && postSendGenRef.current === sendGen) {
+                setIsSendingViaPost(false);
+            }
         }
     };
 
     const resetAndClose = () => {
         cardResolveGenRef.current += 1;
+        postSendGenRef.current += 1;
         setIsResolvingCard(false);
+        setIsSendingViaPost(false);
         setRecipientId("");
         setFileOnlyMode(false);
         setProtectWithPassword(false);
@@ -341,12 +351,22 @@ export function ExportSigningRequestModal({
     const fileConfirmLabel = canNativeShareFile()
         ? t('voucher.export.shareRequest')
         : t('voucher.export.saveFileRequest');
+    const isPostSuccess = Boolean(postSuccessMsg);
 
     return (
         <ConfirmationModal
             isOpen={isOpen}
             title={t('voucher.export.title')}
             description={
+                isPostSuccess ? (
+                    <div
+                        data-testid="signing-request-post-success"
+                        className="p-4 bg-emerald-50 text-emerald-800 rounded-xl text-sm font-bold border border-emerald-200 flex items-center gap-3 animate-in fade-in"
+                    >
+                        <CheckCircle2 size={20} className="shrink-0 text-emerald-600" />
+                        <span>{postSuccessMsg}</span>
+                    </div>
+                ) : (
                 <div className="space-y-5 pt-2">
                     {missingSignaturesSummary && (
                         <div
@@ -519,25 +539,21 @@ export function ExportSigningRequestModal({
                         </div>
                     </Disclosure>
 
-                    {postSuccessMsg && (
-                        <div className="p-3 bg-emerald-50 text-emerald-700 rounded-xl text-xs font-bold border border-emerald-200 flex items-center gap-2 animate-in fade-in">
-                            <CheckCircle2 size={16} className="shrink-0 text-emerald-600" />
-                            <span>{postSuccessMsg}</span>
-                        </div>
-                    )}
                     {exportError && (
                         <div className="p-3 bg-rose-50 text-rose-600 rounded-xl text-xs font-bold border border-rose-100 animate-in shake duration-500">
                             {exportError}
                         </div>
                     )}
                 </div>
+                )
             }
-            confirmText={fileConfirmLabel}
-            confirmVariant={isPostButtonActive ? 'secondary' : 'primary'}
-            onConfirm={handleExportSigningRequest}
+            confirmText={isPostSuccess ? t('common.ok') : fileConfirmLabel}
+            confirmVariant={isPostSuccess ? 'primary' : (isPostButtonActive ? 'secondary' : 'primary')}
+            hideCancel={isPostSuccess}
+            onConfirm={isPostSuccess ? resetAndClose : handleExportSigningRequest}
             onCancel={resetAndClose}
-            isProcessing={isExporting}
-            confirmDisabled={isResolvingCard}
+            isProcessing={isPostSuccess ? false : isExporting}
+            confirmDisabled={isPostSuccess ? false : isResolvingCard}
         />
     );
 }

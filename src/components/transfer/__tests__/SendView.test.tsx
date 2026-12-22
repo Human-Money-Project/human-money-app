@@ -8,7 +8,7 @@ import { sendReducer, initialSendState } from '../sendTransferHelpers';
 import { evaluateWalletSyncAlert } from '../../../utils/walletSyncAlert';
 import { invalidateContactResolverCache } from '../../../hooks/useContactResolver';
 import { invoke } from '@tauri-apps/api/core';
-import { VoucherSummary, VoucherStandardInfo, Contact, AppConfigDto } from '../../../types';
+import { VoucherSummary, VoucherStandardInfo, Contact, AppConfigDto, AssetClassSummary } from '../../../types';
 import { UiModeProvider } from '../../../context/UiModeContext';
 
 const { mockNavigate } = vi.hoisted(() => ({
@@ -2544,6 +2544,134 @@ amount_decimal_places = 4`,
       </UiModeProvider>,
     );
     expect(screen.queryByTestId('send-selection-offline-notice')).not.toBeInTheDocument();
+  });
+
+  it('collapses manual voucher selection and restores auto-select hint when typing a target amount', () => {
+    const onTargetAmountChange = vi.fn();
+    render(
+      <UiModeProvider initialMode="simple">
+        <AssetInventory
+          filteredVouchers={[
+            {
+              localInstanceId: 'v-auto',
+              voucherId: 'vid-auto',
+              issuerId: 'did:key:zIssuer',
+              creatorId: 'did:key:zCreator',
+              creatorFirstName: 'Alice',
+              creatorLastName: 'Meyer',
+              displayStandardName: 'FreeTaler',
+              rawStandardName: 'FreeTaler',
+              displayCurrency: 'FT',
+              currentAmount: '10',
+              nominalAmount: '10',
+              validUntil: '2027-12-31T00:00:00Z',
+              status: 'active',
+              isTestVoucher: false,
+              allowPartialTransfers: true,
+              isIssuer: false,
+              isInRecovery: false,
+              isQuarantined: false,
+              voucherStandardUuid: 'std-ft',
+              trust: { score: 1, trustPercent: 100, isOwnVoucher: false, blockedByOffender: false, additionalPathsCount: 0, viaGuarantor: false, bestPathNames: [] },
+              hasLayer2Anchor: true,
+            } as unknown as VoucherSummary,
+          ]}
+          activeAssetClasses={[
+            {
+              standardUuid: 'std-ft',
+              isTestVoucher: false,
+              displayStandardName: 'FreeTaler',
+              displayCurrency: 'FT',
+              totalAmount: '10',
+              voucherCount: 1,
+            } as unknown as AssetClassSummary,
+          ]}
+          selectedStandardId="freetaler"
+          selectedIsTest={false}
+          onStandardSelect={vi.fn()}
+          targetAmountStr=""
+          onTargetAmountChange={onTargetAmountChange}
+          selection={new Map()}
+          onVoucherToggle={vi.fn()}
+          onAmountChange={vi.fn()}
+          uuidToPrecisionMap={new Map([['std-ft', 2]])}
+          standardIdToUuidMap={new Map([['freetaler', 'std-ft']])}
+        />
+      </UiModeProvider>,
+    );
+
+    const toggleBtn = screen.getByTestId('manual-voucher-selection-toggle');
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByTestId('target-amount-auto-hint')).toBeInTheDocument();
+
+    // Opening manual selection hides the auto-select hint so UI state never contradicts itself
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.queryByTestId('target-amount-auto-hint')).not.toBeInTheDocument();
+
+    // Typing a target amount collapses manual selection and brings back auto-select hint
+    fireEvent.change(screen.getByLabelText(/Target Amount|Zielbetrag/i), { target: { value: '5' } });
+    expect(onTargetAmountChange).toHaveBeenCalledWith('5');
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByTestId('target-amount-auto-hint')).toBeInTheDocument();
+  });
+
+  it('hides auto-select hint while selectionMode is manual even when manual selection list is collapsed', () => {
+    render(
+      <UiModeProvider initialMode="simple">
+        <AssetInventory
+          filteredVouchers={[
+            {
+              localInstanceId: 'v-man',
+              voucherId: 'vid-man',
+              issuerId: 'did:key:zIssuer',
+              creatorId: 'did:key:zCreator',
+              creatorFirstName: 'Alice',
+              creatorLastName: 'Meyer',
+              displayStandardName: 'FreeTaler',
+              rawStandardName: 'FreeTaler',
+              displayCurrency: 'FT',
+              currentAmount: '10',
+              nominalAmount: '10',
+              validUntil: '2027-12-31T00:00:00Z',
+              status: 'active',
+              isTestVoucher: false,
+              allowPartialTransfers: true,
+              isIssuer: false,
+              isInRecovery: false,
+              isQuarantined: false,
+              voucherStandardUuid: 'std-ft',
+              trust: { score: 1, trustPercent: 100, isOwnVoucher: false, blockedByOffender: false, additionalPathsCount: 0, viaGuarantor: false, bestPathNames: [] },
+              hasLayer2Anchor: true,
+            } as unknown as VoucherSummary,
+          ]}
+          activeAssetClasses={[
+            {
+              standardUuid: 'std-ft',
+              isTestVoucher: false,
+              displayStandardName: 'FreeTaler',
+              displayCurrency: 'FT',
+              totalAmount: '10',
+              voucherCount: 1,
+            } as unknown as AssetClassSummary,
+          ]}
+          selectedStandardId="freetaler"
+          selectedIsTest={false}
+          onStandardSelect={vi.fn()}
+          targetAmountStr=""
+          onTargetAmountChange={vi.fn()}
+          selection={new Map([['v-man', '10']])}
+          selectionMode="manual"
+          onVoucherToggle={vi.fn()}
+          onAmountChange={vi.fn()}
+          uuidToPrecisionMap={new Map([['std-ft', 2]])}
+          standardIdToUuidMap={new Map([['freetaler', 'std-ft']])}
+        />
+      </UiModeProvider>,
+    );
+
+    expect(screen.getByTestId('manual-voucher-selection-toggle')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('target-amount-auto-hint')).not.toBeInTheDocument();
   });
 });
 

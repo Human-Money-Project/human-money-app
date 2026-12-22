@@ -15,7 +15,12 @@ import { Button } from "./Button";
 import { TrustBadge } from "./TrustBadge";
 import { VoucherProtectionBadge } from "./VoucherProtectionBadge";
 import { Advanced } from "./Advanced";
-import { formatAmount, formatDate } from "../../utils/format";
+import {
+    formatAmount,
+    formatDate,
+    getDecimalFractionLength,
+    parseDecimalToScaledBigInt,
+} from "../../utils/format";
 import { UserAvatar } from "./UserAvatar";
 
 interface VoucherCardProps {
@@ -281,23 +286,62 @@ export const VoucherCard = React.memo(({
                         </div>
 
                         {/* Adjustable Amount Section (SendView) */}
-                        {mode === 'adjustable' && isSelected && voucher.allowPartialTransfers && (
-                            <div className="px-6 pb-6 animate-in fade-in slide-in-from-top-2" onClick={(e) => e.stopPropagation()}>
-                                <div className="pt-4 border-t border-theme-primary/10 flex items-center justify-between">
-                                    <span className="text-[9px] font-black text-theme-primary uppercase tracking-widest">{t('transfer.partialSend')}</span>
-                                    <div className="flex items-center gap-2">
-                                        <input 
-                                            type="text"
-                                            inputMode="decimal"
-                                            value={selectedAmount} 
-                                            onChange={(e) => onAmountChange?.(voucher.localInstanceId, e.target.value.replace(',', '.'), voucher.currentAmount)}
-                                            className="w-24 py-1.5 px-3 text-right font-black text-xs rounded-xl border border-theme-primary/30 focus:outline-none focus:ring-2 focus:ring-theme-primary/20"
-                                            aria-label={t('transfer.partialSend')}
-                                        />
+                        {mode === 'adjustable' && isSelected && voucher.allowPartialTransfers && (() => {
+                            const maxPrecision = Math.min(
+                                18,
+                                Math.max(precision, getDecimalFractionLength(voucher.currentAmount, true)),
+                            );
+                            const formattedMax = formatAmount(voucher.currentAmount, maxPrecision);
+                            const compareScale = Math.max(
+                                getDecimalFractionLength(selectedAmount ?? '', false),
+                                getDecimalFractionLength(voucher.currentAmount, false),
+                            );
+                            const selectedScaled = parseDecimalToScaledBigInt(selectedAmount ?? '', compareScale);
+                            const maxScaled = parseDecimalToScaledBigInt(voucher.currentAmount, compareScale);
+                            const isFullAmountSelected =
+                                selectedScaled !== null && maxScaled !== null && selectedScaled === maxScaled;
+
+                            return (
+                                <div className="px-6 pb-6 animate-in fade-in slide-in-from-top-2" onClick={(e) => e.stopPropagation()}>
+                                    <div className="pt-4 border-t border-theme-primary/10 flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex flex-col">
+                                            <span className="text-[9px] font-black text-theme-primary uppercase tracking-widest">
+                                                {t('transfer.partialSend')}
+                                            </span>
+                                            <span
+                                                data-testid="voucher-card-partial-max"
+                                                className="text-[11px] font-medium text-theme-light"
+                                            >
+                                                {t('transfer.partialSendOfMax', {
+                                                    max: formattedMax,
+                                                    unit: voucher.displayCurrency,
+                                                })}
+                                            </span>
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                            {!isFullAmountSelected && (
+                                                <button
+                                                    type="button"
+                                                    data-testid="voucher-card-select-full-btn"
+                                                    onClick={() => onAmountChange?.(voucher.localInstanceId, voucher.currentAmount, voucher.currentAmount)}
+                                                    className="px-2.5 py-1.5 rounded-xl border border-theme-primary/30 bg-theme-primary/5 hover:bg-theme-primary/10 text-[11px] font-bold text-theme-primary transition-colors cursor-pointer whitespace-nowrap"
+                                                >
+                                                    {t('transfer.selectFullAmount', { max: formattedMax })}
+                                                </button>
+                                            )}
+                                            <input 
+                                                type="text"
+                                                inputMode="decimal"
+                                                value={selectedAmount} 
+                                                onChange={(e) => onAmountChange?.(voucher.localInstanceId, e.target.value.replace(',', '.'), voucher.currentAmount)}
+                                                className="w-24 py-1.5 px-3 text-right font-black text-xs rounded-xl border border-theme-primary/30 focus:outline-none focus:ring-2 focus:ring-theme-primary/20"
+                                                aria-label={t('transfer.partialSend')}
+                                            />
+                                        </div>
                                     </div>
                                 </div>
-                            </div>
-                        )}
+                            );
+                        })()}
 
                         {/* Expanded Content (WalletView) */}
                         <div className={`transition-all duration-500 ease-in-out ${isExpanded ? 'max-h-[800px] opacity-100 pb-6 px-6' : 'max-h-0 opacity-0 overflow-hidden'}`}>

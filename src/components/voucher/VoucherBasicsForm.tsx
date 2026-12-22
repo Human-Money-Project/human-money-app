@@ -812,7 +812,7 @@ export function VoucherBasicsForm({
                                     </div>
                                 </div>
                             );
-                            return minGuarantors === 0 ? <Advanced>{cardNode}</Advanced> : cardNode;
+                            return cardNode;
                         })()}
                     </div>
 

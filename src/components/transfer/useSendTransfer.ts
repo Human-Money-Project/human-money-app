@@ -1210,7 +1210,7 @@ export function useSendTransfer({
         availableVouchers, pendingReconciliationCount, filteredVouchers, activeAssetClasses, ownUserId, trustStatus,
         appConfig, contacts, standardIdToUuidMap, uuidToPrecisionMap,
         isReconcilingL2, isSpendBlocked, hasMixedOnlineBackends, hasPublishedCard, sendCardOverride, setSendCardOverride,
-        selectedMap, selectionStats, currentPlan, detectedPrivacy,
+        selectedMap, selectionStats, selectionMode, currentPlan, detectedPrivacy,
         roundUpAnchor: activeRoundUpAnchor, activeRoundUpSummary, handleSelectRoundUp,
         isResolvingCard, isPreviewPending, confirmedSnapshot, closeConfirm,
         recipientGeo, ephemeralWotList, courtesyRedeemMeta,

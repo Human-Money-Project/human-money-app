@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { Card } from "../ui/Card";
 import { Button } from "../ui/Button";
+import { ModalShell } from "../ui/ModalShell";
 import { useNavigation } from "../../context/NavigationContext";
 import { PublicProfile } from "../../types";
 import {
@@ -238,6 +239,7 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
     const [offlineModeChosen, setOfflineModeChosen] = useState<boolean>(() =>
         isOfflineStartChosen(offlineScope),
     );
+    const [showSkipSyncWarning, setShowSkipSyncWarning] = useState(false);
 
     useEffect(() => {
         try {
@@ -408,7 +410,7 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
                                     type="button"
                                     size="xs"
                                     variant="outline"
-                                    onClick={handleSkipSyncOffline}
+                                    onClick={() => setShowSkipSyncWarning(true)}
                                     data-testid="checklist-skip-sync-offline-btn"
                                 >
                                     {t(
@@ -443,6 +445,67 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
                     </div>
                 )}
             </Card>
+
+            <ModalShell
+                isOpen={showSkipSyncWarning && activeStep?.id === "sync"}
+                onClose={() => setShowSkipSyncWarning(false)}
+                closeOnBackdrop={false}
+                maxWidth="md"
+                title={
+                    <h2 className="text-xl font-bold text-theme-primary mb-2">
+                        {t(
+                            "dashboard.setupChecklist.skipSyncConfirmTitle",
+                            "Wirklich ohne Online-Postfach starten?",
+                        )}
+                    </h2>
+                }
+                description={
+                    <p className="text-sm text-theme-secondary leading-relaxed">
+                        {t(
+                            "dashboard.setupChecklist.skipSyncConfirmDesc",
+                            "Das Online-Postfach ist die wichtigste Funktion der App: Es sichert dein Profil automatisch, schützt vor Doppelausgaben und lässt dich Zahlungen sowie Bürgschafts-Anfragen direkt empfangen. Wir empfehlen dringend, es sofort einzurichten.",
+                        )}
+                    </p>
+                }
+                footer={
+                    <div className="flex flex-col-reverse sm:grid sm:grid-cols-2 gap-2.5 sm:gap-3">
+                        <Button
+                            type="button"
+                            variant="secondary"
+                            data-testid="skip-sync-confirm-continue-btn"
+                            onClick={() => {
+                                setShowSkipSyncWarning(false);
+                                handleSkipSyncOffline();
+                            }}
+                            className="w-full"
+                        >
+                            {t(
+                                "dashboard.setupChecklist.skipSyncConfirmContinueBtn",
+                                "Trotzdem ohne Postfach",
+                            )}
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="primary"
+                            data-testid="skip-sync-confirm-setup-btn"
+                            onClick={() => {
+                                setShowSkipSyncWarning(false);
+                                if (activeStep) {
+                                    executeSetupChecklistAction(activeStep.action, navigate, {
+                                        onConnectStarterSync,
+                                    });
+                                }
+                            }}
+                            className="w-full"
+                        >
+                            {t(
+                                "dashboard.setupChecklist.skipSyncConfirmSetupBtn",
+                                "Postfach jetzt einrichten",
+                            )}
+                        </Button>
+                    </div>
+                }
+            />
         </div>
     );
 };

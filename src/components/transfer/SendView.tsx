@@ -188,6 +188,7 @@ export function SendView({
                         amountHint={flow.amountHint}
                         maxAvailableAmount={flow.maxAvailableAmount}
                         selection={flow.selectedMap}
+                        selectionMode={flow.selectionMode}
                         onVoucherToggle={flow.handleVoucherToggle}
                         onAmountChange={flow.handleAmountChange}
                         uuidToPrecisionMap={flow.uuidToPrecisionMap}

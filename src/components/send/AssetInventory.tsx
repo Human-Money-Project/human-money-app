@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Coins, Filter, CreditCard, ShieldCheck, AlertCircle, WifiOff } from 'lucide-react';
 import { Button } from '../ui/Button';
@@ -26,6 +27,7 @@ interface AssetInventoryProps {
   amountHint?: string | null;
   maxAvailableAmount?: string;
   selection: Map<string, string>;
+  selectionMode?: 'auto' | 'manual';
   onVoucherToggle: (v: VoucherSummary) => void;
   onAmountChange: (id: string, amt: string, max: string) => void;
   uuidToPrecisionMap: Map<string, number>;
@@ -53,6 +55,7 @@ export function AssetInventory({
   amountHint = null,
   maxAvailableAmount,
   selection,
+  selectionMode = 'auto',
   onVoucherToggle,
   onAmountChange,
   uuidToPrecisionMap,
@@ -69,6 +72,7 @@ export function AssetInventory({
   onReceiveVoucher,
 }: AssetInventoryProps) {
   const { t } = useTranslation();
+  const [isManualOpen, setIsManualOpen] = useState(false);
   const resolveStandardId = (standardUuid: string): string =>
     [...standardIdToUuidMap.entries()].find(([, uuid]) => uuid === standardUuid)?.[0] || standardUuid;
 
@@ -135,7 +139,10 @@ export function AssetInventory({
                 <Input
                   id="target-amount"
                   value={targetAmountStr}
-                  onChange={(e) => onTargetAmountChange(e.target.value)}
+                  onChange={(e) => {
+                    setIsManualOpen(false);
+                    onTargetAmountChange(e.target.value);
+                  }}
                   type="number"
                   min="0"
                   max={maxAvailableAmount || undefined}
@@ -185,6 +192,14 @@ export function AssetInventory({
                 </select>
               ) : null}
             </div>
+            {!isManualOpen && selectionMode === 'auto' && (
+              <p
+                data-testid="target-amount-auto-hint"
+                className="text-[11px] text-theme-light leading-snug"
+              >
+                {t('transfer.autoSelectHint', 'Gutscheine werden automatisch ausgewählt.')}
+              </p>
+            )}
             {amountHint && (
               <p
                 data-testid="amount-validation-hint"
@@ -312,7 +327,8 @@ export function AssetInventory({
 
         {hasAnyActiveVouchers ? (
           <Disclosure
-            defaultOpen={false}
+            open={isManualOpen}
+            onOpenChange={setIsManualOpen}
             title={t('transfer.selectVouchersManually')}
             toggleTestId="manual-voucher-selection-toggle"
             className="border border-theme-subtle rounded-2xl overflow-hidden bg-white/50"

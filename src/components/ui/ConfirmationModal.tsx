@@ -11,6 +11,7 @@ export interface ConfirmationModalProps {
     confirmVariant?: "primary" | "secondary" | "outline" | "danger";
     confirmText?: string;
     cancelText?: string;
+    hideCancel?: boolean;
     onConfirm: () => void;
     onCancel: () => void;
     isProcessing?: boolean;
@@ -25,6 +26,7 @@ export function ConfirmationModal({
     confirmVariant = "primary",
     confirmText, 
     cancelText, 
+    hideCancel = false,
     onConfirm, 
     onCancel,
     isProcessing = false,
@@ -40,15 +42,17 @@ export function ConfirmationModal({
             maxWidth="md"
             title={<h2 className="text-xl font-bold text-theme-primary mb-2">{title}</h2>}
             footer={
-                <div className="flex flex-col-reverse sm:grid sm:grid-cols-2 gap-2.5 sm:gap-3">
-                    <Button
-                        variant="secondary"
-                        onClick={onCancel}
-                        disabled={isProcessing}
-                        className="w-full"
-                    >
-                        {cancelText || t('common.cancel')}
-                    </Button>
+                <div className={hideCancel ? "flex justify-end" : "flex flex-col-reverse sm:grid sm:grid-cols-2 gap-2.5 sm:gap-3"}>
+                    {!hideCancel && (
+                        <Button
+                            variant="secondary"
+                            onClick={onCancel}
+                            disabled={isProcessing}
+                            className="w-full"
+                        >
+                            {cancelText || t('common.cancel')}
+                        </Button>
+                    )}
                     <Button
                         variant={confirmVariant}
                         onClick={onConfirm}
