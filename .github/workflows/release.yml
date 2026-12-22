@@ -53,7 +53,7 @@ jobs:
             args: ""
             bundle_path: "human-money-app/src-tauri/target/release/bundle"
           - label: macOS Universal DMG
-            platform: macos-latest
+            platform: macos-15-intel
             dist_channel: dmg
             bundles: dmg
             args: "--target universal-apple-darwin"
@@ -114,7 +114,7 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.94.1
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.dist_channel == 'dmg' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Install Linux dependencies
         if: matrix.platform == 'ubuntu-22.04'
