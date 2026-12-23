@@ -149,6 +149,10 @@ jobs:
     name: Build ${{ matrix.label }} (${{ matrix.dist_channel }})
     needs: [validate]
     runs-on: ${{ matrix.platform }}
+    # Allow macOS runner outages/timeouts on full releases without using `if: always()`
+    # on the downstream release job. Manual `macos_only` retries stay strict.
+    continue-on-error: ${{ matrix.dist_channel == 'dmg' && !(github.event_name == 'workflow_dispatch' && inputs.macos_only) }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -468,16 +472,7 @@ jobs:
   release:
     name: Create Draft Release
     needs: [validate, desktop-build, android-build]
-    # Allow Draft Release creation even if only the macOS runner failed/timed out.
-    # Required non-macOS artifacts are strictly verified below before publishing the draft.
-    if: >-
-      ${{
-        always()
-        && (github.event_name != 'workflow_dispatch' || (!inputs.use_dev_channel && !inputs.macos_only))
-        && needs.validate.result == 'success'
-        && needs.android-build.result == 'success'
-        && (needs.desktop-build.result == 'success' || needs.desktop-build.result == 'failure' || needs.desktop-build.result == 'cancelled')
-      }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.use_dev_channel && !inputs.macos_only) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -670,14 +665,34 @@ jobs:
           fi
 
       - name: Create Draft GitHub Release (never live without offline signature)
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.get_version.outputs.release_tag }}
-          name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('Draft v{0}', env.APP_VERSION) }}
-          draft: true
-          target_commitish: ${{ github.sha }}
-          fail_on_unmatched_files: true
-          prerelease: ${{ steps.get_version.outputs.is_prerelease == 'true' }}
-          generate_release_notes: ${{ startsWith(github.ref, 'refs/tags/') }}
-          files: release-assets/*
-          body_path: release-body.md
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.get_version.outputs.release_tag }}
+          RELEASE_TITLE: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('Draft v{0}', env.APP_VERSION) }}
+          IS_PRERELEASE: ${{ steps.get_version.outputs.is_prerelease }}
+          IS_TAG_REF: ${{ startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ASSETS=(release-assets/*)
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "ERROR: No release assets found in release-assets/." >&2
+            exit 1
+          fi
+          ARGS=(
+            "$RELEASE_TAG"
+            "${ASSETS[@]}"
+            --repo "$GITHUB_REPOSITORY"
+            --draft
+            --target "$GITHUB_SHA"
+            --title "$RELEASE_TITLE"
+            --notes-file release-body.md
+          )
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            ARGS+=(--prerelease)
+          fi
+          if [ "$IS_TAG_REF" = "true" ]; then
+            ARGS+=(--generate-notes)
+          fi
+          gh release create "${ARGS[@]}"
