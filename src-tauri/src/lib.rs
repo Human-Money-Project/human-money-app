@@ -556,7 +556,7 @@ pub(crate) fn format_linux_desktop_entry(exe_str: &str) -> Option<String> {
         }
     }
     Some(format!(
-        "[Desktop Entry]\nType=Application\nName=Human Money App\nExec=\"{}\" %u\nTerminal=false\nNoDisplay=true\nMimeType=x-scheme-handler/humoco;\n",
+        "[Desktop Entry]\nType=Application\nName=Human Money\nExec=\"{}\" %u\nTerminal=false\nNoDisplay=true\nMimeType=x-scheme-handler/humoco;\n",
         escaped
     ))
 }
@@ -1398,6 +1398,7 @@ mod launch_tests {
 
         let plain = format_linux_desktop_entry("/opt/humoco/app").unwrap();
         assert!(plain.starts_with("[Desktop Entry]\n"));
+        assert!(plain.contains("Name=Human Money\n"));
         assert!(plain.contains("Exec=\"/opt/humoco/app\" %u\n"));
         assert!(plain.contains("MimeType=x-scheme-handler/humoco;\n"));
     }

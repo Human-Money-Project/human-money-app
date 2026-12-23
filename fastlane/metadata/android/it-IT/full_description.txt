@@ -1,0 +1,11 @@
+Dalla promessa personale fino alla valuta locale: utilizzabile offline, autodeterminata e basata sulla fiducia reale.
+
+Human Money è uno strumento aperto di uso quotidiano per buoni personali diretti e scambi locali — senza banche, senza blockchain, senza commissioni e senza conti centrali. L'app non è una banca, non è una borsa, non è un custode e non è un servizio di pagamento. Gestisce esclusivamente buoni locali creati direttamente dalle persone (ad esempio per aiuto di vicinato, tempo, competenze, beni o valute comunitarie e regionali).
+
+Cosa offre:
+- 100% utilizzabile offline: crea, verifica, invia e ricevi buoni tramite codice QR o file, senza connessione internet.
+- Fiducia reale invece di un punteggio globale: decidi tu localmente di quali contatti e comunità fidarti. Nessun punteggio di credito centrale, nessun tracciamento.
+- Standard flessibili: inizia con esempi inclusi come Minuto o FreeTaler, oppure definisci standard personalizzati per il tuo gruppo, associazione o regione.
+- Casella online facoltativa: se vuoi, collega una casella crittografata end-to-end (anche ospitabile in autonomia) per backup, annunci locali e consegna asincrona — senza obbligo di cloud.
+- Protetta localmente e recuperabile: i tuoi dati restano crittografati sul dispositivo. Parole di recupero e contatti fidati opzionali ti aiutano a ripristinare il profilo in caso di necessità.
+- Aperta e senza pubblicità: open source (Apache-2.0), nessun tracciamento, nessuna pubblicità, nessun costo nascosto.

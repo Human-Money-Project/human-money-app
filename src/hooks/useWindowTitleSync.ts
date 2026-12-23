@@ -14,9 +14,9 @@ export function useWindowTitleSync(profileName: string) {
                 const { getCurrentWindow } = await import("@tauri-apps/api/window");
                 const win = getCurrentWindow();
                 if (profileName) {
-                    await win.setTitle(`Human Money App - ${profileName}`);
+                    await win.setTitle(`Human Money - ${profileName}`);
                 } else {
-                    await win.setTitle('Human Money App');
+                    await win.setTitle('Human Money');
                 }
             } catch (e) {
                 logger.warn(`Failed to update window title: ${stringifyError(e)}`);

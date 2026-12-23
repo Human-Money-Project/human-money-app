@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="src/assets/logo.png" alt="Human Money App Logo" width="100" />
+<img src="src/assets/logo.png" alt="Human Money Logo" width="100" />
 
-# Human Money App
+# Human Money
 
-**Money from people, for people — no banks, no blockchain.**
+**Your trust as currency — from individual promises to regional currencies.**
 
-An open-source **desktop and mobile app** for human-issued, offline-first, trust-based value exchange.
+An open-source **desktop and mobile app** — offline-capable, self-determined, and built on real human trust, with no banks, no blockchain, no fees, and no central accounts.
 
 [![Build Status](https://github.com/Human-Money-Project/human-money-app/actions/workflows/release.yml/badge.svg)](https://github.com/Human-Money-Project/human-money-app/actions)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)

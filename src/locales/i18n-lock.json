@@ -3178,7 +3178,7 @@
     }
   },
   "common.appName": {
-    "source_text": "Human Money App",
+    "source_text": "Human Money",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -3186,7 +3186,7 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     },
-    "ai_hint": "Brand name 'Human Money App' displayed in the sidebar header."
+    "ai_hint": "Brand name 'Human Money' displayed in the sidebar header."
   },
   "common.apply": {
     "source_text": "Apply",

@@ -1,0 +1,11 @@
+From personal promises of value to local regional currencies — offline-capable, self-determined, and built on real human trust.
+
+Human Money is an open everyday tool for direct, personal vouchers and local exchange circles — with no banks, no blockchain, no fees, and no central accounts. The app is not a bank, not an exchange, not a custodian, and not a payment service provider. It strictly manages local, self-created vouchers and value promises (for example for neighborhood help, time, skills, goods, or community and regional currencies).
+
+What you get:
+- 100% offline-capable: Issue, verify, send, and receive vouchers via QR code or file — no internet connection required.
+- Real trust instead of a global score: You decide locally which contacts and communities you trust. No central credit score, no tracking.
+- Flexible voucher standards: Start with built-in examples such as Minuto or FreeTaler, or define custom standards for your group, club, or region.
+- Optional online mailbox: If you wish, connect an end-to-end encrypted mailbox (also self-hostable) for backups, marketplace listings, and asynchronous delivery — with zero forced cloud.
+- Encrypted locally and recoverable: Your data stays encrypted on your device. Recovery words and optional trusted contacts help you restore your profile when needed.
+- Open and ad-free: Open source (Apache-2.0), no tracking, no ads, no hidden fees.

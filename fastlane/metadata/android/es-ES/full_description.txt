@@ -1,0 +1,11 @@
+Desde promesas personales de valor hasta monedas regionales locales: funciona sin conexión, de forma autónoma y basada en la confianza real.
+
+Human Money es una herramienta cotidiana abierta para vales personales directos y redes de intercambio local, sin bancos, sin blockchain, sin comisiones y sin cuentas centrales. La aplicación no es un banco, no es una casa de cambio, no es un custodio ni un servicio de pago. Gestiona únicamente vales locales creados por las propias personas (por ejemplo, para ayuda vecinal, tiempo, habilidades, bienes o monedas comunitarias y regionales).
+
+Qué ofrece:
+- 100 % utilizable sin conexión: crea, verifica, envía y recibe vales mediante código QR o archivo, sin necesidad de internet.
+- Confianza real en lugar de puntuaciones globales: tú decides localmente en qué contactos y comunidades confías. Sin puntuación crediticia central ni rastreo.
+- Estándares flexibles: empieza con ejemplos incluidos como Minuto o FreeTaler, o define estándares propios para tu grupo, asociación o región.
+- Buzón online opcional: si quieres, conecta un buzón cifrado de extremo a extremo (también autoalojable) para copias de seguridad, anuncios locales y entregas diferidas, sin nube obligatoria.
+- Protección local y recuperación: tus datos permanecen cifrados en tu dispositivo. Las palabras de recuperación y contactos de confianza opcionales te ayudan a recuperar tu perfil en caso de emergencia.
+- Abierta y sin publicidad: código abierto (Apache-2.0), sin rastreo, sin anuncios y sin costes ocultos.
