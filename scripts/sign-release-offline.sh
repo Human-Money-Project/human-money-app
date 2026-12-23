@@ -125,24 +125,19 @@ if [[ -z "${!MANIFEST_PW_ENV:-}" ]]; then
     exit 1
 fi
 
-# Step 1: Align and sign unsigned APK if present.
+# Step 1: Align and sign all unsigned APKs if present (e.g. universal + fdroid).
 shopt -s nullglob
 UNSIGNED_APKS=("${ARTIFACTS_DIR}"/*-unsigned.apk)
 shopt -u nullglob
 
-SIGNED_APK=""
-if [[ "${#UNSIGNED_APKS[@]}" -gt 1 ]]; then
-    echo "ERROR: Expected at most one *-unsigned.apk in '${ARTIFACTS_DIR}', found ${#UNSIGNED_APKS[@]}:" >&2
-    printf '  %s\n' "${UNSIGNED_APKS[@]}" >&2
-    exit 1
-elif [[ "${#UNSIGNED_APKS[@]}" -eq 1 ]]; then
-    UNSIGNED_APK="${UNSIGNED_APKS[0]}"
+SIGNED_APKS=()
+if [[ "${#UNSIGNED_APKS[@]}" -gt 0 ]]; then
     if [[ -z "$KEYSTORE" || ! -f "$KEYSTORE" ]]; then
-        echo "ERROR: Found '${UNSIGNED_APK}', so --keystore <existing-file> is required." >&2
+        echo "ERROR: Found ${#UNSIGNED_APKS[@]} *-unsigned.apk file(s) in '${ARTIFACTS_DIR}', so --keystore <existing-file> is required." >&2
         exit 1
     fi
     if [[ -z "$KS_ALIAS" ]]; then
-        echo "ERROR: --ks-alias (or HUMOCO_ANDROID_KEY_ALIAS) is required to sign '${UNSIGNED_APK}'." >&2
+        echo "ERROR: --ks-alias (or HUMOCO_ANDROID_KEY_ALIAS) is required to sign unsigned APKs." >&2
         exit 1
     fi
     if [[ -z "${!KS_PASS_ENV:-}" ]]; then
@@ -176,30 +171,35 @@ elif [[ "${#UNSIGNED_APKS[@]}" -eq 1 ]]; then
 
     ZIPALIGN="${SELECTED_TOOLS}/zipalign"
     APKSIGNER="${SELECTED_TOOLS}/apksigner"
-    SIGNED_APK="${UNSIGNED_APK%-unsigned.apk}.apk"
 
     TMP_DIR="$(mktemp -d)"
     trap 'rm -rf "$TMP_DIR"' EXIT
 
-    echo "Aligning APK (16 KB pages) with ${ZIPALIGN}..."
-    "$ZIPALIGN" -P 16 -f 4 "$UNSIGNED_APK" "${TMP_DIR}/aligned.apk"
+    for UNSIGNED_APK in "${UNSIGNED_APKS[@]}"; do
+        SIGNED_APK="${UNSIGNED_APK%-unsigned.apk}.apk"
+        ALIGNED_TMP="${TMP_DIR}/$(basename "$UNSIGNED_APK").aligned.apk"
 
-    echo "Signing APK with ${APKSIGNER}..."
-    "$APKSIGNER" sign \
-        --ks "$KEYSTORE" \
-        --ks-key-alias "$KS_ALIAS" \
-        --ks-pass "env:${KS_PASS_ENV}" \
-        --key-pass "env:${KEY_PASS_ENV}" \
-        --v4-signing-enabled false \
-        --out "$SIGNED_APK" \
-        "${TMP_DIR}/aligned.apk"
+        echo "Aligning APK (16 KB pages) with ${ZIPALIGN}: $(basename "$UNSIGNED_APK")..."
+        "$ZIPALIGN" -P 16 -f 4 "$UNSIGNED_APK" "$ALIGNED_TMP"
 
-    echo "Verifying 16 KB page alignment and APK signature..."
-    "$ZIPALIGN" -c -P 16 4 "$SIGNED_APK"
-    "$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK"
+        echo "Signing APK with ${APKSIGNER}: $(basename "$SIGNED_APK")..."
+        "$APKSIGNER" sign \
+            --ks "$KEYSTORE" \
+            --ks-key-alias "$KS_ALIAS" \
+            --ks-pass "env:${KS_PASS_ENV}" \
+            --key-pass "env:${KEY_PASS_ENV}" \
+            --v4-signing-enabled false \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_TMP"
 
-    rm -f "$UNSIGNED_APK" "${SIGNED_APK}.idsig"
-    echo "Signed APK verified and unsigned copy removed: ${SIGNED_APK}"
+        echo "Verifying 16 KB page alignment and APK signature: $(basename "$SIGNED_APK")..."
+        "$ZIPALIGN" -c -P 16 4 "$SIGNED_APK"
+        "$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK"
+
+        rm -f "$UNSIGNED_APK" "${SIGNED_APK}.idsig" "$ALIGNED_TMP"
+        SIGNED_APKS+=("$SIGNED_APK")
+        echo "Signed APK verified and unsigned copy removed: ${SIGNED_APK}"
+    done
 fi
 
 # Step 2: Sign manifest and generate SHA256SUMS.txt.
@@ -244,8 +244,10 @@ node "${SCRIPT_DIR}/release-manifest.mjs" verify-manifest \
 
 echo ""
 echo "Offline release signing complete:"
-if [[ -n "$SIGNED_APK" ]]; then
-    echo "  Signed APK:  ${SIGNED_APK}"
+if [[ "${#SIGNED_APKS[@]}" -gt 0 ]]; then
+    for signed_apk in "${SIGNED_APKS[@]}"; do
+        echo "  Signed APK:  ${signed_apk}"
+    done
 fi
 echo "  Manifest:    ${MANIFEST_OUT}"
 echo "  Checksums:   ${SUMS_OUT}"

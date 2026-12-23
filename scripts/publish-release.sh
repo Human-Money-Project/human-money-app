@@ -199,27 +199,18 @@ for row in "${ASSET_ROWS[@]}"; do
 done
 TOTAL_MB="$(node -e "console.log((Number(process.argv[1]) / (1024 * 1024)).toFixed(1))" "$TOTAL_BYTES")"
 
-UNSIGNED_ASSET_LIST="$(printf '%s' "$RELEASE_JSON" | node -e "
+mapfile -t UNSIGNED_APK_NAMES < <(printf '%s' "$RELEASE_JSON" | node -e "
   const fs = require('node:fs');
   const data = JSON.parse(fs.readFileSync(0, 'utf8'));
-  const names = (data.assets || []).map((a) => a.name).filter((n) => n.endsWith('-unsigned.apk'));
+  const names = (data.assets || []).map((a) => a.name).filter((n) => n.endsWith('-unsigned.apk')).sort();
   for (const name of names) console.log(name);
-")"
+")
 
 HAS_UNSIGNED_APK=0
-UNSIGNED_ASSET_COUNT=0
-UNSIGNED_APK_NAME=""
-if [[ -n "$UNSIGNED_ASSET_LIST" ]]; then
-    UNSIGNED_ASSET_COUNT="$(printf '%s\n' "$UNSIGNED_ASSET_LIST" | wc -l | tr -d '[:space:]')"
-    if [[ "$UNSIGNED_ASSET_COUNT" -gt 1 ]]; then
-        echo "ERROR: Expected at most one *-unsigned.apk asset in '${TAG}', found ${UNSIGNED_ASSET_COUNT}:" >&2
-        printf '  %s\n' $UNSIGNED_ASSET_LIST >&2
-        exit 1
-    fi
+if [[ "${#UNSIGNED_APK_NAMES[@]}" -gt 0 ]]; then
     HAS_UNSIGNED_APK=1
-    UNSIGNED_APK_NAME="$UNSIGNED_ASSET_LIST"
     if [[ ! -f "$KEYSTORE" ]]; then
-        echo "ERROR: Draft '${TAG}' contains '${UNSIGNED_APK_NAME}', but Android keystore not found at: ${KEYSTORE}" >&2
+        echo "ERROR: Draft '${TAG}' contains unsigned APK(s) (${UNSIGNED_APK_NAMES[*]}), but Android keystore not found at: ${KEYSTORE}" >&2
         exit 1
     fi
 fi
@@ -376,13 +367,19 @@ shopt -s nullglob
 UNSIGNED_APKS=("${WORK_DIR}"/*-unsigned.apk)
 shopt -u nullglob
 
-SIGNED_APK_PATH=""
+SIGNED_APK_PATHS=()
 if [[ "$HAS_UNSIGNED_APK" -eq 1 ]]; then
-    if [[ "${#UNSIGNED_APKS[@]}" -ne 1 || "$(basename "${UNSIGNED_APKS[0]}")" != "$UNSIGNED_APK_NAME" ]]; then
-        echo "ERROR: Downloaded *-unsigned.apk mismatch (expected '${UNSIGNED_APK_NAME}', found ${#UNSIGNED_APKS[@]})." >&2
+    if [[ "${#UNSIGNED_APKS[@]}" -ne "${#UNSIGNED_APK_NAMES[@]}" ]]; then
+        echo "ERROR: Downloaded *-unsigned.apk count mismatch (expected ${#UNSIGNED_APK_NAMES[@]}, found ${#UNSIGNED_APKS[@]})." >&2
         exit 1
     fi
-    SIGNED_APK_PATH="${UNSIGNED_APKS[0]%-unsigned.apk}.apk"
+    for expected_name in "${UNSIGNED_APK_NAMES[@]}"; do
+        if [[ ! -f "${WORK_DIR}/${expected_name}" ]]; then
+            echo "ERROR: Expected downloaded unsigned APK missing: ${expected_name}" >&2
+            exit 1
+        fi
+        SIGNED_APK_PATHS+=("${WORK_DIR}/${expected_name%-unsigned.apk}.apk")
+    done
 elif [[ "${#UNSIGNED_APKS[@]}" -ne 0 ]]; then
     echo "ERROR: Unexpected *-unsigned.apk appeared after download: ${UNSIGNED_APKS[0]}" >&2
     exit 1
@@ -495,17 +492,19 @@ UPLOAD_FILES=(
     "${WORK_DIR}/SHA256SUMS.txt"
 )
 if [[ "$HAS_UNSIGNED_APK" -eq 1 ]]; then
-    UPLOAD_FILES=("$SIGNED_APK_PATH" "${UPLOAD_FILES[@]}")
+    UPLOAD_FILES=("${SIGNED_APK_PATHS[@]}" "${UPLOAD_FILES[@]}")
 fi
 gh release upload "$TAG" "${UPLOAD_FILES[@]}" --repo "$REPO" --clobber
 
 if gh release delete-asset "$TAG" "humoco-release-manifest.draft.json" --repo "$REPO" --yes >/dev/null 2>&1; then
     echo "  Entfernt: humoco-release-manifest.draft.json"
 fi
-if [[ "$HAS_UNSIGNED_APK" -eq 1 && -n "$UNSIGNED_APK_NAME" ]]; then
-    if gh release delete-asset "$TAG" "$UNSIGNED_APK_NAME" --repo "$REPO" --yes >/dev/null 2>&1; then
-        echo "  Entfernt: ${UNSIGNED_APK_NAME}"
-    fi
+if [[ "$HAS_UNSIGNED_APK" -eq 1 ]]; then
+    for unsigned_name in "${UNSIGNED_APK_NAMES[@]}"; do
+        if gh release delete-asset "$TAG" "$unsigned_name" --repo "$REPO" --yes >/dev/null 2>&1; then
+            echo "  Entfernt: ${unsigned_name}"
+        fi
+    done
 fi
 
 echo ""

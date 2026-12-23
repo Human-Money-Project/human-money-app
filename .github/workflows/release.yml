@@ -33,8 +33,103 @@ on:
         type: boolean
 
 jobs:
+  validate:
+    name: Validate Tag & Versions
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      release_tag: ${{ steps.check.outputs.release_tag }}
+      core_sha: ${{ steps.siblings.outputs.core_sha }}
+      proto_sha: ${{ steps.siblings.outputs.proto_sha }}
+      wot_sha: ${{ steps.siblings.outputs.wot_sha }}
+      postbox_sha: ${{ steps.siblings.outputs.postbox_sha }}
+    steps:
+      - name: Checkout human-money-app
+        uses: actions/checkout@v4
+        with:
+          path: human-money-app
+
+      - name: Checkout sibling repos to pin exact commit SHAs
+        uses: actions/checkout@v4
+        with:
+          repository: Human-Money-Project/human-money-core
+          ref: ${{ inputs.core_ref || 'live' }}
+          path: human-money-core
+          sparse-checkout: Cargo.toml
+          token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
+
+      - name: Checkout sibling humoco-proto ref
+        uses: actions/checkout@v4
+        with:
+          repository: Human-Money-Project/humoco-proto
+          ref: ${{ inputs.proto_ref || 'dev' }}
+          path: humoco-proto
+          sparse-checkout: Cargo.toml
+          token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
+
+      - name: Checkout sibling humoco-web-of-trust ref
+        uses: actions/checkout@v4
+        with:
+          repository: Human-Money-Project/humoco-web-of-trust
+          ref: ${{ inputs.wot_ref || 'dev' }}
+          path: humoco-web-of-trust
+          sparse-checkout: Cargo.toml
+          token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
+
+      - name: Checkout sibling human-money-postbox ref
+        uses: actions/checkout@v4
+        with:
+          repository: Human-Money-Project/human-money-postbox
+          ref: ${{ inputs.postbox_ref || 'dev' }}
+          path: human-money-postbox
+          sparse-checkout: rust/Cargo.toml
+          token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
+
+      - name: Record resolved sibling commit SHAs
+        id: siblings
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "core_sha=$(git -C human-money-core rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "proto_sha=$(git -C humoco-proto rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "wot_sha=$(git -C humoco-web-of-trust rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "postbox_sha=$(git -C human-money-postbox rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verify Tauri JS/Rust versions and Git tag alignment
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd human-money-app && node scripts/check-tauri-versions.js)
+          PKG_VER="$(node -p "require('./human-money-app/package.json').version")"
+          TAURI_VER="$(node -p "require('./human-money-app/src-tauri/tauri.conf.json').version")"
+          CARGO_VER="$(awk -F'"' '/^version[[:space:]]*=/ {print $2; exit}' human-money-app/src-tauri/Cargo.toml)"
+          echo "package.json=$PKG_VER tauri.conf.json=$TAURI_VER Cargo.toml=$CARGO_VER"
+          if [ "$PKG_VER" != "$TAURI_VER" ] || [ "$PKG_VER" != "$CARGO_VER" ]; then
+            echo "ERROR: App version mismatch between package.json ($PKG_VER), tauri.conf.json ($TAURI_VER), and src-tauri/Cargo.toml ($CARGO_VER)." >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+            TAG_VER="${RELEASE_TAG#v}"
+            if [ "$TAG_VER" != "$PKG_VER" ]; then
+              echo "ERROR: Git tag '${RELEASE_TAG}' (version '${TAG_VER}') does not match app version '${PKG_VER}'." >&2
+              exit 1
+            fi
+          else
+            RELEASE_TAG="draft-v${PKG_VER}"
+          fi
+          echo "version=$PKG_VER" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
   desktop-build:
     name: Build ${{ matrix.label }} (${{ matrix.dist_channel }})
+    needs: [validate]
     runs-on: ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -75,7 +170,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Human-Money-Project/human-money-core
-          ref: ${{ inputs.core_ref || 'live' }}
+          ref: ${{ needs.validate.outputs.core_sha }}
           path: human-money-core
           token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
 
@@ -83,7 +178,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Human-Money-Project/humoco-proto
-          ref: ${{ inputs.proto_ref || 'dev' }}
+          ref: ${{ needs.validate.outputs.proto_sha }}
           path: humoco-proto
           token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
 
@@ -91,7 +186,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Human-Money-Project/humoco-web-of-trust
-          ref: ${{ inputs.wot_ref || 'dev' }}
+          ref: ${{ needs.validate.outputs.wot_sha }}
           path: humoco-web-of-trust
           token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
 
@@ -99,7 +194,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Human-Money-Project/human-money-postbox
-          ref: ${{ inputs.postbox_ref || 'dev' }}
+          ref: ${{ needs.validate.outputs.postbox_sha }}
           path: human-money-postbox
           token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
 
@@ -207,8 +302,25 @@ jobs:
           retention-days: 3
 
   android-build:
-    name: Build Android APK (apk)
+    name: Build Android ${{ matrix.label }} (${{ matrix.dist_channel }})
+    needs: [validate]
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Universal APK
+            dist_channel: apk
+            format: apk
+            allow_ci_signing: true
+          - label: F-Droid APK
+            dist_channel: fdroid
+            format: apk
+            allow_ci_signing: false
+          - label: Google Play AAB
+            dist_channel: play
+            format: aab
+            allow_ci_signing: false
     steps:
       - name: Checkout human-money-app
         uses: actions/checkout@v4
@@ -219,7 +331,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Human-Money-Project/human-money-core
-          ref: ${{ inputs.core_ref || 'live' }}
+          ref: ${{ needs.validate.outputs.core_sha }}
           path: human-money-core
           token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
 
@@ -227,7 +339,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Human-Money-Project/humoco-proto
-          ref: ${{ inputs.proto_ref || 'dev' }}
+          ref: ${{ needs.validate.outputs.proto_sha }}
           path: humoco-proto
           token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
 
@@ -235,7 +347,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Human-Money-Project/humoco-web-of-trust
-          ref: ${{ inputs.wot_ref || 'dev' }}
+          ref: ${{ needs.validate.outputs.wot_sha }}
           path: humoco-web-of-trust
           token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
 
@@ -243,7 +355,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Human-Money-Project/human-money-postbox
-          ref: ${{ inputs.postbox_ref || 'dev' }}
+          ref: ${{ needs.validate.outputs.postbox_sha }}
           path: human-money-postbox
           token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
 
@@ -282,18 +394,20 @@ jobs:
         working-directory: human-money-app
         run: npm run check-versions
 
-      - name: Build Android APK (--locked)
+      - name: Build Android ${{ matrix.label }} (--locked)
         working-directory: human-money-app
+        shell: bash
         env:
           NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
           ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
-          HUMOCO_DIST_CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.use_dev_channel && 'dev' || 'apk' }}
+          HUMOCO_DIST_CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.use_dev_channel && 'dev' || matrix.dist_channel }}
           RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/"
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          HUMOCO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          HUMOCO_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          HUMOCO_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_BASE64: ${{ matrix.allow_ci_signing && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          HUMOCO_ANDROID_KEYSTORE_PASSWORD: ${{ matrix.allow_ci_signing && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          HUMOCO_ANDROID_KEY_ALIAS: ${{ matrix.allow_ci_signing && secrets.ANDROID_KEY_ALIAS || '' }}
+          HUMOCO_ANDROID_KEY_PASSWORD: ${{ matrix.allow_ci_signing && secrets.ANDROID_KEY_PASSWORD || '' }}
         run: |
+          set -euo pipefail
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             if [ -z "$HUMOCO_ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$HUMOCO_ANDROID_KEY_ALIAS" ] || [ -z "$HUMOCO_ANDROID_KEY_PASSWORD" ]; then
               echo "ERROR: ANDROID_KEYSTORE_BASE64 is set, but one or more signing secrets (ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) are missing." >&2
@@ -305,7 +419,11 @@ jobs:
           if [ ! -d src-tauri/gen/android ]; then
             npx tauri android init --ci
           fi
-          npx tauri android build --apk --target aarch64 --target armv7 -- --locked
+          if [ "${{ matrix.format }}" = "apk" ]; then
+            npx tauri android build --apk --target aarch64 --target armv7 -- --locked
+          else
+            npx tauri android build --aab --target aarch64 --target armv7 -- --locked
+          fi
 
           TAURI_ACTIVITY="src-tauri/gen/android/app/src/main/java/human/money/app/generated/TauriActivity.kt"
           if ! grep -q "PluginManager.onActivityCreate" "$TAURI_ACTIVITY"; then
@@ -314,30 +432,47 @@ jobs:
           fi
 
           VERSION=$(node -p "require('./package.json').version")
-          mkdir -p "${RUNNER_TEMP}/apk-out"
-          SIGNED_APK="src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk"
-          UNSIGNED_APK="src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
-          if [ -f "$SIGNED_APK" ]; then
-            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$SIGNED_APK"
-            cp -f "$SIGNED_APK" "${RUNNER_TEMP}/apk-out/human-money-app_${VERSION}_android-universal.apk"
-          elif [ -f "$UNSIGNED_APK" ] && [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            cp -f "$UNSIGNED_APK" "${RUNNER_TEMP}/apk-out/human-money-app_${VERSION}_android-universal-unsigned.apk"
+          OUT_DIR="${RUNNER_TEMP}/android-out"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+
+          if [ "${{ matrix.format }}" = "apk" ]; then
+            SIGNED_APK="src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk"
+            UNSIGNED_APK="src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
+            if [ "${{ matrix.dist_channel }}" = "fdroid" ]; then
+              APK_BASE="human-money-app_${VERSION}_android-fdroid"
+            else
+              APK_BASE="human-money-app_${VERSION}_android-universal"
+            fi
+            if [ -f "$SIGNED_APK" ] && [ "${{ matrix.allow_ci_signing }}" = "true" ]; then
+              "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$SIGNED_APK"
+              cp -f "$SIGNED_APK" "${OUT_DIR}/${APK_BASE}.apk"
+            elif [ -f "$UNSIGNED_APK" ] && [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+              cp -f "$UNSIGNED_APK" "${OUT_DIR}/${APK_BASE}-unsigned.apk"
+            else
+              echo "ERROR: Expected universal release APK not found (or unexpected signing state for channel '${{ matrix.dist_channel }}')." >&2
+              exit 1
+            fi
           else
-            echo "ERROR: Expected universal release APK not found (or unexpected unsigned APK when signing was configured)." >&2
-            exit 1
+            SRC_AAB="$(find src-tauri/gen/android/app/build/outputs/bundle -type f -name '*.aab' | head -n 1)"
+            if [ -z "$SRC_AAB" ] || [ ! -f "$SRC_AAB" ]; then
+              echo "ERROR: Expected release AAB not found under src-tauri/gen/android/app/build/outputs/bundle." >&2
+              exit 1
+            fi
+            cp -f "$SRC_AAB" "${OUT_DIR}/human-money-app_${VERSION}_android-play-unsigned.aab"
           fi
 
-      - name: Upload Android APK Artifact
+      - name: Upload Android Artifact (${{ matrix.dist_channel }})
         uses: actions/upload-artifact@v4
         with:
-          name: artifacts-apk
-          path: ${{ runner.temp }}/apk-out/*.apk
+          name: artifacts-${{ matrix.dist_channel }}
+          path: ${{ runner.temp }}/android-out/*
           if-no-files-found: error
           retention-days: 3
 
   release:
     name: Create Draft Release
-    needs: [desktop-build, android-build]
+    needs: [validate, desktop-build, android-build]
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.use_dev_channel }}
     runs-on: ubuntu-latest
     permissions:
@@ -353,7 +488,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Human-Money-Project/human-money-postbox
-          ref: ${{ inputs.postbox_ref || 'dev' }}
+          ref: ${{ needs.validate.outputs.postbox_sha }}
           path: human-money-postbox
           sparse-checkout: rust/Cargo.toml
           token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
@@ -362,14 +497,10 @@ jobs:
         id: get_version
         shell: bash
         run: |
-          VERSION=$(grep "^version" human-money-app/src-tauri/Cargo.toml | head -n 1 | cut -d '"' -f 2)
+          VERSION="${{ needs.validate.outputs.version }}"
+          RELEASE_TAG="${{ needs.validate.outputs.release_tag }}"
           POSTBOX_VERSION=$(grep "^version" human-money-postbox/rust/Cargo.toml | head -n 1 | cut -d '"' -f 2)
           DATE=$(date -u +'%Y-%m-%d %H:%M UTC')
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            RELEASE_TAG="${GITHUB_REF_NAME}"
-          else
-            RELEASE_TAG="draft-v${VERSION}"
-          fi
           if [[ "${RELEASE_TAG}" == *-* ]]; then
             IS_PRERELEASE="true"
           else
@@ -386,6 +517,56 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
+
+      - name: Generate build-info.json and CI SHA256SUMS
+        shell: bash
+        env:
+          BUILD_TAG: ${{ steps.get_version.outputs.release_tag }}
+          BUILD_VERSION: ${{ env.APP_VERSION }}
+          BUILD_COMMIT: ${{ github.sha }}
+          BUILD_WORKFLOW: ${{ github.workflow }}
+          BUILD_RUN_ID: ${{ github.run_id }}
+          BUILD_RUN_ATTEMPT: ${{ github.run_attempt }}
+          BUILD_EVENT: ${{ github.event_name }}
+          CORE_REF: ${{ inputs.core_ref || 'live' }}
+          CORE_SHA: ${{ needs.validate.outputs.core_sha }}
+          PROTO_REF: ${{ inputs.proto_ref || 'dev' }}
+          PROTO_SHA: ${{ needs.validate.outputs.proto_sha }}
+          WOT_REF: ${{ inputs.wot_ref || 'dev' }}
+          WOT_SHA: ${{ needs.validate.outputs.wot_sha }}
+          POSTBOX_REF: ${{ inputs.postbox_ref || 'dev' }}
+          POSTBOX_SHA: ${{ needs.validate.outputs.postbox_sha }}
+        run: |
+          set -euo pipefail
+          node -e "
+            const fs = require('node:fs');
+            const info = {
+              schema_version: 1,
+              tag: process.env.BUILD_TAG,
+              version: process.env.BUILD_VERSION,
+              commit: process.env.BUILD_COMMIT,
+              workflow: process.env.BUILD_WORKFLOW,
+              run_id: process.env.BUILD_RUN_ID,
+              run_attempt: process.env.BUILD_RUN_ATTEMPT,
+              event: process.env.BUILD_EVENT,
+              built_at: new Date().toISOString().replace(/\\.\\d{3}Z$/, 'Z'),
+              android_channels: ['apk', 'fdroid', 'play'],
+              sibling_refs: {
+                'human-money-core': { ref: process.env.CORE_REF, commit: process.env.CORE_SHA },
+                'humoco-proto': { ref: process.env.PROTO_REF, commit: process.env.PROTO_SHA },
+                'humoco-web-of-trust': { ref: process.env.WOT_REF, commit: process.env.WOT_SHA },
+                'human-money-postbox': { ref: process.env.POSTBOX_REF, commit: process.env.POSTBOX_SHA },
+              },
+            };
+            fs.writeFileSync('release-assets/build-info.json', JSON.stringify(info, null, 2) + '\n', 'utf8');
+          "
+          (
+            cd release-assets
+            find . -maxdepth 1 -type f ! -name 'SHA256SUMS.ci.txt' ! -name 'humoco-release-manifest.draft.json' -printf '%f\n' \
+              | LC_ALL=C sort \
+              | xargs -d '\n' sha256sum
+          ) > "${RUNNER_TEMP}/SHA256SUMS.ci.txt"
+          mv -f "${RUNNER_TEMP}/SHA256SUMS.ci.txt" release-assets/SHA256SUMS.ci.txt
 
       - name: Generate release manifest draft
         shell: bash
@@ -429,6 +610,8 @@ jobs:
           generate_release_notes: ${{ startsWith(github.ref, 'refs/tags/') }}
           files: release-assets/*
           body: |
-            Draft build artifacts for Human Money App `${{ env.APP_VERSION }}` (${{ steps.get_version.outputs.date }}).
-            Download all assets into a directory and run `bash scripts/sign-release-offline.sh --artifacts-dir <dir> --manifest-key <release-v1.key.json> [--keystore <release.keystore> --ks-alias <alias>]` offline to align/sign any unsigned APK and produce `humoco-release-manifest.json` + `SHA256SUMS.txt`.
-            Remove `humoco-release-manifest.draft.json` and any `*-unsigned.apk` from the draft, upload the signed APK + `humoco-release-manifest.json` + `SHA256SUMS.txt`, then publish.
+            Draft build artifacts for Human Money `${{ env.APP_VERSION }}` (${{ steps.get_version.outputs.date }}).
+            Includes `build-info.json` and pre-signing `SHA256SUMS.ci.txt`, unsigned `apk` / `fdroid` APKs, and an unsigned `play` AAB (`HUMOCO_DIST_CHANNEL=play`).
+            Download all assets into a directory and run `bash scripts/sign-release-offline.sh --artifacts-dir <dir> --manifest-key <release-v1.key.json> [--keystore <release.keystore> --ks-alias <alias>]` offline to align/sign all unsigned APKs (with your own release key) and produce `humoco-release-manifest.json` + `SHA256SUMS.txt`.
+            Sign `*-android-play-unsigned.aab` separately with your Google Play Upload Keystore (never the F-Droid/GitHub key).
+            Remove `humoco-release-manifest.draft.json` and any `*-unsigned.apk` from the draft, upload the signed APKs + `humoco-release-manifest.json` + `SHA256SUMS.txt`, then publish.
