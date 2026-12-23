@@ -117,7 +117,10 @@ describe('TransferSuccessView Component (Dual-Delivery & SST-V4 Retry)', () => {
     expect(screen.getByText(/Payment deposited in Post/i)).toBeInTheDocument();
     expect(screen.getByText(/transfer bundle was securely deposited into 2 postbox/i)).toBeInTheDocument();
 
-    // Direct sharing options remain fully accessible (100% offline sovereignty)
+    // Direct sharing options remain fully accessible via the collapsed disclosure (100% offline sovereignty)
+    const handoverToggle = screen.getByTestId('direct-handover-toggle');
+    expect(handoverToggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(handoverToggle);
     expect(screen.getByRole('button', { name: /save/i })).toBeInTheDocument();
   });
 
@@ -243,7 +246,7 @@ describe('TransferSuccessView Component (Dual-Delivery & SST-V4 Retry)', () => {
       );
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /Finish & Back to Overview|Abschließen & zurück zur Übersicht/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Back to Overview|Zurück zur Übersicht/i }));
     expect(onDone).toHaveBeenCalledTimes(1);
   });
 
@@ -653,7 +656,7 @@ describe('TransferSuccessView Component (Dual-Delivery & SST-V4 Retry)', () => {
       // Sharing satisfies export check so Finish closes directly without unsaved-file warning
       fireEvent.click(
         screen.getByRole('button', {
-          name: /Finish & Back to Overview|Abschließen & zurück zur Übersicht/i,
+          name: /Back to Overview|Zurück zur Übersicht/i,
         }),
       );
       expect(onDone).toHaveBeenCalledTimes(1);
@@ -701,5 +704,288 @@ describe('TransferSuccessView Component (Dual-Delivery & SST-V4 Retry)', () => {
     } finally {
       window.removeEventListener('humoco:open-local-peer', listener);
     }
+  });
+
+  it('keeps direct handover collapsed in expert mode when deposited and places finish button above it', () => {
+    render(
+      <UiModeProvider initialMode="expert">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="100.00 Minuto"
+          bundleId={bundleId}
+          initialDepositedTo={1}
+          initialRecipientDepositedTo={1}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    const handoverToggle = screen.getByTestId('direct-handover-toggle');
+    const finishButton = screen.getByTestId('transfer-finish-button');
+    expect(handoverToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      finishButton.compareDocumentPosition(handoverToggle) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  it('reports partial L2 state with server hosts instead of HTTP 200 when confirmed and pending are mixed', () => {
+    render(
+      <UiModeProvider initialMode="expert">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="20.00 Minuto"
+          bundleId={bundleId}
+          initialDepositedTo={1}
+          initialRecipientDepositedTo={1}
+          l2Dispatch={[
+            {
+              localInstanceId: 'inst-1',
+              status: 'confirmed',
+              httpStatus: 200,
+              serverUrl: 'https://server-a.example/sync.php',
+            },
+            {
+              localInstanceId: 'inst-2',
+              status: 'pending',
+              httpStatus: null,
+              serverUrl: 'https://server-b.example/sync.php',
+            },
+          ]}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    const card = screen.getByTestId('l2-protection-card');
+    expect(card).toHaveAttribute('data-l2-state', 'partial');
+    expect(card).toHaveTextContent('server-a.example');
+    expect(card).toHaveTextContent('server-b.example');
+    expect(card).not.toHaveTextContent('HTTP 200');
+  });
+
+  it('prioritizes conflicted L2 state over confirmed entries', () => {
+    render(
+      <UiModeProvider initialMode="expert">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="20.00 Minuto"
+          bundleId={bundleId}
+          initialDepositedTo={1}
+          initialRecipientDepositedTo={1}
+          l2Dispatch={[
+            {
+              localInstanceId: 'inst-ok',
+              status: 'confirmed',
+              httpStatus: 200,
+              serverUrl: 'https://server-a.example/sync.php',
+            },
+            {
+              localInstanceId: 'inst-conflict',
+              status: 'conflicted',
+              httpStatus: 409,
+              serverUrl: 'https://server-b.example/sync.php',
+            },
+          ]}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    expect(screen.getByTestId('l2-protection-card')).toHaveAttribute('data-l2-state', 'conflicted');
+  });
+
+  it('distinguishes offline-only vouchers from past-retention skipped online protection', () => {
+    const { rerender } = render(
+      <UiModeProvider initialMode="expert">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="30.00 Minuto"
+          bundleId={bundleId}
+          initialDepositedTo={1}
+          initialRecipientDepositedTo={1}
+          sourceCount={3}
+          skippedL2PastRetention={false}
+          l2Dispatch={[
+            {
+              localInstanceId: 'inst-1',
+              status: 'confirmed',
+              serverUrl: 'https://server-a.example/sync.php',
+            },
+          ]}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    expect(screen.getByTestId('l2-unprotected-note').textContent).toMatch(/2.*offline/i);
+
+    rerender(
+      <UiModeProvider initialMode="expert">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="20.00 Minuto"
+          bundleId={bundleId}
+          initialDepositedTo={1}
+          initialRecipientDepositedTo={1}
+          sourceCount={2}
+          skippedL2PastRetention={true}
+          l2Dispatch={[
+            {
+              localInstanceId: 'inst-1',
+              status: 'confirmed',
+              serverUrl: 'https://server-a.example/sync.php',
+            },
+          ]}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    expect(screen.getByTestId('l2-unprotected-note').textContent).toMatch(/retention|Frist/i);
+  });
+
+  it('shows the address book link only once the payment is safely deposited or exported', async () => {
+    const contactService = (await import('../../../services/contactService')).contactService;
+    const contactsSpy = vi.spyOn(contactService, 'getContacts').mockResolvedValue([
+      {
+        did: recipientId,
+        profile: {
+          id: recipientId,
+          firstName: 'Alice',
+          lastName: 'Trusted',
+        },
+        tags: [],
+        addedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+    const onOpenContact = vi.fn();
+
+    try {
+      const { rerender } = render(
+        <UiModeProvider initialMode="expert">
+          <TransferSuccessView
+            bundleData={dummyBundleData}
+            recipientId={recipientId}
+            summary="10.00 Minuto"
+            bundleId={bundleId}
+            initialDepositedTo={0}
+            onOpenContact={onOpenContact}
+            onDone={vi.fn()}
+          />
+        </UiModeProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Alice Trusted')).toBeInTheDocument();
+      });
+      expect(screen.queryByTestId('recipient-address-book-link')).not.toBeInTheDocument();
+
+      rerender(
+        <UiModeProvider initialMode="expert">
+          <TransferSuccessView
+            bundleData={dummyBundleData}
+            recipientId={recipientId}
+            summary="10.00 Minuto"
+            bundleId={bundleId}
+            initialDepositedTo={1}
+            initialRecipientDepositedTo={1}
+            onOpenContact={onOpenContact}
+            onDone={vi.fn()}
+          />
+        </UiModeProvider>,
+      );
+
+      const link = await screen.findByTestId('recipient-address-book-link');
+      fireEvent.click(link);
+      expect(onOpenContact).toHaveBeenCalledWith(recipientId);
+    } finally {
+      contactsSpy.mockRestore();
+    }
+  });
+
+  it('uses honest pending L2 label when deposited and avoids offline-handover label for skipped retention only', () => {
+    const { rerender } = render(
+      <UiModeProvider initialMode="expert">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="10.00 Minuto"
+          bundleId={bundleId}
+          initialDepositedTo={1}
+          initialRecipientDepositedTo={1}
+          l2Dispatch={[
+            {
+              localInstanceId: 'inst-pending',
+              status: 'pending',
+              serverUrl: 'https://server-a.example/sync.php',
+            },
+          ]}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    const card = screen.getByTestId('l2-protection-card');
+    expect(card).toHaveAttribute('data-l2-state', 'pending');
+    expect(card).toHaveTextContent(/Online Protection Pending|Online-Schutz ausstehend/i);
+    expect(card).not.toHaveTextContent(/Ready for Offline Handover|Bereit zur Offline-Übergabe/i);
+
+    rerender(
+      <UiModeProvider initialMode="expert">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="10.00 Minuto"
+          bundleId={bundleId}
+          initialDepositedTo={1}
+          initialRecipientDepositedTo={1}
+          sourceCount={1}
+          skippedL2PastRetention={true}
+          l2Dispatch={[]}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    expect(screen.getByTestId('l2-unprotected-note').textContent).toMatch(/retention|Frist/i);
+    expect(screen.getByTestId('l2-protection-card')).not.toHaveTextContent(
+      /Ready for Offline Handover|Bereit zur Offline-Übergabe/i,
+    );
+  });
+
+  it('switches the offline finish button label back to Back to Overview after saving the file', async () => {
+    vi.mocked(save).mockResolvedValueOnce('/tmp/saved.transfer');
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="10.00 Minuto"
+          bundleId={bundleId}
+          initialDepositedTo={0}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    expect(screen.getByTestId('transfer-finish-button')).toHaveTextContent(
+      /Hand Over Later|Später weitergeben/i,
+    );
+
+    fireEvent.click(screen.getByTestId('save-transfer-file-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('transfer-finish-button')).toHaveTextContent(
+        /Back to Overview|Zurück zur Übersicht/i,
+      );
+    });
+    expect(screen.getByTestId('transfer-finish-button')).not.toHaveTextContent(
+      /Hand Over Later|Später weitergeben/i,
+    );
   });
 });

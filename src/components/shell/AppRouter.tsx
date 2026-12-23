@@ -181,11 +181,14 @@ export const AppRouter: React.FC<AppRouterProps> = ({ onFinishLaunchItem }) => {
                 recipientId={appState.recipientId}
                 summary={appState.summary}
                 l2Dispatch={appState.l2Dispatch}
+                sourceCount={appState.sourceCount}
+                skippedL2PastRetention={appState.skippedL2PastRetention}
                 bundleId={appState.bundleId}
                 initialDepositedTo={appState.depositedTo}
                 initialRecipientDepositedTo={appState.recipientDepositedTo}
                 initialDeliveryStatus={appState.deliveryStatus}
                 depositError={appState.depositError}
+                onOpenContact={(did) => navigate({ view: "address_book", initialViewContactDid: did })}
                 onDone={() => navigate({ view: "logged_in" })}
             />;
         case "receive_success":

@@ -1077,6 +1077,8 @@ export function useSendTransfer({
                 recipientId: snapshot.recipientId,
                 summary: summaryString,
                 l2Dispatch: txOutcome.bundleResult.l2Dispatch,
+                sourceCount: txOutcome.bundleResult.involvedSourcesDetails.length,
+                skippedL2PastRetention: Boolean(txOutcome.bundleResult.skippedL2PastRetention),
                 bundleId: txOutcome.bundleResult.bundleId,
                 depositedTo: txOutcome.depositedTo,
                 recipientDepositedTo: txOutcome.recipientDepositedTo,

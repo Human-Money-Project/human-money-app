@@ -299,6 +299,7 @@ pub async fn dispatch_l2_send_intents(
                     local_instance_id: local_id.clone(),
                     status: crate::gateway_resolver::IntentDispatchStatus::Pending,
                     http_status: None,
+                    server_url: Some(intent.manifest.server.write_url.clone()),
                 });
                 continue;
             }
@@ -357,7 +358,11 @@ pub async fn dispatch_l2_send_intents(
             }
         };
 
-        let mut obs = summarize_intent_dispatch(local_id, &outcome.evidence.dispatch);
+        let mut obs = summarize_intent_dispatch(
+            local_id,
+            &outcome.evidence.dispatch,
+            Some(&outcome.effective_manifest.server.write_url),
+        );
         if !record_out.receipts_recorded_ok {
             obs.status = crate::gateway_resolver::IntentDispatchStatus::Pending;
         } else if record_out.has_verified_conflict {

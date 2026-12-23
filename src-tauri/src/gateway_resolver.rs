@@ -33,6 +33,8 @@ pub struct IntentDispatchObservation {
     pub local_instance_id: String,
     pub status: IntentDispatchStatus,
     pub http_status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_url: Option<String>,
 }
 
 /// Result of dispatching a voucher's `SyncLockBatchRequest` payloads across a Sync Lock committee.
@@ -560,6 +562,7 @@ pub async fn retry_relocated_and_pending_chunks(
 pub fn summarize_intent_dispatch(
     local_instance_id: &str,
     res: &CommitteeDispatchResult,
+    server_url: Option<&str>,
 ) -> IntentDispatchObservation {
     let any_ok = res
         .http_statuses
@@ -584,6 +587,10 @@ pub fn summarize_intent_dispatch(
         local_instance_id: local_instance_id.to_string(),
         status,
         http_status: first_http,
+        server_url: server_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned),
     }
 }
 
@@ -633,16 +640,22 @@ mod tests {
 
         let mut ok_200 = CommitteeDispatchResult::default();
         ok_200.http_statuses.push(([1u8; 32], Some(200)));
-        let obs_200 = summarize_intent_dispatch("inst-200", &ok_200);
+        let obs_200 =
+            summarize_intent_dispatch("inst-200", &ok_200, Some("https://sync.example/sync.php"));
         assert_eq!(obs_200.local_instance_id, "inst-200");
         assert_eq!(obs_200.status, IntentDispatchStatus::Confirmed);
         assert_eq!(obs_200.http_status, Some(200));
+        assert_eq!(
+            obs_200.server_url.as_deref(),
+            Some("https://sync.example/sync.php")
+        );
 
         let mut ok_201 = CommitteeDispatchResult::default();
         ok_201.http_statuses.push(([1u8; 32], Some(201)));
-        let obs_201 = summarize_intent_dispatch("inst-201", &ok_201);
+        let obs_201 = summarize_intent_dispatch("inst-201", &ok_201, None);
         assert_eq!(obs_201.status, IntentDispatchStatus::Confirmed);
         assert_eq!(obs_201.http_status, Some(201));
+        assert_eq!(obs_201.server_url, None);
 
         let mut conflict_entry = ok_200.clone();
         conflict_entry.competing_entries.push(LockEntry {
@@ -660,7 +673,7 @@ mod tests {
             pow_nonce: 0,
         });
         assert_eq!(
-            summarize_intent_dispatch("inst-ce", &conflict_entry).status,
+            summarize_intent_dispatch("inst-ce", &conflict_entry, None).status,
             IntentDispatchStatus::Conflicted
         );
 
@@ -679,7 +692,7 @@ mod tests {
             sig: [0u8; 64],
         });
         assert_eq!(
-            summarize_intent_dispatch("inst-cr", &conflict_receipt).status,
+            summarize_intent_dispatch("inst-cr", &conflict_receipt, None).status,
             IntentDispatchStatus::Conflicted
         );
 
@@ -702,7 +715,7 @@ mod tests {
         let mut with_retry = ok_200.clone();
         with_retry.pending_retries.push((srv, req));
         assert_eq!(
-            summarize_intent_dispatch("inst-retry", &with_retry).status,
+            summarize_intent_dispatch("inst-retry", &with_retry, None).status,
             IntentDispatchStatus::Pending
         );
 
@@ -711,19 +724,20 @@ mod tests {
             .rejected_errors
             .push(([1u8; 32], 400, "bad".into()));
         assert_eq!(
-            summarize_intent_dispatch("inst-rej", &with_rejected).status,
+            summarize_intent_dispatch("inst-rej", &with_rejected, None).status,
             IntentDispatchStatus::Pending
         );
 
         let mut mixed_none_500 = CommitteeDispatchResult::default();
         mixed_none_500.http_statuses.push(([1u8; 32], None));
         mixed_none_500.http_statuses.push(([2u8; 32], Some(500)));
-        let obs_500 = summarize_intent_dispatch("inst-500", &mixed_none_500);
+        let obs_500 = summarize_intent_dispatch("inst-500", &mixed_none_500, Some("   "));
         assert_eq!(obs_500.status, IntentDispatchStatus::Pending);
         assert_eq!(obs_500.http_status, Some(500));
+        assert_eq!(obs_500.server_url, None);
 
         let obs_empty =
-            summarize_intent_dispatch("inst-empty", &CommitteeDispatchResult::default());
+            summarize_intent_dispatch("inst-empty", &CommitteeDispatchResult::default(), None);
         assert_eq!(obs_empty.status, IntentDispatchStatus::Pending);
         assert_eq!(obs_empty.http_status, None);
     }

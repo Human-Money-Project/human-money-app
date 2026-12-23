@@ -526,6 +526,7 @@ pub async fn create_transfer_bundle_with_hints_impl(
                     local_instance_id: i.local_instance_id.clone(),
                     status: crate::gateway_resolver::IntentDispatchStatus::Pending,
                     http_status: None,
+                    server_url: Some(i.manifest.server.write_url.clone()),
                 })
                 .collect()
         }

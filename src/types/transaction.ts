@@ -82,6 +82,7 @@ export interface IntentDispatchObservation {
     localInstanceId: string;
     status: string;
     httpStatus?: number | null;
+    serverUrl?: string | null;
 }
 
 export type ReceiveCommitMode = 'onlineVerify' | 'forceTrustOffline';
