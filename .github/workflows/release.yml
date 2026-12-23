@@ -9,7 +9,7 @@ on:
       core_ref:
         description: 'Pinned git ref/tag for human-money-core'
         required: false
-        default: 'live'
+        default: 'dev'
         type: string
       proto_ref:
         description: 'Pinned git ref/tag for humoco-proto'
@@ -59,7 +59,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Human-Money-Project/human-money-core
-          ref: ${{ inputs.core_ref || 'live' }}
+          ref: ${{ inputs.core_ref || 'dev' }}
           path: human-money-core
           sparse-checkout: Cargo.toml
           token: ${{ secrets.HUMOCO_SIBLING_TOKEN || github.token }}
@@ -578,7 +578,7 @@ jobs:
           BUILD_RUN_ID: ${{ github.run_id }}
           BUILD_RUN_ATTEMPT: ${{ github.run_attempt }}
           BUILD_EVENT: ${{ github.event_name }}
-          CORE_REF: ${{ inputs.core_ref || 'live' }}
+          CORE_REF: ${{ inputs.core_ref || 'dev' }}
           CORE_SHA: ${{ needs.validate.outputs.core_sha }}
           PROTO_REF: ${{ inputs.proto_ref || 'dev' }}
           PROTO_SHA: ${{ needs.validate.outputs.proto_sha }}
