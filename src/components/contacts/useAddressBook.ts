@@ -242,6 +242,7 @@ export function useAddressBook({
             syncs?: FrontendSyncDescriptor[],
         ) => {
             const existing = did ? contacts.find((c) => isExactSameUserId(c.did, did)) : undefined;
+            returnToViewAfterEditRef.current = null;
             if (existing) {
                 const incoming: FrontendSyncDescriptor[] = [
                     ...(syncs || []),
@@ -342,6 +343,9 @@ export function useAddressBook({
             await protectAction(async (pwd) => {
                 await contactService.deleteContact(deleteRequest, pwd || undefined);
             });
+            setViewingContactDid((prev) =>
+                prev && isExactSameUserId(prev, deleteRequest) ? null : prev,
+            );
             void wakeSyncCoordinator({ syncMembers: true });
             await loadContacts();
             logger.info('Contact deleted');

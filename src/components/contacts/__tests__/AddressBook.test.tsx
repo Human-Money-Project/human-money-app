@@ -1590,4 +1590,46 @@ describe('AddressBook Component', () => {
     });
     expect(screen.queryByTestId('contact-view-dialog')).not.toBeInTheDocument();
   });
+
+  it('closes the read-only view before opening delete confirmation and clears viewingContactDid after deletion', async () => {
+    let contactsState: Contact[] = [
+      {
+        did: 'did:key:zDelTarget',
+        profile: { id: 'did:key:zDelTarget', firstName: 'Del', lastName: 'User' },
+        trustLevel: 1,
+        tags: [],
+        addedAt: '2026-01-01',
+      },
+    ];
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_contacts') {
+        return Promise.resolve(contactsState);
+      }
+      if (cmd === 'delete_contact') {
+        contactsState = [];
+        return Promise.resolve(undefined);
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(<AddressBook onBack={mockOnBack} />);
+    fireEvent.click(await screen.findByTestId('view-contact-did:key:zDelTarget'));
+    expect(await screen.findByTestId('contact-view-dialog')).toBeInTheDocument();
+
+    // Clicking delete closes the read-only view immediately so only ConfirmationModal stays open
+    fireEvent.click(screen.getByTestId('contact-view-delete-button'));
+    expect(screen.queryByTestId('contact-view-dialog')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+
+    // Confirming deletion clears viewingContactDid (no zombie modal if the contact is re-added later)
+    fireEvent.click(screen.getByRole('button', { name: /contacts\.deleteConfirmButton|Delete|Löschen/i }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('delete_contact', {
+        did: 'did:key:zDelTarget',
+        password: undefined,
+        preserveManualCard: false,
+      });
+    });
+    expect(screen.queryByTestId('contact-view-dialog')).not.toBeInTheDocument();
+  });
 });

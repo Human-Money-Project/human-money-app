@@ -413,7 +413,10 @@ const AddressBook: React.FC<AddressBookProps> = ({
                 }
                 onClose={state.closeViewContactDialog}
                 onEdit={state.switchViewToEdit}
-                onDelete={(did) => state.setDeleteRequest(did)}
+                onDelete={(did) => {
+                    state.closeViewContactDialog();
+                    state.setDeleteRequest(did);
+                }}
                 onMessageContact={(c) => {
                     state.closeViewContactDialog();
                     void handleMessageContact(c);
