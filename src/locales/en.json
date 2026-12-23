@@ -1084,6 +1084,7 @@
   "error.sync.relocationSameUrl": "The new postbox URL must differ from the frozen host URL.",
   "error.sync.remoteDeleteFailed": "Remote sync deletion failed; local sync settings were preserved: {{error}}",
   "error.sync.responseTooLarge": "Sync response exceeded maximum allowed size ({{maxBytes}} bytes).",
+  "error.sync.ticketQuotaExceeded": "Too many unconfirmed messages are currently waiting for this contact. The payment will be delivered automatically once they pick them up.",
   "error.sync.transport": "Network error communicating with postbox.",
   "error.sync.unauthorized": "Postbox rejected the transfer (not authorized).",
   "error.sync.unreachable": "Postbox is currently unreachable.",

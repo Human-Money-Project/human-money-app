@@ -254,7 +254,9 @@ export function useTransactionHistory(initialExpandedId?: string) {
             if (res) {
                 const recipientCount = res.recipientDepositedTo ?? 0;
                 const parts: string[] = [];
-                if (recipientCount > 0) {
+                if (res.deliveryStatus === 'acknowledged') {
+                    parts.push(t('history.statusSentAcknowledged'));
+                } else if (recipientCount > 0) {
                     parts.push(t('history.redepositSuccess'));
                 } else if (res.depositedTo > 0) {
                     parts.push(

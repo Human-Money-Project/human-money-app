@@ -1799,6 +1799,14 @@ pub async fn sync_post_channels_impl(
         .await
 }
 
+fn outbox_entry_ttl_secs(msg_id: &str) -> u64 {
+    if msg_id.starts_with(super::postbox_update::POSTBOX_UPDATE_RELAY_PREFIX) {
+        super::postbox_update::POSTBOX_UPDATE_RELAY_TTL_SECS
+    } else {
+        POST_TTL_SECS
+    }
+}
+
 pub async fn sync_post_channels_with_options_impl(
     app: Option<&tauri::AppHandle>,
     is_wifi: Option<bool>,
@@ -1887,7 +1895,7 @@ pub async fn sync_post_channels_with_options_impl(
         let before_count = post_state.outbox_entries.len();
         let mut pruned_tags = std::mem::take(&mut post_state.pruned_outbox_tag16s);
         post_state.outbox_entries.retain(|e| {
-            if cleanup_now.saturating_sub(e.created_at) <= POST_TTL_SECS {
+            if cleanup_now.saturating_sub(e.created_at) <= outbox_entry_ttl_secs(&e.msg_id) {
                 true
             } else {
                 push_pruned_outbox_tag16(&mut pruned_tags, e.tag16_hex.clone());
@@ -2732,5 +2740,12 @@ mod tests {
         assert_eq!(multi_notices[0].kind, "payment");
         assert_eq!(multi_notices[0].imported_payments, 2);
         assert_eq!(multi_notices[0].bundle_id, None);
+    }
+
+    #[test]
+    fn outbox_entry_ttl_secs_uses_7_days_for_relays_only() {
+        assert_eq!(outbox_entry_ttl_secs("pbrel-abcd-1"), 7 * 86_400);
+        assert_eq!(outbox_entry_ttl_secs("pbupd-1"), POST_TTL_SECS);
+        assert_eq!(outbox_entry_ttl_secs("pay-1"), POST_TTL_SECS);
     }
 }

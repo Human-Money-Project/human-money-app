@@ -1084,6 +1084,7 @@
   "error.sync.relocationSameUrl": "La nouvelle adresse doit être différente de l'adresse actuellement figée.",
   "error.sync.remoteDeleteFailed": "Échec de la suppression distante ; les paramètres locaux de synchronisation ont été conservés : {{error}}",
   "error.sync.responseTooLarge": "La réponse de synchronisation a dépassé la taille maximale autorisée ({{maxBytes}} octets).",
+  "error.sync.ticketQuotaExceeded": "Trop d'envois non confirmés attendent actuellement pour ce contact. Le paiement sera déposé automatiquement dès qu'il les aura récupérés.",
   "error.sync.transport": "Erreur réseau lors de la communication avec la boîte en ligne.",
   "error.sync.unauthorized": "La boîte en ligne a refusé le transfert (accès non autorisé).",
   "error.sync.unreachable": "La boîte en ligne est actuellement inaccessible.",

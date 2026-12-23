@@ -473,6 +473,7 @@ export interface FrontendTrustChangeImpact {
 }
 
 export type PostDeliveryStatus =
+    | 'acknowledged'
     | 'deposited_direct_contact'
     | 'deposited_may_need_review'
     | 'not_deposited_or_retrying'

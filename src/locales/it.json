@@ -1084,6 +1084,7 @@
   "error.sync.relocationSameUrl": "Il nuovo indirizzo deve essere diverso da quello attualmente congelato.",
   "error.sync.remoteDeleteFailed": "Eliminazione remota non riuscita; le impostazioni locali sono state mantenute: {{error}}",
   "error.sync.responseTooLarge": "La risposta Sync ha superato la dimensione massima consentita ({{maxBytes}} byte).",
+  "error.sync.ticketQuotaExceeded": "Ci sono già troppi invii non confermati in attesa per questo contatto. Il pagamento verrà recapitato automaticamente non appena li ritirerà.",
   "error.sync.transport": "Errore di rete durante la comunicazione con il servizio Sync.",
   "error.sync.unauthorized": "Il servizio Sync ha rifiutato il trasferimento (non autorizzato).",
   "error.sync.unreachable": "Il servizio Sync non è al momento raggiungibile.",

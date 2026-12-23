@@ -14,6 +14,8 @@ import { useSession } from '../../context/SessionContext';
 import { settingsService } from '../../services/settingsService';
 import { postService } from '../../services/postService';
 import { marketService } from '../../services/marketService';
+import { transferService } from '../../services/transferService';
+import { APP_EVENTS } from '../../utils/appEvents';
 import { useContactResolver } from '../../hooks/useContactResolver';
 import {
     Download,
@@ -147,6 +149,17 @@ export function TransferSuccessView({
         (initialRecipientDepositedTo !== undefined ? initialRecipientDepositedTo : depositedTo);
     const [isRedepositing, setIsRedepositing] = useState(false);
     const [redepositError, setRedepositError] = useState<string | null>(depositError || null);
+    const [liveAcknowledgedAt, setLiveAcknowledgedAt] = useState<number | null>(null);
+    const [liveDeposited, setLiveDeposited] = useState(false);
+
+    useEffect(() => {
+        setLiveAcknowledgedAt(null);
+        setLiveDeposited(false);
+        setRetriedDepositedTo(undefined);
+        setRetriedRecipientDeliveredTo(undefined);
+        setRetriedDeliveryStatus(undefined);
+        setRedepositError(depositError || null);
+    }, [bundleId, depositError]);
 
     const { resolveIdentity, contacts } = useContactResolver();
     const resolvedRecipientName = resolveIdentity(recipientId);
@@ -164,15 +177,24 @@ export function TransferSuccessView({
         retriedDeliveryStatus ??
         initialDeliveryStatus ??
         (recipientDeliveredTo > 0 ? 'deposited_direct_contact' : 'not_deposited_or_retrying');
-    const isMayNeedReview = effectiveDeliveryStatus === 'deposited_may_need_review';
-    const isSyncedToRecipient = recipientDeliveredTo > 0 && !isMayNeedReview;
+    const isAcknowledged =
+        liveAcknowledgedAt != null || effectiveDeliveryStatus === 'acknowledged';
+    const effectiveRecipientDelivered =
+        isAcknowledged || liveDeposited
+            ? Math.max(1, recipientDeliveredTo)
+            : recipientDeliveredTo;
+    const isMayNeedReview =
+        !isAcknowledged && effectiveDeliveryStatus === 'deposited_may_need_review';
+    const isSyncedToRecipient =
+        isAcknowledged || (effectiveRecipientDelivered > 0 && !isMayNeedReview);
     const isOwnCopyOnly =
-        recipientDeliveredTo === 0 && depositedTo > 0 && !redepositError && !isMayNeedReview;
+        effectiveRecipientDelivered === 0 && depositedTo > 0 && !redepositError && !isMayNeedReview;
     const isNotDepositedProminent = !isSyncedToRecipient && !isMayNeedReview;
-    const isSafeToLeave = recipientDeliveredTo > 0 || hasExportedFile || Boolean(savedFilePath);
+    const isSafeToLeave =
+        isAcknowledged || effectiveRecipientDelivered > 0 || hasExportedFile || Boolean(savedFilePath);
     const showAddressBookLink = Boolean(recipientContact && onOpenContact && isSafeToLeave);
     const showPendingSyncCard = Boolean(
-        bundleId && (canUseSync || Boolean(redepositError) || depositedTo > 0),
+        !isAcknowledged && bundleId && (canUseSync || Boolean(redepositError) || depositedTo > 0),
     );
 
     const l2Count = l2Dispatch?.length ?? 0;
@@ -193,9 +215,9 @@ export function TransferSuccessView({
             : t('transfer.success.description');
 
     const postboxDeliveredText =
-        recipientDeliveredTo === 1
+        effectiveRecipientDelivered === 1
             ? t('transfer.depositedInPostDescSingle')
-            : t('transfer.depositedInPostDesc', { count: recipientDeliveredTo });
+            : t('transfer.depositedInPostDesc', { count: effectiveRecipientDelivered });
 
     const unprotectedNote =
         unprotectedCount > 0
@@ -227,6 +249,48 @@ export function TransferSuccessView({
         return () => { active = false; };
     }, []);
 
+    useEffect(() => {
+        if (!bundleId || isAcknowledged) return;
+        let active = true;
+        const checkLiveDeliveryStatus = async () => {
+            try {
+                const [records, inboxSummary] = await Promise.all([
+                    typeof transferService?.getHistory === 'function'
+                        ? Promise.resolve(transferService.getHistory()).catch(() => null)
+                        : Promise.resolve(null),
+                    typeof postService?.getPostInboxSummary === 'function'
+                        ? Promise.resolve(postService.getPostInboxSummary()).catch(() => null)
+                        : Promise.resolve(null),
+                ]);
+                if (!active) return;
+                const matchedRecord = Array.isArray(records)
+                    ? records.find((r) => r.direction === 'sent' && r.bundleId === bundleId)
+                    : undefined;
+                if (matchedRecord?.acknowledgedAt != null) {
+                    setLiveAcknowledgedAt(matchedRecord.acknowledgedAt);
+                    setLiveDeposited(true);
+                    setRedepositError(null);
+                    return;
+                }
+                if (inboxSummary?.unacknowledgedPayments?.includes(bundleId)) {
+                    setLiveDeposited(true);
+                    setRedepositError(null);
+                }
+            } catch (e) {
+                void logger.error('Failed to refresh live delivery status in TransferSuccessView', e);
+            }
+        };
+        void checkLiveDeliveryStatus();
+        const handleInboxUpdated = () => {
+            void checkLiveDeliveryStatus();
+        };
+        window.addEventListener(APP_EVENTS.POST_INBOX_UPDATED, handleInboxUpdated);
+        return () => {
+            active = false;
+            window.removeEventListener(APP_EVENTS.POST_INBOX_UPDATED, handleInboxUpdated);
+        };
+    }, [bundleId, isAcknowledged]);
+
     // SST-V4 Invariant: Retry ONLY calls depositTransferToPost(bundleId), NEVER create_transfer_bundle!
     const handleRetryDeposit = async () => {
         if (!bundleId) return;
@@ -244,7 +308,10 @@ export function TransferSuccessView({
                 if (res.deliveryStatus) {
                     setRetriedDeliveryStatus(res.deliveryStatus);
                 }
-                if (nextRecipientDelivered > 0) {
+                if (res.deliveryStatus === 'acknowledged') {
+                    setLiveDeposited(true);
+                    setFeedback(t('history.statusSentAcknowledged'));
+                } else if (nextRecipientDelivered > 0) {
                     setFeedback(t('transfer.depositedInPostSuccess'));
                 } else if (res.depositedTo > 0) {
                     setFeedback(
@@ -719,7 +786,11 @@ export function TransferSuccessView({
                             >
                                 <div className="flex items-center gap-2 text-emerald-800 font-bold text-sm">
                                     <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
-                                    <span>{t('transfer.depositedInPostSuccess')}</span>
+                                    <span>
+                                        {isAcknowledged
+                                            ? t('history.statusSentAcknowledged')
+                                            : t('transfer.depositedInPostSuccess')}
+                                    </span>
                                 </div>
                                 <p className="text-xs text-emerald-700 font-medium leading-relaxed">
                                     {postboxDeliveredText}

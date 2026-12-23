@@ -2,6 +2,8 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { TransferSuccessView } from '../TransferSuccessView';
 import { postService } from '../../../services/postService';
+import { transferService } from '../../../services/transferService';
+import { emitAppEvent, APP_EVENTS } from '../../../utils/appEvents';
 import { invoke } from '@tauri-apps/api/core';
 import { save } from '@tauri-apps/plugin-dialog';
 import { writeFile } from '@tauri-apps/plugin-fs';
@@ -83,6 +85,13 @@ vi.mock('../../../context/SessionContext', () => ({
 vi.mock('../../../services/postService', () => ({
   postService: {
     depositTransferToPost: vi.fn(),
+    getPostInboxSummary: vi.fn().mockResolvedValue({ unacknowledgedPayments: [] }),
+  },
+}));
+
+vi.mock('../../../services/transferService', () => ({
+  transferService: {
+    getHistory: vi.fn().mockResolvedValue([]),
   },
 }));
 
@@ -986,6 +995,128 @@ describe('TransferSuccessView Component (Dual-Delivery & SST-V4 Retry)', () => {
     });
     expect(screen.getByTestId('transfer-finish-button')).not.toHaveTextContent(
       /Hand Over Later|Später weitergeben/i,
+    );
+  });
+
+  it('switches live from pending retry card to confirmed receipt when POST_INBOX_UPDATED fires', async () => {
+    vi.mocked(transferService.getHistory).mockResolvedValueOnce([]);
+    vi.mocked(postService.getPostInboxSummary).mockResolvedValueOnce({
+      pendingSignRequests: [],
+      pendingWotHandshakes: [],
+      pendingPaymentRequests: [],
+      messageThreads: [],
+      unacknowledgedPayments: [],
+      unsupportedMessages: [],
+      pendingTolerancePayments: [],
+      pendingNonContactPayments: [],
+      mutedPostSenders: [],
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="10.00 Minuto"
+          bundleId={bundleId}
+          initialDepositedTo={0}
+          depositError="Too many unconfirmed messages"
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    expect(await screen.findByTestId('post-deposit-retry-card')).toBeInTheDocument();
+
+    vi.mocked(transferService.getHistory).mockResolvedValueOnce([
+      {
+        id: 'tx-live-ack',
+        timestamp: '2026-12-24T00:22:35Z',
+        direction: 'sent',
+        recipientId,
+        summableAmounts: { Minuto: '10.00' },
+        countableItems: {},
+        involvedVouchers: [],
+        bundleId,
+        bundleData: [],
+        acknowledgedAt: 1798068155,
+      },
+    ]);
+    emitAppEvent(APP_EVENTS.POST_INBOX_UPDATED);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('post-deposit-success-card')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('post-deposit-retry-card')).not.toBeInTheDocument();
+    expect(screen.getByTestId('post-deposit-success-card')).toHaveTextContent(
+      /Receipt confirmed|Empfang bestätigt/i,
+    );
+  });
+
+  it('switches from pending to deposited on mount when background sync already deposited the bundle', async () => {
+    vi.mocked(transferService.getHistory).mockResolvedValueOnce([]);
+    vi.mocked(postService.getPostInboxSummary).mockResolvedValueOnce({
+      pendingSignRequests: [],
+      pendingWotHandshakes: [],
+      pendingPaymentRequests: [],
+      messageThreads: [],
+      unacknowledgedPayments: [bundleId],
+      unsupportedMessages: [],
+      pendingTolerancePayments: [],
+      pendingNonContactPayments: [],
+      mutedPostSenders: [],
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="10.00 Minuto"
+          bundleId={bundleId}
+          initialDepositedTo={0}
+          depositError="Too many unconfirmed messages"
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('post-deposit-success-card')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('post-deposit-retry-card')).not.toBeInTheDocument();
+  });
+
+  it('shows receipt confirmed state when manual retry reports acknowledged', async () => {
+    vi.mocked(postService.depositTransferToPost).mockResolvedValueOnce({
+      depositedTo: 1,
+      recipientDepositedTo: 1,
+      msgId: '',
+      deliveryStatus: 'acknowledged',
+      errors: [],
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="10.00 Minuto"
+          bundleId={bundleId}
+          initialDepositedTo={0}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('retry-deposit-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('post-deposit-success-card')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('post-deposit-retry-card')).not.toBeInTheDocument();
+    expect(screen.getByTestId('post-deposit-success-card')).toHaveTextContent(
+      /Receipt confirmed|Empfang bestätigt/i,
     );
   });
 });

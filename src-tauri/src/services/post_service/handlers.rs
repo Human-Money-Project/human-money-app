@@ -1432,7 +1432,6 @@ fn handle_voucher_for_signing(
         .iter()
         .any(|r| r.msg_id == ctx.envelope.msg_id && are_dids_equal(&r.sender_did, ctx.sender_did))
     {
-        queue_ack_receipt(ctx, post_state, None);
         return PostDispatchOutcome::Handled;
     }
     if ctx.envelope.container_bytes.len() > MAX_SIGN_REQUEST_CONTAINER_BYTES {
@@ -1567,7 +1566,6 @@ fn handle_voucher_for_signing(
             voucher_id,
         });
     stats.new_sign_requests += 1;
-    queue_ack_receipt(ctx, post_state, None);
     PostDispatchOutcome::Handled
 }
 
@@ -1912,13 +1910,11 @@ fn handle_trust_assertion(
                 }
             }
         }
-        queue_ack_receipt(ctx, post_state, None);
         true
     } else {
         if post_state.pending_wot_handshakes.iter().any(|h| {
             h.msg_id == ctx.envelope.msg_id && are_dids_equal(&h.sender_did, ctx.sender_did)
         }) {
-            queue_ack_receipt(ctx, post_state, None);
             return true;
         }
         let current_pkg_bytes: usize = post_state
@@ -1951,7 +1947,6 @@ fn handle_trust_assertion(
                 created_at: super::clamp_post_ts(assertion.created_at, ctx.now_secs),
             });
         stats.new_wot_handshakes += 1;
-        queue_ack_receipt(ctx, post_state, None);
         true
     }
 }
@@ -2138,7 +2133,7 @@ fn handle_message_thread_start(
         .find(|t| t.thread_id == start.thread_id)
     {
         if are_dids_equal(&existing.counterparty_did, ctx.sender_did) {
-            queue_ack_receipt(ctx, post_state, None);
+            return;
         } else {
             stats.errors.push(format!(
                 "Rejected duplicate thread_id {} from different counterparty {}",
@@ -2200,7 +2195,6 @@ fn handle_message_thread_start(
         }],
     });
     stats.new_message_threads += 1;
-    queue_ack_receipt(ctx, post_state, None);
 }
 
 fn handle_message_thread_reply(
@@ -2234,7 +2228,6 @@ fn handle_message_thread_reply(
     };
 
     if thread.messages.iter().any(|m| m.msg_id == reply.msg_id) {
-        queue_ack_receipt(ctx, post_state, None);
         return PostDispatchOutcome::Handled;
     }
 
@@ -2243,7 +2236,6 @@ fn handle_message_thread_reply(
             "Thread {} reached MAX_MESSAGES_PER_THREAD ({}); reply ignored without eviction",
             reply.thread_id, MAX_MESSAGES_PER_THREAD
         ));
-        queue_ack_receipt(ctx, post_state, None);
         return PostDispatchOutcome::Handled;
     }
 
@@ -2279,7 +2271,6 @@ fn handle_message_thread_reply(
         counterparty_name: cp_name,
         is_new_thread: false,
     });
-    queue_ack_receipt(ctx, post_state, None);
     PostDispatchOutcome::Handled
 }
 
@@ -2317,7 +2308,6 @@ fn handle_payment_request(
         (r.msg_id == ctx.envelope.msg_id || r.request_id == payload.request_id)
             && are_dids_equal(&r.sender_did, ctx.sender_did)
     }) {
-        queue_ack_receipt(ctx, post_state, None);
         return true;
     }
 
@@ -2386,7 +2376,6 @@ fn handle_payment_request(
             created_at: super::clamp_post_ts(ctx.envelope.created_at, ctx.now_secs),
         });
     stats.new_payment_requests += 1;
-    queue_ack_receipt(ctx, post_state, None);
     true
 }
 
@@ -2438,7 +2427,6 @@ fn handle_guardian_assign(
                 ctx.now_secs,
                 "guardian ack",
             );
-            queue_ack_receipt(ctx, post_state, None);
             true
         }
         Err((err_msg, mark_processed)) => {
@@ -2450,7 +2438,7 @@ fn handle_guardian_assign(
 
 fn handle_guardian_ack(
     ctx: &PostEnvelopeContext<'_>,
-    post_state: &mut StoredPostState,
+    _post_state: &mut StoredPostState,
     stats: &mut PostDispatchStats,
 ) -> bool {
     let ack_parse = serde_json::from_slice::<humoco_market::GuardianVaultAck>(ctx.decrypted_bytes);
@@ -2488,13 +2476,12 @@ fn handle_guardian_ack(
             return false;
         }
     }
-    queue_ack_receipt(ctx, post_state, None);
     true
 }
 
 fn handle_guardian_locator(
     ctx: &PostEnvelopeContext<'_>,
-    post_state: &mut StoredPostState,
+    _post_state: &mut StoredPostState,
     stats: &mut PostDispatchStats,
 ) -> bool {
     let update =
@@ -2594,10 +2581,7 @@ fn handle_guardian_locator(
         };
 
     match update_res {
-        Ok(()) => {
-            queue_ack_receipt(ctx, post_state, None);
-            true
-        }
+        Ok(()) => true,
         Err((err_msg, mark_processed)) => {
             stats.errors.push(err_msg);
             mark_processed
@@ -2607,7 +2591,7 @@ fn handle_guardian_locator(
 
 fn handle_guardian_revoke(
     ctx: &PostEnvelopeContext<'_>,
-    post_state: &mut StoredPostState,
+    _post_state: &mut StoredPostState,
     stats: &mut PostDispatchStats,
 ) -> bool {
     let revoke = match serde_json::from_slice::<humoco_market::GuardianRevoke>(ctx.decrypted_bytes)
@@ -2665,10 +2649,7 @@ fn handle_guardian_revoke(
         };
 
     match revoke_res {
-        Ok(()) => {
-            queue_ack_receipt(ctx, post_state, None);
-            true
-        }
+        Ok(()) => true,
         Err((err_msg, mark_processed)) => {
             stats.errors.push(err_msg);
             mark_processed
@@ -2678,7 +2659,7 @@ fn handle_guardian_revoke(
 
 fn handle_resolution_endorsement(
     ctx: &PostEnvelopeContext<'_>,
-    post_state: &mut StoredPostState,
+    _post_state: &mut StoredPostState,
     stats: &mut PostDispatchStats,
 ) -> PostDispatchOutcome {
     if ctx.decrypted_bytes.len() > humoco_market::MAX_RESOLUTION_ENDORSEMENT_JSON_BYTES {
@@ -2716,7 +2697,6 @@ fn handle_resolution_endorsement(
     }) {
         Ok(Some(Ok(()))) => {
             stats.imported_resolutions += 1;
-            queue_ack_receipt(ctx, post_state, None);
             PostDispatchOutcome::Handled
         }
         Ok(Some(Err(human_money_core::Error::Wallet(
@@ -3086,8 +3066,10 @@ mod tests {
             "unexpected errors: {:?}",
             stats.errors
         );
-        assert_eq!(post_state.outbox_entries.len(), 1);
-        assert_eq!(post_state.outbox_entries[0].msg_id, "ack-msg-revoke-valid");
+        assert!(
+            post_state.outbox_entries.is_empty(),
+            "guardian revoke (Control) must not queue a dead ack receipt"
+        );
         let vault_after = {
             let mut s = state.service.lock().unwrap();
             load_guardian_vault(&mut s, Some(password)).unwrap()
@@ -3522,7 +3504,10 @@ mod tests {
             stats_ok.errors
         );
         assert_eq!(stats_ok.imported_resolutions, 1);
-        assert_eq!(post_ok.outbox_entries.len(), 1);
+        assert!(
+            post_ok.outbox_entries.is_empty(),
+            "resolution endorsement (Control) must not queue a dead ack receipt"
+        );
         let stored = state
             .service
             .lock()

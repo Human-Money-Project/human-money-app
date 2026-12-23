@@ -1084,6 +1084,7 @@
   "error.sync.relocationSameUrl": "Die neue Sync-Adresse muss sich von der bisherigen Adresse unterscheiden.",
   "error.sync.remoteDeleteFailed": "Löschen beim Online-Postfach fehlgeschlagen; lokale Sync-Einstellungen blieben erhalten: {{error}}",
   "error.sync.responseTooLarge": "Antwort des Online-Postfachs überschreitet die Maximalgröße ({{maxBytes}} Bytes).",
+  "error.sync.ticketQuotaExceeded": "Gerade warten schon zu viele unbestätigte Sendungen an diesen Kontakt. Die Zahlung wird automatisch nachgeholt, sobald er sie abholt.",
   "error.sync.transport": "Netzwerkfehler bei der Kommunikation mit dem Online-Postfach.",
   "error.sync.unauthorized": "Online-Postfach hat die Übertragung abgelehnt (nicht freigeschaltet).",
   "error.sync.unreachable": "Online-Postfach ist derzeit nicht erreichbar.",

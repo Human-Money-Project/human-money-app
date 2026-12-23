@@ -5337,7 +5337,13 @@ async fn m4a_per_sender_signing_request_cap_stops_at_four() {
     assert_eq!(res.new_sign_requests, 4, "per-sender cap must stop at 4");
     let bob_ps = load_post_state(&bob_state, Some(pw)).unwrap();
     assert_eq!(bob_ps.pending_sign_requests.len(), 4);
-    assert_eq!(bob_ps.outbox_entries.len(), 4);
+    assert!(
+        !bob_ps
+            .outbox_entries
+            .iter()
+            .any(|e| e.msg_id.starts_with("ack-")),
+        "signing requests (Control) must not queue dead ack receipts"
+    );
 }
 
 #[test]
@@ -9774,5 +9780,81 @@ async fn postbox_update_rejects_duplicate_and_stale_replay() {
     assert_eq!(
         normalize_sync_url(&bob_in_alice.syncs[0].write_url),
         "https://bob.example/sync.php"
+    );
+}
+
+#[tokio::test]
+async fn control_message_thread_start_does_not_queue_dead_ack_receipt() {
+    let dir_guard = TempDirGuard(temp_test_dir("control_no_dead_ack"));
+    let pw = "TestPassword123!";
+    let alice_svc = setup_test_app(&dir_guard.0.join("alice"), "Alice", ALICE_PHRASE, pw);
+    let bob_svc = setup_test_app(&dir_guard.0.join("bob"), "Bob", BOB_PHRASE, pw);
+    let (bob_did, bob_sk) = bob_svc
+        .with_wallet_and_identity(|_, id| (id.user_id.clone(), id.signing_key.clone()))
+        .unwrap();
+    let (alice_id, alice_sk) = alice_svc
+        .with_wallet_and_identity(|_, id| (id.clone(), id.signing_key.clone()))
+        .unwrap();
+    let state = create_test_state(alice_svc);
+    save_test_contact(&state, &bob_did, "Bob", Some(2), Vec::new(), pw);
+    let session = state
+        .authorize_session(crate::state::RequiredAccess::Full, Some(pw))
+        .unwrap()
+        .token;
+    let now = crate::sync_client::current_unix_timestamp();
+    let start = humoco_market::MessageThreadStart {
+        thread_id: "thread-no-ack-1".to_string(),
+        context: humoco_market::ThreadContext::Direct,
+        text: "Hello without dead ack".to_string(),
+        created_at: now,
+    };
+    let bytes = serde_json::to_vec(&start).unwrap();
+    let env = humoco_market::PostEnvelope::new_signed(
+        &bob_sk,
+        &bob_did,
+        &alice_sk.verifying_key(),
+        "msg-thread-no-ack-1".to_string(),
+        now,
+        Vec::new(),
+        None,
+        bytes.clone(),
+    )
+    .unwrap();
+    let mut ps = StoredPostState::default();
+    let mut baseline = ps.clone();
+    let mut stats = super::handlers::PostDispatchStats::default();
+    let tag16 = [0x55u8; 16];
+    let ctx = super::handlers::PostEnvelopeContext {
+        state: &state,
+        session: &session,
+        app: None,
+        extra_standards: None,
+        password: Some(pw),
+        my_identity: &alice_id,
+        my_ed_sk: &alice_sk,
+        own_reply_syncs: &[],
+        sender_did: &bob_did,
+        envelope: &env,
+        decrypted_bytes: &bytes,
+        tag16: &tag16,
+        now_secs: now,
+    };
+    let outcome = super::handlers::dispatch_post_payload(
+        &ctx,
+        &human_money_core::models::secure_container::PayloadType::Generic(
+            humoco_market::PAYLOAD_MESSAGE_THREAD_START_V1.to_string(),
+        ),
+        &mut ps,
+        &mut baseline,
+        &mut stats,
+    )
+    .await;
+    assert_eq!(outcome, super::handlers::PostDispatchOutcome::Handled);
+    assert!(stats.errors.is_empty(), "unexpected errors: {:?}", stats.errors);
+    assert_eq!(stats.new_message_threads, 1);
+    assert!(
+        ps.outbox_entries.is_empty(),
+        "Control message must not queue dead ack receipt, got {:?}",
+        ps.outbox_entries.iter().map(|e| &e.msg_id).collect::<Vec<_>>()
     );
 }

@@ -780,17 +780,47 @@ pub(super) async fn try_follow_post_410_relocation(
     None
 }
 
+fn outbox_entry_priority(entry: &crate::state::PostOutboxEntry) -> u8 {
+    match entry.message_class {
+        crate::state::OutboxMessageClass::ValueTransfer => 0,
+        crate::state::OutboxMessageClass::ClaimBearing => 1,
+        crate::state::OutboxMessageClass::Control => {
+            if entry
+                .msg_id
+                .starts_with(super::postbox_update::POSTBOX_UPDATE_RELAY_PREFIX)
+            {
+                4
+            } else if entry
+                .msg_id
+                .starts_with(super::postbox_update::POSTBOX_UPDATE_DIRECT_PREFIX)
+            {
+                3
+            } else {
+                2
+            }
+        }
+    }
+}
+
 fn sync_error_to_deposit_code(err: &crate::sync_client::SyncClientError) -> &'static str {
     use crate::sync_client::SyncClientError;
     match err {
         SyncClientError::Transport(_) => "error.sync.unreachable",
         SyncClientError::RateLimited { .. } => "error.sync.rateLimitedDeposit",
-        SyncClientError::HttpStatus { status, .. } => match *status {
+        SyncClientError::HttpStatus {
+            status, snippet, ..
+        } => match *status {
             401 | 403 => "error.sync.unauthorized",
             409 | 412 => "error.sync.conflict",
             413 => "error.sync.payloadTooLarge",
             429 => "error.sync.rateLimitedDeposit",
-            507 => "error.sync.inboxFull",
+            507 => {
+                if snippet.contains("ticket_quota_exceeded") {
+                    "error.sync.ticketQuotaExceeded"
+                } else {
+                    "error.sync.inboxFull"
+                }
+            }
             s if s >= 500 => "error.sync.unreachable",
             _ => "error.sync.uploadFailed",
         },
@@ -814,12 +844,34 @@ pub(crate) async fn flush_post_slots_impl(
     extra_recipient_syncs: &[FrontendSyncDescriptor],
     password: Option<&str>,
 ) -> FlushPostSlotsOutcome {
+    flush_post_slots_impl_inner(
+        state,
+        session,
+        post_state,
+        extra_recipient_did,
+        extra_recipient_syncs,
+        password,
+        None,
+    )
+    .await
+}
+
+async fn flush_post_slots_impl_inner(
+    state: &AppState,
+    session: &SessionToken,
+    post_state: &mut StoredPostState,
+    extra_recipient_did: Option<&str>,
+    extra_recipient_syncs: &[FrontendSyncDescriptor],
+    password: Option<&str>,
+    force_retry_tag: Option<[u8; 16]>,
+) -> FlushPostSlotsOutcome {
     let mut unresolved_hint_tags = std::collections::HashSet::new();
     for entry in &mut post_state.outbox_entries {
         if !state.is_generation_current(session.generation) {
             break;
         }
-        if entry.deposited_server_count > 0 || entry.target_syncs.is_empty() {
+        let is_forced = force_retry_tag.is_some_and(|t| t == entry.entry.tag16);
+        if (entry.deposited_server_count > 0 && !is_forced) || entry.target_syncs.is_empty() {
             continue;
         }
         let needs_hint_resolution = entry
@@ -878,8 +930,17 @@ pub(crate) async fn flush_post_slots_impl(
     let mut direct_contact_tags = std::collections::HashSet::new();
     let mut deferred_tags = std::collections::HashSet::new();
     let mut salt_cache_dirty = false;
+    let mut full_recipient_servers: std::collections::HashMap<(String, String), &'static str> =
+        std::collections::HashMap::new();
+    let mut relay_sent_per_recipient: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
 
-    for entry in &mut post_state.outbox_entries {
+    // Sort indices only so post_state.outbox_entries is not mutated on no-op sync passes.
+    let mut order: Vec<usize> = (0..post_state.outbox_entries.len()).collect();
+    order.sort_by_key(|&i| (outbox_entry_priority(&post_state.outbox_entries[i]), i));
+
+    for idx in order {
+        let entry = &mut post_state.outbox_entries[idx];
         if !state.is_generation_current(session.generation) {
             break;
         }
@@ -888,7 +949,15 @@ pub(crate) async fn flush_post_slots_impl(
         if flush_ctx.direct_contact_dids.contains(&can_rcpt) {
             direct_contact_tags.insert(entry.entry.tag16);
         }
-        if entry.deposited_server_count > 0 {
+        let is_forced_retry = force_retry_tag.is_some_and(|t| t == entry.entry.tag16);
+        if entry.deposited_server_count > 0 && !is_forced_retry {
+            continue;
+        }
+        let is_relay = entry
+            .msg_id
+            .starts_with(super::postbox_update::POSTBOX_UPDATE_RELAY_PREFIX);
+        if is_relay && relay_sent_per_recipient.contains(&can_rcpt) {
+            deferred_tags.insert(entry.entry.tag16);
             continue;
         }
         if entry.message_class.requires_outflow_guard()
@@ -972,6 +1041,20 @@ pub(crate) async fn flush_post_slots_impl(
                 continue;
             }
             let slot_lower = slot_hex64.to_ascii_lowercase();
+            let norm_target_url = normalize_sync_url(&target.write_url);
+            if let Some(&full_code) =
+                full_recipient_servers.get(&(can_rcpt.clone(), norm_target_url.clone()))
+            {
+                if !is_forced_retry {
+                    record_entry_error(
+                        &mut errors,
+                        &mut errors_by_tag,
+                        entry.entry.tag16,
+                        full_code.to_string(),
+                    );
+                    continue;
+                }
+            }
             if state.is_origin_cooling_down(&target.write_url, std::time::Instant::now()) {
                 record_entry_error(
                     &mut errors,
@@ -1216,7 +1299,9 @@ pub(crate) async fn flush_post_slots_impl(
                         sync_client::SyncClientError::RateLimited { snippet, .. }
                             if snippet.contains("open_token_ip_quota_exceeded")
                     );
-                    if !is_open_token_ip_quota {
+                    // HTTP 507 on a recipient postbox slot is a per-ticket/inbox quota error,
+                    // not proof that our entire sync host is globally out of disk space.
+                    if !is_open_token_ip_quota && err.http_status() != Some(507) {
                         state.record_origin_cooldown_for_sync_error(&target.write_url, &err);
                     }
                     if let Some(secs) = err.retry_after_secs() {
@@ -1224,14 +1309,16 @@ pub(crate) async fn flush_post_slots_impl(
                             Some(max_retry_after_secs.map_or(secs, |prev| prev.max(secs)));
                     }
                     let status = err.http_status();
+                    let code = sync_error_to_deposit_code(&err);
                     if matches!(status, Some(507)) {
+                        full_recipient_servers
+                            .insert((can_rcpt.clone(), norm_target_url.clone()), code);
                         health_updates.push((target.write_url.clone(), true));
                     } else if !err.is_local_validation()
                         && !matches!(status, Some(401 | 403 | 404 | 429))
                     {
                         health_updates.push((target.write_url.clone(), false));
                     }
-                    let code = sync_error_to_deposit_code(&err);
                     warn!(
                         "POST ?post_deposit to {} slot {} failed ({}): {}",
                         target.write_url, slot_lower, code, err
@@ -1257,6 +1344,9 @@ pub(crate) async fn flush_post_slots_impl(
         if deposited_for_entry > 0 {
             entry.deposited_server_count =
                 entry.deposited_server_count.max(deposited_for_entry as u32);
+            if is_relay {
+                relay_sent_per_recipient.insert(can_rcpt);
+            }
         } else {
             deferred_tags.insert(entry.entry.tag16);
         }
@@ -1337,6 +1427,18 @@ async fn persist_and_flush_post_box(
     msg_id: String,
     password: Option<&str>,
 ) -> Result<FrontendPostDepositResult, FrontendError> {
+    persist_and_flush_post_box_with_retry(state, session, baseline, post_state, msg_id, None, password).await
+}
+
+async fn persist_and_flush_post_box_with_retry(
+    state: &AppState,
+    session: &SessionToken,
+    baseline: &StoredPostState,
+    post_state: &mut StoredPostState,
+    msg_id: String,
+    force_retry_tag: Option<[u8; 16]>,
+    password: Option<&str>,
+) -> Result<FrontendPostDepositResult, FrontendError> {
     let target_tag16 = post_state
         .outbox_entries
         .iter()
@@ -1348,7 +1450,16 @@ async fn persist_and_flush_post_box(
     merge_and_save_post_state(state, session, baseline, post_state, password)?;
     let mid_baseline = post_state.clone();
 
-    let outcome = flush_post_slots_impl(state, session, post_state, None, &[], password).await;
+    let outcome = flush_post_slots_impl_inner(
+        state,
+        session,
+        post_state,
+        None,
+        &[],
+        password,
+        force_retry_tag,
+    )
+    .await;
     if !outcome.errors.is_empty() || outcome.deferred_count > 0 {
         warn!(
             "Post deposit status: deposited={}, recipient_deposited={}, deferred={}, failed={}",
@@ -1421,6 +1532,9 @@ pub(crate) async fn deposit_transfer_to_post_with_hints_session(
                         bundle_id
                     ))
                 })?;
+            if record.direction == "sent" && record.acknowledged_at.is_some() {
+                return Ok((record, Vec::new()));
+            }
             let recipient_refs = [record.recipient_id.as_str()];
             let preflight = crate::services::preflight::ValueOutflowPreflight {
                 require_restore_reconciled: true,
@@ -1444,6 +1558,18 @@ pub(crate) async fn deposit_transfer_to_post_with_hints_session(
         },
     )?;
 
+    if record.direction == "sent" && record.acknowledged_at.is_some() {
+        return Ok(FrontendPostDepositResult {
+            deposited_to: 1,
+            recipient_deposited_to: 1,
+            msg_id: String::new(),
+            deferred_count: 0,
+            queued_for_next_flush: false,
+            delivery_status: "acknowledged".to_string(),
+            errors: Vec::new(),
+        });
+    }
+
     let clean_syncs =
         sanitize_hint_descriptors_for_outbox(&recipient_syncs, humoco_market::MAX_CARD_DROPS);
 
@@ -1451,7 +1577,7 @@ pub(crate) async fn deposit_transfer_to_post_with_hints_session(
     let mut post_state = load_post_state_for_session(state, session, password)?;
     let baseline = post_state.clone();
 
-    let msg_id = if let Some(existing) = post_state.outbox_entries.iter_mut().find(|e| {
+    let (msg_id, force_retry_tag) = if let Some(existing) = post_state.outbox_entries.iter_mut().find(|e| {
         e.bundle_id.as_deref() == Some(&bundle_id)
             || e.bundle_id.as_deref() == Some(&record.bundle_id)
     }) {
@@ -1461,7 +1587,8 @@ pub(crate) async fn deposit_transfer_to_post_with_hints_session(
         if existing.target_syncs.is_empty() && !clean_syncs.is_empty() {
             existing.target_syncs = clean_syncs.clone().into_iter().map(Into::into).collect();
         }
-        existing.msg_id.clone()
+        let forced = (existing.deposited_server_count > 0).then_some(existing.entry.tag16);
+        (existing.msg_id.clone(), forced)
     } else {
         let validated_recipient =
             ValidatedUserId::parse(&record.recipient_id).map_err(FrontendError::from)?;
@@ -1477,7 +1604,7 @@ pub(crate) async fn deposit_transfer_to_post_with_hints_session(
             validated_recipient.as_str(),
             recipient_ed_pk,
             fresh_msg_id.clone(),
-            Some(record.bundle_id),
+            Some(record.bundle_id.clone()),
             crate::state::OutboxMessageClass::ValueTransfer,
             &signing_ctx.own_reply_syncs,
             bundle_bytes, // EXACT bytes! Never call create_transfer_bundle!
@@ -1485,10 +1612,26 @@ pub(crate) async fn deposit_transfer_to_post_with_hints_session(
             recipient_open_token_b64,
             clean_syncs,
         )?;
-        fresh_msg_id
+        if let Some(created) = post_state.outbox_entries.iter().find(|e| e.msg_id == fresh_msg_id) {
+            log::info!(
+                "Queued PoST transfer bundle={}.. tag={}..",
+                &record.bundle_id[..record.bundle_id.len().min(12)],
+                &created.tag16_hex[..created.tag16_hex.len().min(8)]
+            );
+        }
+        (fresh_msg_id, None)
     };
 
-    persist_and_flush_post_box(state, session, &baseline, &mut post_state, msg_id, password).await
+    persist_and_flush_post_box_with_retry(
+        state,
+        session,
+        &baseline,
+        &mut post_state,
+        msg_id,
+        force_retry_tag,
+        password,
+    )
+    .await
 }
 
 /// Deposits a previously created outgoing transfer bundle (verbatim bytes) into Post slots
@@ -3248,5 +3391,365 @@ mod unit_tests {
             ]
         );
         assert_eq!(sanitized[1].slot_id.as_deref(), Some(valid_slot.as_str()));
+    }
+
+    #[test]
+    fn sync_error_to_deposit_code_distinguishes_ticket_quota_from_inbox_full() {
+        use super::sync_error_to_deposit_code;
+        use crate::sync_client::SyncClientError;
+
+        assert_eq!(
+            sync_error_to_deposit_code(&SyncClientError::HttpStatus {
+                status: 507,
+                retry_after_secs: None,
+                context: String::new(),
+                snippet: r#"{"error":"ticket_quota_exceeded"}"#.into(),
+            }),
+            "error.sync.ticketQuotaExceeded"
+        );
+        assert_eq!(
+            sync_error_to_deposit_code(&SyncClientError::HttpStatus {
+                status: 507,
+                retry_after_secs: None,
+                context: String::new(),
+                snippet: r#"{"error":"inbox_full"}"#.into(),
+            }),
+            "error.sync.inboxFull"
+        );
+    }
+
+    #[test]
+    fn outbox_entry_priority_orders_value_before_claim_control_direct_and_relay() {
+        let make = |msg_id: &str, message_class| crate::state::PostOutboxEntry {
+            msg_id: msg_id.to_string(),
+            recipient_did: "did:test".to_string(),
+            tag16_hex: "00".repeat(16),
+            bundle_id: None,
+            message_class,
+            entry: humoco_market::PostBoxEntry {
+                ephemeral_pk: [0; 32],
+                msg_nonce: [0; 24],
+                tag16: [0; 16],
+                ciphertext: Vec::new(),
+            },
+            created_at: 0,
+            deposited_server_count: 0,
+            target_open_token_b64: None,
+            target_syncs: Vec::new(),
+        };
+        let p_value = super::outbox_entry_priority(&make(
+            "pay-1",
+            crate::state::OutboxMessageClass::ValueTransfer,
+        ));
+        let p_claim = super::outbox_entry_priority(&make(
+            "sig-1",
+            crate::state::OutboxMessageClass::ClaimBearing,
+        ));
+        let p_ctrl = super::outbox_entry_priority(&make(
+            "msg-1",
+            crate::state::OutboxMessageClass::Control,
+        ));
+        let p_direct = super::outbox_entry_priority(&make(
+            "pbupd-1",
+            crate::state::OutboxMessageClass::Control,
+        ));
+        let p_relay = super::outbox_entry_priority(&make(
+            "pbrel-owner-1",
+            crate::state::OutboxMessageClass::Control,
+        ));
+        assert!(p_value < p_claim);
+        assert!(p_claim < p_ctrl);
+        assert!(p_ctrl < p_direct);
+        assert!(p_direct < p_relay);
+    }
+
+    async fn spawn_mock_deposit_server(
+        status_line: &'static str,
+        resp_body: &'static str,
+    ) -> (
+        u16,
+        std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let received_tags = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let tags_srv = Arc::clone(&received_tags);
+        let srv = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown_rx => break,
+                    accepted = listener.accept() => {
+                        let Ok((mut stream, _)) = accepted else { break; };
+                        let tags_conn = Arc::clone(&tags_srv);
+                        tokio::spawn(async move {
+                            let mut buf = Vec::new();
+                            let mut chunk = [0u8; 4096];
+                            let mut header_end = None;
+                            let mut content_len = 0usize;
+                            loop {
+                                let n = stream.read(&mut chunk).await.unwrap();
+                                if n == 0 {
+                                    break;
+                                }
+                                buf.extend_from_slice(&chunk[..n]);
+                                if header_end.is_none() {
+                                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                        header_end = Some(pos + 4);
+                                        let hdr = String::from_utf8_lossy(&buf[..pos]);
+                                        for line in hdr.lines() {
+                                            if let Some(val) = line
+                                                .strip_prefix("content-length:")
+                                                .or_else(|| line.strip_prefix("Content-Length:"))
+                                            {
+                                                content_len = val.trim().parse().unwrap_or(0);
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(he) = header_end {
+                                    if buf.len() >= he + content_len {
+                                        let body = &buf[he..];
+                                        if body.len() >= 72 {
+                                            tags_conn.lock().unwrap().push(body[56]);
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            let resp = format!(
+                                "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{resp_body}",
+                                resp_body.len()
+                            );
+                            stream.write_all(resp.as_bytes()).await.unwrap();
+                        });
+                    }
+                }
+            }
+        });
+        (port, received_tags, shutdown_tx, srv)
+    }
+
+    fn setup_flush_fixture(
+        label: &str,
+        port: u16,
+        bob_seed: u8,
+        entries: Vec<(u8, &str, crate::state::OutboxMessageClass)>,
+    ) -> (
+        crate::services::fs_helpers::TempDirGuard,
+        crate::state::AppState,
+        crate::session::SessionToken,
+        String,
+        crate::state::StoredPostState,
+    ) {
+        let dir_guard = crate::services::fs_helpers::TempDirGuard(
+            crate::test_support::temp_test_dir(label),
+        );
+        let pw = "StrongPassword123!".to_string();
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            &pw,
+        );
+        let bob_sk = ed25519_dalek::SigningKey::from_bytes(&[bob_seed; 32]);
+        let bob_did = human_money_core::crypto::create_user_id(&bob_sk.verifying_key()).unwrap();
+        let slot_lower = hex::encode(bob_sk.verifying_key().as_bytes());
+        let write_url = format!("http://127.0.0.1:{port}/sync.php");
+        let cache_key = super::salt_cache_key(&write_url, &slot_lower);
+        let now_secs = crate::sync_client::current_unix_timestamp();
+        let state = crate::test_support::create_test_state(svc);
+        let session = state
+            .authorize_session(crate::state::RequiredAccess::Full, Some(&pw))
+            .unwrap()
+            .token;
+        let mut s = state.lock_service().unwrap();
+        let mut poll_cache = crate::state::StoredPostPollCache::default();
+        poll_cache.peer_post_salt_cache.insert(
+            cache_key,
+            crate::state::CachedPeerPostSalt {
+                salt: [0x99u8; 16],
+                fetched_at: now_secs,
+            },
+        );
+        crate::state::save_store(
+            &mut s,
+            crate::state::STORE_POST_POLL_CACHE,
+            &poll_cache,
+            Some(&pw),
+        )
+        .unwrap();
+        let mut ps = crate::state::StoredPostState::default();
+        for (tag_byte, msg_id, message_class) in entries {
+            ps.outbox_entries.push(crate::state::PostOutboxEntry {
+                msg_id: msg_id.to_string(),
+                recipient_did: bob_did.clone(),
+                tag16_hex: hex::encode([tag_byte; 16]),
+                bundle_id: None,
+                message_class,
+                entry: humoco_market::PostBoxEntry {
+                    ephemeral_pk: [0x11; 32],
+                    msg_nonce: [0x22; 24],
+                    tag16: [tag_byte; 16],
+                    ciphertext: vec![0xAAu8; 4_096],
+                },
+                created_at: now_secs,
+                deposited_server_count: 0,
+                target_open_token_b64: None,
+                target_syncs: vec![humoco_market::DropDescriptor {
+                    write_url: write_url.clone(),
+                    read_url: format!("http://127.0.0.1:{port}/d"),
+                    slot_id: Some(slot_lower.clone()),
+                    drop_pub: hex::encode([0xD4u8; 32]),
+                }],
+            });
+        }
+        crate::state::save_store(&mut s, crate::state::STORE_POST_STATE, &ps, Some(&pw)).unwrap();
+        drop(s);
+        (dir_guard, state, session, pw, ps)
+    }
+
+    #[tokio::test]
+    async fn flush_stops_after_first_507_without_poisoning_global_quota_flag() {
+        let (port, received_tags, shutdown_tx, srv) = spawn_mock_deposit_server(
+            "507 Insufficient Storage",
+            r#"{"error":"ticket_quota_exceeded"}"#,
+        )
+        .await;
+        let (_dir, state, session, pw, mut post_state) = setup_flush_fixture(
+            "flush_507_early_stop",
+            port,
+            0xB3,
+            vec![
+                (0x41, "pay-1", crate::state::OutboxMessageClass::ValueTransfer),
+                (0x42, "pay-2", crate::state::OutboxMessageClass::ValueTransfer),
+            ],
+        );
+        let outcome =
+            super::flush_post_slots_impl(&state, &session, &mut post_state, None, &[], Some(&pw))
+                .await;
+        shutdown_tx.send(()).unwrap();
+        srv.await.unwrap();
+
+        assert_eq!(outcome.deposited_to, 0);
+        assert_eq!(
+            *received_tags.lock().unwrap(),
+            vec![0x41],
+            "507 must stop sending further boxes to the same (recipient, server) in one pass"
+        );
+        assert_eq!(
+            outcome.errors_by_tag.get(&[0x41; 16]).map(Vec::as_slice),
+            Some(&["error.sync.ticketQuotaExceeded".to_string()][..])
+        );
+        assert_eq!(
+            outcome.errors_by_tag.get(&[0x42; 16]).map(Vec::as_slice),
+            Some(&["error.sync.ticketQuotaExceeded".to_string()][..])
+        );
+        assert!(
+            state.quota_exceeded_sync_urls().is_empty(),
+            "recipient post_deposit 507 must not poison global server quota_exceeded_sync_urls"
+        );
+    }
+
+    #[tokio::test]
+    async fn flush_prioritizes_value_transfer_and_limits_relays_to_one_per_recipient() {
+        let (port, received_tags, shutdown_tx, srv) = spawn_mock_deposit_server(
+            "200 OK",
+            r#"{"status":"ok","tag":"00000000000000000000000000000000","idempotent":false}"#,
+        )
+        .await;
+        let (_dir, state, session, pw, mut post_state) = setup_flush_fixture(
+            "flush_priority_relay",
+            port,
+            0xB4,
+            vec![
+                (0xA1, "pbrel-owner1-1", crate::state::OutboxMessageClass::Control),
+                (0xA2, "pbrel-owner2-1", crate::state::OutboxMessageClass::Control),
+                (0xB1, "pbupd-1", crate::state::OutboxMessageClass::Control),
+                (0xC1, "pay-1", crate::state::OutboxMessageClass::ValueTransfer),
+            ],
+        );
+        let outcome =
+            super::flush_post_slots_impl(&state, &session, &mut post_state, None, &[], Some(&pw))
+                .await;
+        shutdown_tx.send(()).unwrap();
+        srv.await.unwrap();
+
+        assert_eq!(outcome.deposited_to, 3);
+        assert_eq!(
+            *received_tags.lock().unwrap(),
+            vec![0xC1, 0xB1, 0xA1],
+            "ValueTransfer must flush before direct update and at most 1 relay per recipient"
+        );
+        assert_eq!(
+            post_state
+                .outbox_entries
+                .iter()
+                .map(|e| e.msg_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["pbrel-owner2-1", "pay-1"]
+        );
+        assert_eq!(post_state.outbox_entries[0].deposited_server_count, 0);
+        assert!(outcome.deferred_tags.contains(&[0xA2; 16]));
+    }
+
+    #[tokio::test]
+    async fn deposit_transfer_to_post_returns_acknowledged_without_bundle_bytes() {
+        let dir_guard = crate::services::fs_helpers::TempDirGuard(
+            crate::test_support::temp_test_dir("deposit_acked_no_bytes"),
+        );
+        let pw = "StrongPassword123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0,
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let bob_sk = ed25519_dalek::SigningKey::from_bytes(&[0xB5u8; 32]);
+        let bob_did = human_money_core::crypto::create_user_id(&bob_sk.verifying_key()).unwrap();
+        let state = crate::test_support::create_test_state(svc);
+        let session = state
+            .authorize_session(crate::state::RequiredAccess::Full, Some(pw))
+            .unwrap()
+            .token;
+        let now_secs = crate::sync_client::current_unix_timestamp();
+        {
+            let mut s = state.lock_service().unwrap();
+            let rec = crate::models::TransactionRecord {
+                id: "tx-acked-1".to_string(),
+                direction: "sent".to_string(),
+                sender_id: String::new(),
+                recipient_id: bob_did,
+                timestamp: "2026-12-24T00:00:00Z".to_string(),
+                summable_amounts: Default::default(),
+                countable_items: Default::default(),
+                bundle_id: "bundle-acked-1".to_string(),
+                involved_vouchers: Vec::new(),
+                bundle_data: Vec::new(),
+                involved_sources_details: None,
+                notes: None,
+                sender_profile_name: None,
+                acknowledged_at: Some(now_secs),
+            };
+            state.save_history(&mut s, vec![rec], Some(pw)).unwrap();
+        }
+        let res = super::deposit_transfer_to_post_with_session(
+            &session,
+            "bundle-acked-1".to_string(),
+            Some(pw),
+            &state,
+        )
+        .await
+        .expect("acknowledged payment must return Ok without outgoing bundle bytes");
+        assert_eq!(res.delivery_status, "acknowledged");
+        assert_eq!(res.deposited_to, 1);
+        assert_eq!(res.recipient_deposited_to, 1);
+        assert!(res.errors.is_empty());
     }
 }
