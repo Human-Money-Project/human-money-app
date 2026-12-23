@@ -31,6 +31,11 @@ on:
         required: false
         default: false
         type: boolean
+      macos_only:
+        description: 'Build only macOS Universal DMG (skips Linux, Windows, Android, and Draft Release creation)'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   validate:
@@ -39,6 +44,7 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
       release_tag: ${{ steps.check.outputs.release_tag }}
+      desktop_matrix: ${{ steps.check.outputs.desktop_matrix }}
       core_sha: ${{ steps.siblings.outputs.core_sha }}
       proto_sha: ${{ steps.siblings.outputs.proto_sha }}
       wot_sha: ${{ steps.siblings.outputs.wot_sha }}
@@ -126,6 +132,18 @@ jobs:
           fi
           echo "version=$PKG_VER" >> "$GITHUB_OUTPUT"
           echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          MACOS_ONLY="${{ github.event_name == 'workflow_dispatch' && inputs.macos_only && 'true' || 'false' }}"
+          DESKTOP_MATRIX="$(MACOS_ONLY="$MACOS_ONLY" node -e "
+            const all = [
+              { label: 'Linux AppImage', platform: 'ubuntu-22.04', dist_channel: 'appimage', bundles: 'appimage', args: '', bundle_path: 'human-money-app/src-tauri/target/release/bundle' },
+              { label: 'Linux Deb', platform: 'ubuntu-22.04', dist_channel: 'deb', bundles: 'deb', args: '', bundle_path: 'human-money-app/src-tauri/target/release/bundle' },
+              { label: 'macOS Universal DMG', platform: 'macos-15-intel', dist_channel: 'dmg', bundles: 'dmg', args: '--target universal-apple-darwin', bundle_path: 'human-money-app/src-tauri/target/universal-apple-darwin/release/bundle' },
+              { label: 'Windows NSIS', platform: 'windows-latest', dist_channel: 'nsis', bundles: 'nsis', args: '', bundle_path: 'human-money-app/src-tauri/target/release/bundle' },
+            ];
+            const selected = process.env.MACOS_ONLY === 'true' ? all.filter((e) => e.dist_channel === 'dmg') : all;
+            console.log(JSON.stringify(selected));
+          ")"
+          echo "desktop_matrix=$DESKTOP_MATRIX" >> "$GITHUB_OUTPUT"
 
   desktop-build:
     name: Build ${{ matrix.label }} (${{ matrix.dist_channel }})
@@ -134,31 +152,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - label: Linux AppImage
-            platform: ubuntu-22.04
-            dist_channel: appimage
-            bundles: appimage
-            args: ""
-            bundle_path: "human-money-app/src-tauri/target/release/bundle"
-          - label: Linux Deb
-            platform: ubuntu-22.04
-            dist_channel: deb
-            bundles: deb
-            args: ""
-            bundle_path: "human-money-app/src-tauri/target/release/bundle"
-          - label: macOS Universal DMG
-            platform: macos-15-intel
-            dist_channel: dmg
-            bundles: dmg
-            args: "--target universal-apple-darwin"
-            bundle_path: "human-money-app/src-tauri/target/universal-apple-darwin/release/bundle"
-          - label: Windows NSIS
-            platform: windows-latest
-            dist_channel: nsis
-            bundles: nsis
-            args: ""
-            bundle_path: "human-money-app/src-tauri/target/release/bundle"
+        include: ${{ fromJSON(needs.validate.outputs.desktop_matrix) }}
 
     steps:
       - name: Checkout human-money-app
@@ -304,6 +298,7 @@ jobs:
   android-build:
     name: Build Android ${{ matrix.label }} (${{ matrix.dist_channel }})
     needs: [validate]
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.macos_only }}
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -473,7 +468,16 @@ jobs:
   release:
     name: Create Draft Release
     needs: [validate, desktop-build, android-build]
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.use_dev_channel }}
+    # Allow Draft Release creation even if only the macOS runner failed/timed out.
+    # Required non-macOS artifacts are strictly verified below before publishing the draft.
+    if: >-
+      ${{
+        always()
+        && (github.event_name != 'workflow_dispatch' || (!inputs.use_dev_channel && !inputs.macos_only))
+        && needs.validate.result == 'success'
+        && needs.android-build.result == 'success'
+        && (needs.desktop-build.result == 'success' || needs.desktop-build.result == 'failure' || needs.desktop-build.result == 'cancelled')
+      }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -518,6 +522,52 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Verify required artifacts (macOS optional)
+        shell: bash
+        run: |
+          set -euo pipefail
+          REQUIRED_FILES=(
+            "human-money-app_${APP_VERSION}_linux-x86_64.AppImage"
+            "human-money-app_${APP_VERSION}_linux-x86_64.deb"
+            "human-money-app_${APP_VERSION}_windows-x64-setup.exe"
+            "human-money-app_${APP_VERSION}_android-fdroid-unsigned.apk"
+            "human-money-app_${APP_VERSION}_android-play-unsigned.aab"
+          )
+          MISSING_REQUIRED=()
+          for file in "${REQUIRED_FILES[@]}"; do
+            if [ ! -f "release-assets/${file}" ]; then
+              MISSING_REQUIRED+=("$file")
+            fi
+          done
+          if [ ! -f "release-assets/human-money-app_${APP_VERSION}_android-universal.apk" ] \
+            && [ ! -f "release-assets/human-money-app_${APP_VERSION}_android-universal-unsigned.apk" ]; then
+            MISSING_REQUIRED+=("human-money-app_${APP_VERSION}_android-universal[-unsigned].apk")
+          fi
+          if [ "${#MISSING_REQUIRED[@]}" -gt 0 ]; then
+            echo "ERROR: Required release artifact(s) missing:" >&2
+            printf '  - %s\n' "${MISSING_REQUIRED[@]}" >&2
+            exit 1
+          fi
+
+          MACOS_DMG="human-money-app_${APP_VERSION}_macos-universal.dmg"
+          if [ -f "release-assets/${MACOS_DMG}" ]; then
+            echo "MACOS_MISSING=false" >> "$GITHUB_ENV"
+            echo "All platforms present, including ${MACOS_DMG}."
+          else
+            echo "MACOS_MISSING=true" >> "$GITHUB_ENV"
+            echo "::warning::${MACOS_DMG} is missing; creating Draft Release without macOS so it can be added later."
+            {
+              echo "### ⚠️ macOS Universal DMG missing"
+              echo ""
+              echo "The Draft Release was created without \`${MACOS_DMG}\`."
+              echo "Once a macOS runner is available, build only macOS with:"
+              echo ""
+              echo '```bash'
+              echo "gh workflow run release.yml --ref ${{ steps.get_version.outputs.release_tag }} -f macos_only=true"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Generate build-info.json and CI SHA256SUMS
         shell: bash
         env:
@@ -540,6 +590,7 @@ jobs:
           set -euo pipefail
           node -e "
             const fs = require('node:fs');
+            const missingOptional = process.env.MACOS_MISSING === 'true' ? ['darwin-universal-dmg'] : [];
             const info = {
               schema_version: 1,
               tag: process.env.BUILD_TAG,
@@ -551,6 +602,7 @@ jobs:
               event: process.env.BUILD_EVENT,
               built_at: new Date().toISOString().replace(/\\.\\d{3}Z$/, 'Z'),
               android_channels: ['apk', 'fdroid', 'play'],
+              missing_optional_platforms: missingOptional,
               sibling_refs: {
                 'human-money-core': { ref: process.env.CORE_REF, commit: process.env.CORE_SHA },
                 'humoco-proto': { ref: process.env.PROTO_REF, commit: process.env.PROTO_SHA },
@@ -598,6 +650,25 @@ jobs:
           fi
           node human-money-app/scripts/release-manifest.mjs init-draft "${INIT_ARGS[@]}"
 
+      - name: Write Draft Release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > release-body.md <<EOF
+          Draft build artifacts for Human Money \`${APP_VERSION}\` (${{ steps.get_version.outputs.date }}).
+          Includes \`build-info.json\` and pre-signing \`SHA256SUMS.ci.txt\`, unsigned \`apk\` / \`fdroid\` APKs, and an unsigned \`play\` AAB (\`HUMOCO_DIST_CHANNEL=play\`).
+          Download all assets into a directory and run \`bash scripts/sign-release-offline.sh --artifacts-dir <dir> --manifest-key <release-v1.key.json> [--keystore <release.keystore> --ks-alias <alias>]\` offline to align/sign all unsigned APKs (with your own release key) and produce \`humoco-release-manifest.json\` + \`SHA256SUMS.txt\`.
+          Sign \`*-android-play-unsigned.aab\` separately with your Google Play Upload Keystore (never the F-Droid/GitHub key).
+          Remove \`humoco-release-manifest.draft.json\` and any \`*-unsigned.apk\` from the draft, upload the signed APKs + \`humoco-release-manifest.json\` + \`SHA256SUMS.txt\`, then publish.
+          EOF
+          if [ "${MACOS_MISSING:-false}" = "true" ]; then
+            cat >> release-body.md <<EOF
+
+          > **Note:** \`human-money-app_${APP_VERSION}_macos-universal.dmg\` is **not included yet** (macOS runner unavailable during this build).
+          > Build it later with \`gh workflow run release.yml --ref ${{ steps.get_version.outputs.release_tag }} -f macos_only=true\`, add the DMG to the release assets directory, regenerate and re-sign \`humoco-release-manifest.json\` (using \`--manifest-seq <prev+1>\`) + \`SHA256SUMS.txt\`, and upload the updated files.
+          EOF
+          fi
+
       - name: Create Draft GitHub Release (never live without offline signature)
         uses: softprops/action-gh-release@v2
         with:
@@ -609,9 +680,4 @@ jobs:
           prerelease: ${{ steps.get_version.outputs.is_prerelease == 'true' }}
           generate_release_notes: ${{ startsWith(github.ref, 'refs/tags/') }}
           files: release-assets/*
-          body: |
-            Draft build artifacts for Human Money `${{ env.APP_VERSION }}` (${{ steps.get_version.outputs.date }}).
-            Includes `build-info.json` and pre-signing `SHA256SUMS.ci.txt`, unsigned `apk` / `fdroid` APKs, and an unsigned `play` AAB (`HUMOCO_DIST_CHANNEL=play`).
-            Download all assets into a directory and run `bash scripts/sign-release-offline.sh --artifacts-dir <dir> --manifest-key <release-v1.key.json> [--keystore <release.keystore> --ks-alias <alias>]` offline to align/sign all unsigned APKs (with your own release key) and produce `humoco-release-manifest.json` + `SHA256SUMS.txt`.
-            Sign `*-android-play-unsigned.aab` separately with your Google Play Upload Keystore (never the F-Droid/GitHub key).
-            Remove `humoco-release-manifest.draft.json` and any `*-unsigned.apk` from the draft, upload the signed APKs + `humoco-release-manifest.json` + `SHA256SUMS.txt`, then publish.
+          body_path: release-body.md
