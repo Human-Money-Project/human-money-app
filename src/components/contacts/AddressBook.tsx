@@ -20,6 +20,7 @@ import { WotTrustCircleCard } from '../wot/WotTrustCircleCard';
 import { ComposeMessageModal } from '../messages/ComposeMessageModal';
 import { localizeContactTag } from './contactTagUtils';
 import ContactDialog from './ContactDialog';
+import { ContactViewDialog } from './ContactViewDialog';
 import { AddContactModal } from './AddContactModal';
 import { ContactListItem } from './ContactListItem';
 import { PendingHandshakesList } from './PendingHandshakesList';
@@ -33,6 +34,7 @@ export interface AddressBookProps {
     initialSearchQuery?: string;
     initialOpenAddModal?: boolean;
     initialContactPayload?: string;
+    initialViewContactDid?: string;
 }
 
 const AddressBook: React.FC<AddressBookProps> = ({
@@ -40,6 +42,7 @@ const AddressBook: React.FC<AddressBookProps> = ({
     initialSearchQuery,
     initialOpenAddModal,
     initialContactPayload,
+    initialViewContactDid,
 }) => {
     const { t } = useTranslation();
     const navigation = useOptionalNavigation();
@@ -51,6 +54,7 @@ const AddressBook: React.FC<AddressBookProps> = ({
         initialSearchQuery,
         initialOpenAddModal,
         initialContactPayload,
+        initialViewContactDid,
     });
 
     useEffect(() => {
@@ -195,6 +199,7 @@ const AddressBook: React.FC<AddressBookProps> = ({
                                           })
                                     : undefined
                             }
+                            onView={state.openViewContactDialog}
                             onEdit={state.openEditContactDialog}
                             onDelete={state.setDeleteRequest}
                         />
@@ -390,6 +395,39 @@ const AddressBook: React.FC<AddressBookProps> = ({
                         void state.executeImportWot(state.pendingWotImportBytes, state.wotContainerPassword);
                     }
                 }}
+            />
+
+            <ContactViewDialog
+                contact={state.viewingContact}
+                isGuardian={state.viewingContact ? state.isGuardianFor(state.viewingContact.did) : false}
+                isGuardianWard={state.viewingContact ? state.isWardFor(state.viewingContact.did) : false}
+                knownCard={
+                    state.viewingContact
+                        ? state.findKnownCardForContact(state.viewingContact.did)
+                        : undefined
+                }
+                creatorBalance={
+                    state.viewingContact
+                        ? getActiveBalanceForDid(state.viewingContact.did)
+                        : undefined
+                }
+                onClose={state.closeViewContactDialog}
+                onEdit={state.switchViewToEdit}
+                onDelete={(did) => state.setDeleteRequest(did)}
+                onMessageContact={(c) => {
+                    state.closeViewContactDialog();
+                    void handleMessageContact(c);
+                }}
+                onPayContact={
+                    state.navigation
+                        ? (c) =>
+                              state.navigation!.navigate({
+                                  view: 'send_vouchers',
+                                  initialRecipientId: c.did,
+                              })
+                        : undefined
+                }
+                onOpenCard={state.navigation ? state.handleOpenContactCard : undefined}
             />
 
             <ContactDialog

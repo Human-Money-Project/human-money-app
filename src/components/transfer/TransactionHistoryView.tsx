@@ -117,6 +117,16 @@ export function TransactionHistoryView({ initialExpandedId }: TransactionHistory
                                     onSaveBundle={state.handleSaveBundle}
                                     onRedeposit={state.handleRedeposit}
                                     onOpenContactDialog={state.setContactModalData}
+                                    onOpenContact={(did) =>
+                                        state.navigate({
+                                            view: 'address_book',
+                                            initialViewContactDid: did,
+                                            previousView: {
+                                                view: 'transaction_history',
+                                                initialExpandedId: record.id,
+                                            },
+                                        })
+                                    }
                                     onOpenVoucher={(voucherId) =>
                                         state.navigate({
                                             view: 'voucher_details',

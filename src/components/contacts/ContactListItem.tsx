@@ -6,7 +6,6 @@ import {
     AlertCircle,
     Banknote,
     Building2,
-    Edit3,
     IdCard,
     MessageSquare,
     Server,
@@ -34,18 +33,19 @@ export interface ContactListItemProps {
     onOpenCard?: (did: string) => void;
     onMessageContact?: (contact: Contact) => void;
     onPayContact?: (contact: Contact) => void;
+    onView: (contact: Contact) => void;
     onEdit: (contact: Contact) => void;
     onDelete: (did: string) => void;
 }
 
-const TRUST_BADGE_STYLES: Record<number, { style: string; key: string }> = {
+export const TRUST_BADGE_STYLES: Record<number, { style: string; key: string }> = {
     3: { style: 'bg-emerald-50 text-emerald-800 border-emerald-200', key: 'contacts.trustLevel3' },
     2: { style: 'bg-teal-50 text-teal-800 border-teal-200', key: 'contacts.trustLevel2' },
     1: { style: 'bg-amber-50 text-amber-800 border-amber-200', key: 'contacts.trustLevel1' },
     0: { style: 'bg-sky-50 text-sky-800 border-sky-200', key: 'contacts.trustLevel0' },
 };
 
-function getSyncEndpointBadgeMeta(syncEp: FrontendSyncDescriptor, t: TFunction) {
+export function getSyncEndpointBadgeMeta(syncEp: FrontendSyncDescriptor, t: TFunction) {
     const rawUrl = syncEp.writeUrl || syncEp.readUrl;
     const host = formatSyncHostLabel(rawUrl);
 
@@ -156,6 +156,7 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
     onOpenCard,
     onMessageContact,
     onPayContact,
+    onView,
     onEdit,
     onDelete,
 }) => {
@@ -182,7 +183,16 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
 
     return (
         <div className="group h-full">
-            <div className="h-full bg-white border border-theme-subtle rounded-[32px] p-6 flex flex-col group-hover:border-theme-primary/30 group-hover:shadow-premium transition-all">
+            <div className="relative h-full bg-white border border-theme-subtle rounded-[32px] p-6 flex flex-col group-hover:border-theme-primary/30 group-hover:shadow-premium transition-all">
+                <button
+                    type="button"
+                    data-testid={`view-contact-${contact.did}`}
+                    onClick={() => onView(contact)}
+                    aria-label={displayName}
+                    className="absolute inset-0 z-0 rounded-[32px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-primary/40"
+                />
+
+                <div className="pointer-events-none relative z-10 flex flex-col h-full">
                 <div className="flex items-start justify-between mb-4">
                     <div className="relative">
                         <div className="w-16 h-16 rounded-[24px] overflow-hidden border-2 border-theme-subtle group-hover:border-theme-primary/30 transition-all p-1 bg-white shadow-inner flex items-center justify-center">
@@ -207,7 +217,7 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
                                 onClick={() => onEdit(contact)}
                                 aria-label={t('contacts.unratedOverviewTooltip', 'Noch nicht eingestuft – klicken zum Einstufen')}
                                 title={t('contacts.unratedOverviewTooltip', 'Noch nicht eingestuft – klicken zum Einstufen')}
-                                className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-amber-500 hover:bg-amber-600 text-white border-2 border-white shadow-sm flex items-center justify-center cursor-pointer transition-colors focus:outline-none focus:ring-2 focus:ring-amber-400"
+                                className="pointer-events-auto absolute -top-1 -right-1 z-10 w-5 h-5 rounded-full bg-amber-500 hover:bg-amber-600 text-white border-2 border-white shadow-sm flex items-center justify-center cursor-pointer transition-colors focus:outline-none focus:ring-2 focus:ring-amber-400"
                             >
                                 <AlertCircle size={12} strokeWidth={2.5} aria-hidden="true" />
                             </button>
@@ -220,7 +230,7 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
                                 type="button"
                                 data-testid={`message-contact-${contact.did}`}
                                 onClick={() => onMessageContact(contact)}
-                                className="p-2 hover:bg-theme-primary/10 rounded-xl text-theme-light hover:text-theme-primary transition-all cursor-pointer"
+                                className="pointer-events-auto relative z-10 p-2 hover:bg-theme-primary/10 rounded-xl text-theme-light hover:text-theme-primary transition-all cursor-pointer"
                                 title={t('messages.writeMessageBtn', 'Nachricht senden')}
                                 aria-label={t('messages.writeMessageBtn', 'Nachricht senden')}
                             >
@@ -232,7 +242,7 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
                                 type="button"
                                 data-testid={`pay-contact-${contact.did}`}
                                 onClick={() => onPayContact(contact)}
-                                className="p-2 hover:bg-theme-primary/10 rounded-xl text-theme-light hover:text-theme-primary transition-all cursor-pointer"
+                                className="pointer-events-auto relative z-10 p-2 hover:bg-theme-primary/10 rounded-xl text-theme-light hover:text-theme-primary transition-all cursor-pointer"
                                 title={t('contacts.payContact')}
                                 aria-label={t('contacts.payContact')}
                             >
@@ -240,16 +250,11 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
                             </button>
                         )}
                         <button
-                            onClick={() => onEdit(contact)}
-                            className="p-2 hover:bg-theme-subtle/20 rounded-xl text-theme-light hover:text-theme-primary transition-all cursor-pointer"
-                            title={t('contacts.editProfile')}
-                        >
-                            <Edit3 size={18} />
-                        </button>
-                        <button
+                            type="button"
                             onClick={() => onDelete(contact.did)}
-                            className="p-2 hover:bg-rose-50 rounded-xl text-theme-light hover:text-rose-500 transition-all cursor-pointer"
+                            className="pointer-events-auto relative z-10 p-2 hover:bg-rose-50 rounded-xl text-theme-light hover:text-rose-500 transition-all cursor-pointer"
                             title={t('contacts.removeContact')}
+                            aria-label={t('contacts.removeContact')}
                         >
                             <Trash2 size={18} />
                         </button>
@@ -299,7 +304,7 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
                                     )
                                 }
                                 title={t('backup.guardianWardBadgeHint')}
-                                className="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider border shadow-sm bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200 flex items-center gap-1 cursor-pointer transition-colors"
+                                className="pointer-events-auto relative z-10 px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider border shadow-sm bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200 flex items-center gap-1 cursor-pointer transition-colors"
                             >
                                 <UserCheck size={10} />
                                 {t('backup.addressBookOpenRelease')}
@@ -319,7 +324,7 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
                                 data-testid="contact-unrated-badge"
                                 onClick={() => onEdit(contact)}
                                 title={t('contacts.unratedOverviewTooltip', 'Noch nicht eingestuft – klicken zum Einstufen')}
-                                className="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider border shadow-sm bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300 flex items-center gap-1 cursor-pointer transition-colors"
+                                className="pointer-events-auto relative z-10 px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider border shadow-sm bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300 flex items-center gap-1 cursor-pointer transition-colors"
                             >
                                 <AlertCircle size={10} aria-hidden="true" />
                                 <span>{t('contacts.trustLevelUnrated')}</span>
@@ -338,7 +343,7 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
                                 type="button"
                                 data-testid={`open-contact-card-${contact.did}`}
                                 onClick={() => onOpenCard(contact.did)}
-                                className="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider border shadow-sm bg-theme-primary/5 hover:bg-theme-primary/15 text-theme-primary border-theme-primary/25 flex items-center gap-1 cursor-pointer transition-colors"
+                                className="pointer-events-auto relative z-10 px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider border shadow-sm bg-theme-primary/5 hover:bg-theme-primary/15 text-theme-primary border-theme-primary/25 flex items-center gap-1 cursor-pointer transition-colors"
                             >
                                 <IdCard size={10} />
                                 <span>{t('contacts.openCardBtn', 'Visitenkarte')}</span>
@@ -425,6 +430,7 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
                             )}
                         </Advanced>
                     </div>
+                </div>
                 </div>
             </div>
         </div>

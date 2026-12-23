@@ -94,6 +94,29 @@ export function SendView({
         }
         return out;
     }, [flow.availableVouchers, flow.uuidToPrecisionMap]);
+    const activeSendClass = useMemo(() => {
+        const selectedUuid = state.selectedStandardId
+            ? flow.standardIdToUuidMap.get(state.selectedStandardId) || state.selectedStandardId
+            : null;
+        if (selectedUuid) {
+            const matched = flow.activeAssetClasses.find(
+                (c) =>
+                    c.standardUuid === selectedUuid &&
+                    (state.selectedIsTest === null || c.isTestVoucher === state.selectedIsTest),
+            );
+            if (matched) return matched;
+        }
+        return (
+            flow.activeAssetClasses.find((c) => !c.isTestVoucher) ??
+            flow.activeAssetClasses[0] ??
+            null
+        );
+    }, [
+        state.selectedStandardId,
+        state.selectedIsTest,
+        flow.standardIdToUuidMap,
+        flow.activeAssetClasses,
+    ]);
     const syncAlertSummary = evaluateWalletSyncAlert(flow.appConfig?.lifecycle, t);
 
     return (
@@ -475,11 +498,24 @@ export function SendView({
                         isSpendBlocked={flow.isSpendBlocked || flow.hasMixedOnlineBackends}
                         showConfirm={state.showConfirm}
                         confirmedSnapshot={flow.confirmedSnapshot}
-                        defaultCurrency={flow.filteredVouchers[0]?.displayCurrency}
+                        defaultCurrency={
+                            activeSendClass?.displayCurrency ??
+                            flow.filteredVouchers[0]?.displayCurrency
+                        }
+                        defaultStandardUuid={
+                            activeSendClass?.standardUuid ??
+                            flow.filteredVouchers[0]?.voucherStandardUuid
+                        }
+                        defaultIsTestVoucher={
+                            activeSendClass?.isTestVoucher ??
+                            flow.filteredVouchers[0]?.isTestVoucher
+                        }
                         defaultPrecision={
-                            flow.filteredVouchers[0]
-                                ? (flow.uuidToPrecisionMap.get(flow.filteredVouchers[0].voucherStandardUuid) ?? 2)
-                                : 2
+                            activeSendClass
+                                ? (flow.uuidToPrecisionMap.get(activeSendClass.standardUuid) ?? 2)
+                                : flow.filteredVouchers[0]
+                                  ? (flow.uuidToPrecisionMap.get(flow.filteredVouchers[0].voucherStandardUuid) ?? 2)
+                                  : 2
                         }
                         courtesyRedeemMeta={flow.courtesyRedeemMeta}
                         onPrepareTransfer={flow.handlePrepareTransfer}

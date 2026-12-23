@@ -34,6 +34,8 @@ interface SendConfirmPanelProps {
     showConfirm: boolean;
     confirmedSnapshot: ConfirmedTransferSnapshot | null;
     defaultCurrency?: string;
+    defaultStandardUuid?: string;
+    defaultIsTestVoucher?: boolean;
     defaultPrecision?: number;
     courtesyRedeemMeta?: {
         localInstanceId: string;
@@ -61,6 +63,8 @@ export function SendConfirmPanel({
     showConfirm,
     confirmedSnapshot,
     defaultCurrency,
+    defaultStandardUuid,
+    defaultIsTestVoucher,
     defaultPrecision = 2,
     courtesyRedeemMeta,
     onPrepareTransfer,
@@ -87,6 +91,29 @@ export function SendConfirmPanel({
         : undefined;
     const displayRecipientName = matchedName || resolveIdentity(modalRecipientId);
 
+    const findVoucherForCurrency = (
+        currency: string,
+        selection: Map<string, string>,
+        preferredUuid?: string,
+        preferredIsTest?: boolean,
+    ): VoucherSummary | undefined => {
+        if (preferredUuid) {
+            const byClass = availableVouchers.find(
+                (v) =>
+                    v.voucherStandardUuid === preferredUuid &&
+                    (preferredIsTest === undefined || v.isTestVoucher === preferredIsTest),
+            );
+            if (byClass) return byClass;
+        }
+        for (const id of selection.keys()) {
+            const selected = availableVouchers.find(
+                (v) => v.localInstanceId === id && v.displayCurrency === currency,
+            );
+            if (selected) return selected;
+        }
+        return availableVouchers.find((v) => v.displayCurrency === currency);
+    };
+
     return (
         <>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white border border-theme-subtle rounded-3xl p-4 shadow-sm">
@@ -97,9 +124,7 @@ export function SendConfirmPanel({
                     <div className="text-xl font-black tracking-tighter text-theme-primary flex flex-wrap gap-x-3 gap-y-0.5">
                         {selectedMap.size > 0 ? (
                             Object.entries(selectionStats).map(([unit, stat]) => {
-                                const voucher = availableVouchers.find(
-                                    (v) => v.displayCurrency === unit,
-                                );
+                                const voucher = findVoucherForCurrency(unit, selectedMap);
                                 const precision = voucher
                                     ? (uuidToPrecisionMap.get(voucher.voucherStandardUuid) ?? 2)
                                     : 2;
@@ -121,12 +146,15 @@ export function SendConfirmPanel({
                                 {defaultCurrency && (
                                     <span className="text-xs font-bold uppercase tracking-widest text-theme-light">
                                         {(() => {
-                                            const defaultVoucher = availableVouchers.find(
-                                                (v) => v.displayCurrency === defaultCurrency,
+                                            const defaultVoucher = findVoucherForCurrency(
+                                                defaultCurrency,
+                                                selectedMap,
+                                                defaultStandardUuid,
+                                                defaultIsTestVoucher,
                                             );
                                             return formatUnit(defaultCurrency, '0', {
-                                                standardUuid: defaultVoucher?.voucherStandardUuid,
-                                                isTestVoucher: defaultVoucher?.isTestVoucher,
+                                                standardUuid: defaultStandardUuid ?? defaultVoucher?.voucherStandardUuid,
+                                                isTestVoucher: defaultIsTestVoucher ?? defaultVoucher?.isTestVoucher,
                                             });
                                         })()}
                                     </span>
@@ -181,8 +209,9 @@ export function SendConfirmPanel({
                             value={Object.entries(modalStats)
                                 .map(([displayCurrency, stat]) => {
                                     const valStr = stat.totalExact;
-                                    const voucher = availableVouchers.find(
-                                        (v) => v.displayCurrency === displayCurrency,
+                                    const voucher = findVoucherForCurrency(
+                                        displayCurrency,
+                                        confirmedSnapshot?.selectedMap ?? selectedMap,
                                     );
                                     const stdPrecision = voucher
                                         ? (uuidToPrecisionMap.get(voucher.voucherStandardUuid) ?? 2)

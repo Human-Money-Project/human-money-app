@@ -51,6 +51,7 @@ interface UseAddressBookParams {
     initialSearchQuery?: string;
     initialOpenAddModal?: boolean;
     initialContactPayload?: string;
+    initialViewContactDid?: string;
 }
 
 function splitNameToProfile(name: string | undefined): Partial<PublicProfile> | undefined {
@@ -72,6 +73,7 @@ export function useAddressBook({
     initialSearchQuery,
     initialOpenAddModal,
     initialContactPayload,
+    initialViewContactDid,
 }: UseAddressBookParams) {
     const { t } = useTranslation();
     const { protectAction } = useSession();
@@ -87,6 +89,7 @@ export function useAddressBook({
     const [selectedTag, setSelectedTag] = useState<string | null>(null);
 
     const [isDialogOpen, setIsDialogOpen] = useState(false);
+    const [viewingContactDid, setViewingContactDid] = useState<string | null>(null);
     const [editingContact, setEditingContact] = useState<Contact | null>(null);
     const [initialAddDid, setInitialAddDid] = useState<string | undefined>(undefined);
     const [initialAddProfile, setInitialAddProfile] = useState<Partial<PublicProfile> | undefined>(undefined);
@@ -129,6 +132,7 @@ export function useAddressBook({
 
     const mountedRef = useRef(true);
     const loadSeqRef = useRef(0);
+    const returnToViewAfterEditRef = useRef<string | null>(null);
 
     useEffect(() => {
         mountedRef.current = true;
@@ -265,6 +269,7 @@ export function useAddressBook({
     );
 
     const handledContactPayloadRef = useRef<string | null>(null);
+    const handledViewContactDidRef = useRef<string | null>(null);
 
     useEffect(() => {
         if (!initialContactPayload) {
@@ -285,6 +290,21 @@ export function useAddressBook({
             setIsAddContactModalOpen(true);
         }
     }, [initialContactPayload, isLoading, openContactImport]);
+
+    useEffect(() => {
+        if (!initialViewContactDid) {
+            handledViewContactDidRef.current = null;
+            return;
+        }
+        if (isLoading) return;
+        if (handledViewContactDidRef.current === initialViewContactDid) return;
+        handledViewContactDidRef.current = initialViewContactDid;
+
+        const match = contacts.find((c) => isExactSameUserId(c.did, initialViewContactDid));
+        if (match) {
+            setViewingContactDid(match.did);
+        }
+    }, [initialViewContactDid, isLoading, contacts]);
 
     const handleSaveContact = async (contact: Contact) => {
         try {
@@ -668,20 +688,50 @@ export function useAddressBook({
         setIsAddContactModalOpen(true);
     };
 
+    const openViewContactDialog = (contact: Contact) => {
+        setViewingContactDid(contact.did);
+    };
+
+    const closeViewContactDialog = () => {
+        setViewingContactDid(null);
+    };
+
+    const switchViewToEdit = (contact: Contact) => {
+        returnToViewAfterEditRef.current = contact.did;
+        setViewingContactDid(null);
+        setEditingContact(contact);
+        setMergedSyncCountFromScan(0);
+        setIsDialogOpen(true);
+    };
+
     const openEditContactDialog = (contact: Contact) => {
+        returnToViewAfterEditRef.current = null;
         setEditingContact(contact);
         setMergedSyncCountFromScan(0);
         setIsDialogOpen(true);
     };
 
     const closeContactDialog = () => {
+        const returnDid = returnToViewAfterEditRef.current;
+        returnToViewAfterEditRef.current = null;
         setIsDialogOpen(false);
         setMergedSyncCountFromScan(0);
         setInitialAddDid(undefined);
         setInitialAddProfile(undefined);
         setInitialAddSyncUrls(undefined);
         setInitialAddSyncs(undefined);
+        if (returnDid) {
+            setViewingContactDid(returnDid);
+        }
     };
+
+    const viewingContact = useMemo(
+        () =>
+            viewingContactDid
+                ? contacts.find((c) => isExactSameUserId(c.did, viewingContactDid)) ?? null
+                : null,
+        [contacts, viewingContactDid],
+    );
 
     const findKnownCardForContact = useCallback(
         (did: string): FrontendKnownCardSummary | undefined => {
@@ -749,6 +799,7 @@ export function useAddressBook({
         selectedTag,
         setSelectedTag,
         isDialogOpen,
+        viewingContact,
         editingContact,
         initialAddDid,
         initialAddProfile,
@@ -821,6 +872,9 @@ export function useAddressBook({
         handleAcceptHandshake,
         handleDismissHandshake,
         openEmptyAddModal,
+        openViewContactDialog,
+        closeViewContactDialog,
+        switchViewToEdit,
         openEditContactDialog,
         openContactImport,
         closeContactDialog,

@@ -66,7 +66,7 @@ vi.mock('../ContactDialog', () => ({
         data-initial-sync-urls={JSON.stringify(initialSyncUrls ?? [])}
         data-merged-sync-count={String(mergedSyncCount ?? 0)}
       >
-        <button onClick={() => onSave({ did: 'did:key:z789', profile: { id: 'did:key:z789', firstName: 'New', lastName: 'Contact' }, tags: [], addedAt: '2024-01-03' })}>Save</button>
+        <button onClick={() => { onSave({ did: 'did:key:z789', profile: { id: 'did:key:z789', firstName: 'New', lastName: 'Contact' }, tags: [], addedAt: '2024-01-03' }); onClose(); }}>Save</button>
         <button onClick={onClose}>Cancel</button>
       </div>
     );
@@ -1497,5 +1497,97 @@ describe('AddressBook Component', () => {
     });
     expect(screen.getByText(/To: Bob Second|An: Bob Second/)).toBeInTheDocument();
     expect(screen.queryByText(/To: Alice First|An: Alice First/)).not.toBeInTheDocument();
+  });
+
+  it('removes the pencil button from contact cards, opens read-only view on card click, and returns to live view after edit cancel/save', async () => {
+    let contactsState: Contact[] = [
+      {
+        did: 'did:key:zViewTarget',
+        profile: { id: 'did:key:zViewTarget', firstName: 'Clara', lastName: 'Berg', organization: 'Nachbarschaft' },
+        trustLevel: 2,
+        tags: ['Friends'],
+        notes: 'Initial note',
+        addedAt: '2026-01-01',
+      },
+    ];
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_contacts') {
+        return Promise.resolve(contactsState);
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(<AddressBook onBack={mockOnBack} />);
+    const cardBtn = await screen.findByTestId('view-contact-did:key:zViewTarget');
+
+    // No pencil button directly on the card anymore
+    expect(screen.queryByTitle(/contacts\.editProfile|Edit/i)).not.toBeInTheDocument();
+
+    // Clicking the card opens the read-only view dialog (not the edit dialog)
+    fireEvent.click(cardBtn);
+    expect(await screen.findByTestId('contact-view-dialog')).toBeInTheDocument();
+    expect(screen.queryByTestId('contact-dialog')).not.toBeInTheDocument();
+    expect(screen.getByText('Initial note')).toBeInTheDocument();
+
+    // Clicking the pencil inside the read-only view switches to edit mode
+    fireEvent.click(screen.getByTestId('contact-view-edit-button'));
+    expect(screen.getByTestId('contact-dialog')).toBeInTheDocument();
+    expect(screen.queryByTestId('contact-view-dialog')).not.toBeInTheDocument();
+
+    // Canceling edit returns cleanly to the read-only view
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByTestId('contact-view-dialog')).toBeInTheDocument();
+    expect(screen.queryByTestId('contact-dialog')).not.toBeInTheDocument();
+
+    // Updating contacts state in the background refreshes the open view live (no stale snapshot)
+    fireEvent.click(screen.getByTestId('contact-view-edit-button'));
+    contactsState = [
+      {
+        ...contactsState[0],
+        notes: 'Updated live note',
+      },
+    ];
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('contact-view-dialog')).toBeInTheDocument();
+      expect(screen.getByText('Updated live note')).toBeInTheDocument();
+    });
+  });
+
+  it('opens matching contact in read-only view for initialViewContactDid even when search filter excludes it, and ignores unknown DIDs', async () => {
+    const { rerender } = render(
+      <AddressBook
+        onBack={mockOnBack}
+        initialSearchQuery="nomatch-filter"
+        initialViewContactDid="did:key:z456"
+      />,
+    );
+
+    expect(await screen.findByTestId('contact-view-dialog')).toBeInTheDocument();
+    expect(screen.getByText('Jane Smith')).toBeInTheDocument();
+
+    // Unknown DID is a safe no-op
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    rerender(
+      <AddressBook
+        onBack={mockOnBack}
+        initialSearchQuery="nomatch-filter"
+        initialViewContactDid="did:key:zDoesNotExist"
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId('contact-view-dialog')).not.toBeInTheDocument();
+    });
+  });
+
+  it('does not open the read-only view when clicking card action buttons like delete or pay', async () => {
+    render(<AddressBook onBack={mockOnBack} />);
+    const payBtn = await screen.findByTestId('pay-contact-did:key:z123');
+    fireEvent.click(payBtn);
+    expect(mockNavigate).toHaveBeenCalledWith({
+      view: 'send_vouchers',
+      initialRecipientId: 'did:key:z123',
+    });
+    expect(screen.queryByTestId('contact-view-dialog')).not.toBeInTheDocument();
   });
 });

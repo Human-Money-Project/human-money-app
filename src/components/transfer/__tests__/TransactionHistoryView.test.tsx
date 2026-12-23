@@ -210,28 +210,35 @@ describe('TransactionHistoryView', () => {
             expect(screen.getByText('Bob Baumeister')).toBeInTheDocument();
         });
 
+        const getRowToggleFor = (name: string) =>
+            screen
+                .getByText(name)
+                .closest('[data-testid="tx-row-layout"]')
+                ?.querySelector('[data-testid="tx-row-toggle"]') as HTMLElement;
+
         // Initially expanded details not shown
-        expect(screen.queryByText('bundle-alice-1111')).not.toBeInTheDocument();
+        expect(screen.queryByText('history.txStatus')).not.toBeInTheDocument();
 
         // Click on Alice's row
-        const aliceRow = screen.getByText('Alice Wonder').closest('.p-4');
+        const aliceRow = getRowToggleFor('Alice Wonder');
         expect(aliceRow).toBeInstanceOf(HTMLElement);
-        fireEvent.click(aliceRow as HTMLElement);
+        fireEvent.click(aliceRow);
 
-        // Expanded details now visible
+        // Expanded details now visible (bundle ID moved to copyable short # badge; DID stays compact below)
         await waitFor(() => {
-            expect(screen.getByText('bundle-alice-1111')).toBeInTheDocument();
+            expect(screen.getByText('history.txStatus')).toBeInTheDocument();
             expect(screen.getByText('did:key:z6MkhaXG')).toBeInTheDocument();
+            expect(screen.queryByText('bundle-alice-1111')).not.toBeInTheDocument();
         });
 
         // Click on the same row again -> closes it
-        fireEvent.click(aliceRow as HTMLElement);
+        fireEvent.click(aliceRow);
         await waitFor(() => {
-            expect(screen.queryByText('bundle-alice-1111')).not.toBeInTheDocument();
+            expect(screen.queryByText('history.txStatus')).not.toBeInTheDocument();
         });
     });
 
-    it('hides transaction and counterparty IDs in simple mode while keeping TechIds available in expert mode', async () => {
+    it('hides transaction and counterparty IDs in simple mode while keeping compact copyable IDs in expert mode', async () => {
         const { unmount } = renderWithMode('simple');
 
         await waitFor(() => {
@@ -239,32 +246,61 @@ describe('TransactionHistoryView', () => {
         });
 
         // Open Alice's row in simple mode
-        const aliceRow = screen.getByText('Alice Wonder').closest('.p-4');
-        expect(aliceRow).toBeInstanceOf(HTMLElement);
-        fireEvent.click(aliceRow as HTMLElement);
+        const aliceToggle = screen
+            .getByText('Alice Wonder')
+            .closest('[data-testid="tx-row-layout"]')
+            ?.querySelector('[data-testid="tx-row-toggle"]') as HTMLElement;
+        fireEvent.click(aliceToggle);
 
         await waitFor(() => {
             expect(screen.getByText('history.txStatus')).toBeInTheDocument();
         });
 
-        // Neither full IDs nor truncated TechId fingerprints should leak in simple mode
+        // Neither full IDs nor truncated fingerprints nor copy buttons should leak in simple mode
+        expect(screen.queryByTestId('tx-short-id-copy')).not.toBeInTheDocument();
         expect(screen.queryByTestId('tech-id-copy')).not.toBeInTheDocument();
         expect(screen.queryByText('bundle-alice-1111')).not.toBeInTheDocument();
         expect(screen.queryByText('did:key:z6MkhaXG')).not.toBeInTheDocument();
         expect(screen.queryByText('…MkhaXG')).not.toBeInTheDocument();
         unmount();
 
-        // Expert mode exposes both TechId values and copy actions
+        // Expert mode exposes copyable short #ID in header (no lower txId box) and compact counterparty TechId
         renderWithMode('expert');
-        const expertRow = (await screen.findByText('Alice Wonder')).closest('.p-4') as HTMLElement;
-        fireEvent.click(expertRow);
+        const expertRow = (await screen.findByText('Alice Wonder')).closest(
+            '[data-testid="tx-row-layout"]',
+        ) as HTMLElement;
+        const expertToggle = expertRow.querySelector('[data-testid="tx-row-toggle"]') as HTMLElement;
+        const shortIdBtn = expertRow.querySelector('[data-testid="tx-short-id-copy"]') as HTMLElement;
+        expect(shortIdBtn).toHaveTextContent('#bundle-a');
+        expect(expertToggle).toHaveAttribute('aria-expanded', 'false');
+
+        // Clicking short ID copies full bundle ID WITHOUT expanding the row
+        fireEvent.click(shortIdBtn);
         await waitFor(() => {
-            expect(screen.getAllByTestId('tech-id-copy')).toHaveLength(2);
+            expect(writeText).toHaveBeenCalledWith('bundle-alice-1111');
+            expect(shortIdBtn).toHaveAttribute('aria-label', 'common.copied');
         });
-        const [copyTxBtn, copyDidBtn] = screen.getAllByTestId('tech-id-copy');
-        fireEvent.click(copyTxBtn);
-        expect(writeText).toHaveBeenCalledWith('bundle-alice-1111');
-        fireEvent.click(copyDidBtn);
+        expect(expertToggle).toHaveAttribute('aria-expanded', 'false');
+
+        // Failed clipboard write must NOT show fake copied state
+        vi.mocked(writeText).mockRejectedValueOnce(new Error('denied'));
+        const bobRow = screen.getByText('Bob Baumeister').closest(
+            '[data-testid="tx-row-layout"]',
+        ) as HTMLElement;
+        const bobShortIdBtn = bobRow.querySelector('[data-testid="tx-short-id-copy"]') as HTMLElement;
+        fireEvent.click(bobShortIdBtn);
+        await waitFor(() => {
+            expect(writeText).toHaveBeenCalledWith('bundle-bob-2222');
+        });
+        expect(bobShortIdBtn).toHaveAttribute('aria-label', 'common.copyId');
+
+        // Expanding shows only the single compact counterparty TechId (no separate txId box)
+        fireEvent.click(expertToggle);
+        await waitFor(() => {
+            expect(screen.getAllByTestId('tech-id-copy')).toHaveLength(1);
+        });
+        expect(screen.queryByText('history.txId')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('tech-id-copy'));
         expect(writeText).toHaveBeenCalledWith('did:key:z6MkhaXG');
     });
 
@@ -331,9 +367,12 @@ describe('TransactionHistoryView', () => {
         });
 
         // 1. Open Bob's row (Bob is already in mockContacts)
-        const bobRow = screen.getByText('Bob Baumeister').closest('.p-4');
+        const bobRow = screen
+            .getByText('Bob Baumeister')
+            .closest('[data-testid="tx-row-layout"]')
+            ?.querySelector('[data-testid="tx-row-toggle"]') as HTMLElement;
         expect(bobRow).toBeInstanceOf(HTMLElement);
-        fireEvent.click(bobRow as HTMLElement);
+        fireEvent.click(bobRow);
 
         await waitFor(() => {
             expect(screen.getByText('history.txStatus')).toBeInTheDocument();
@@ -342,12 +381,15 @@ describe('TransactionHistoryView', () => {
         expect(screen.queryByText('history.saveAsContact')).not.toBeInTheDocument();
 
         // Close Bob's row
-        fireEvent.click(bobRow as HTMLElement);
+        fireEvent.click(bobRow);
 
         // 2. Open Alice's row (Alice's DID is NOT in mockContacts)
-        const aliceRow = screen.getByText('Alice Wonder').closest('.p-4');
+        const aliceRow = screen
+            .getByText('Alice Wonder')
+            .closest('[data-testid="tx-row-layout"]')
+            ?.querySelector('[data-testid="tx-row-toggle"]') as HTMLElement;
         expect(aliceRow).toBeInstanceOf(HTMLElement);
-        fireEvent.click(aliceRow as HTMLElement);
+        fireEvent.click(aliceRow);
 
         await waitFor(() => {
             expect(screen.getByText('history.saveAsContact')).toBeInTheDocument();
@@ -392,7 +434,11 @@ describe('TransactionHistoryView', () => {
         expect(screen.queryByTestId('history-event-log-toggle')).not.toBeInTheDocument();
 
         // Expand transaction row: per-tx event log remains expert-only
-        fireEvent.click(screen.getByText('Alice Wonder'));
+        const aliceToggle = screen
+            .getByText('Alice Wonder')
+            .closest('[data-testid="tx-row-layout"]')
+            ?.querySelector('[data-testid="tx-row-toggle"]') as HTMLElement;
+        fireEvent.click(aliceToggle);
         await waitFor(() => {
             expect(screen.getByText('history.txStatus')).toBeInTheDocument();
         });
@@ -442,7 +488,11 @@ describe('TransactionHistoryView', () => {
         });
 
         // Expand tx-1-rec and inspect per-transaction event log
-        fireEvent.click(screen.getByText('Alice Wonder'));
+        const aliceToggle = screen
+            .getByText('Alice Wonder')
+            .closest('[data-testid="tx-row-layout"]')
+            ?.querySelector('[data-testid="tx-row-toggle"]') as HTMLElement;
+        fireEvent.click(aliceToggle);
         const txToggle = await screen.findByTestId('tx-event-log-toggle');
         fireEvent.click(txToggle);
 
@@ -619,15 +669,29 @@ describe('TransactionHistoryView', () => {
                 'history.postWaitingForPickup',
             );
 
-            // Expanding the acknowledged row shows detail notice and hides redeposit CTA
-            fireEvent.click(screen.getByTestId('acknowledged-payment-badge'));
+            // Expanding the acknowledged row shows sent-acknowledged status, detail notice and hides redeposit CTA
+            const ackToggle = screen
+                .getByTestId('acknowledged-payment-badge')
+                .closest('[data-testid="tx-row-layout"]')
+                ?.querySelector('[data-testid="tx-row-toggle"]') as HTMLElement;
+            fireEvent.click(ackToggle);
             expect(await screen.findByTestId('acknowledged-payment-detail')).toHaveTextContent(
                 'history.postAcknowledgedAt',
+            );
+            expect(screen.getByTestId('tx-status-box')).toHaveTextContent(
+                'history.statusSentAcknowledged',
+            );
+            expect(screen.getByTestId('tx-status-box')).not.toHaveTextContent(
+                'history.statusReceivedVerified',
             );
             expect(screen.queryByTestId('history-redeposit-button')).not.toBeInTheDocument();
 
             // Expanding the unacknowledged row shows redeposit CTA
-            fireEvent.click(screen.getByTestId('unacknowledged-payment-badge'));
+            const pendingToggle = screen
+                .getByTestId('unacknowledged-payment-badge')
+                .closest('[data-testid="tx-row-layout"]')
+                ?.querySelector('[data-testid="tx-row-toggle"]') as HTMLElement;
+            fireEvent.click(pendingToggle);
             expect(await screen.findByTestId('history-redeposit-button')).toBeInTheDocument();
         } finally {
             postSummarySpy.mockRestore();
@@ -669,7 +733,11 @@ describe('TransactionHistoryView', () => {
 
         try {
             renderWithMode('simple');
-            fireEvent.click(await screen.findByTestId('unacknowledged-payment-badge'));
+            const badge = await screen.findByTestId('unacknowledged-payment-badge');
+            const rowToggle = badge
+                .closest('[data-testid="tx-row-layout"]')
+                ?.querySelector('[data-testid="tx-row-toggle"]') as HTMLElement;
+            fireEvent.click(rowToggle);
             fireEvent.click(await screen.findByTestId('history-redeposit-button'));
 
             expect(
@@ -719,7 +787,11 @@ describe('TransactionHistoryView', () => {
 
         try {
             renderWithMode('simple');
-            fireEvent.click(await screen.findByTestId('unacknowledged-payment-badge'));
+            const badge = await screen.findByTestId('unacknowledged-payment-badge');
+            const rowToggle = badge
+                .closest('[data-testid="tx-row-layout"]')
+                ?.querySelector('[data-testid="tx-row-toggle"]') as HTMLElement;
+            fireEvent.click(rowToggle);
             fireEvent.click(await screen.findByTestId('history-redeposit-button'));
 
             expect(await screen.findByText(/Payload exceeds sync size limit/)).toBeInTheDocument();
@@ -735,8 +807,8 @@ describe('TransactionHistoryView', () => {
         renderWithMode('simple');
 
         const counterparty = await screen.findByText('Bob Baumeister');
-        const rowButton = counterparty.closest('[role="button"]');
-        expect(rowButton).toHaveClass('flex-col', 'sm:flex-row');
+        const rowLayout = counterparty.closest('[data-testid="tx-row-layout"]');
+        expect(rowLayout).toHaveClass('flex-col', 'sm:flex-row');
     });
 
     it('hides history-redeposit-button for offline-only outgoing transfers when neither local nor recipient syncs exist', async () => {
@@ -767,7 +839,11 @@ describe('TransactionHistoryView', () => {
 
         try {
             renderWithMode('simple');
-            fireEvent.click(await screen.findByText('Bob Baumeister'));
+            const bobName = await screen.findByText('Bob Baumeister');
+            const rowToggle = bobName
+                .closest('[data-testid="tx-row-layout"]')
+                ?.querySelector('[data-testid="tx-row-toggle"]') as HTMLElement;
+            fireEvent.click(rowToggle);
             await waitFor(() => {
                 expect(screen.getByText('history.txStatus')).toBeInTheDocument();
             });
@@ -851,5 +927,46 @@ describe('TransactionHistoryView', () => {
         await waitFor(() => {
             expect(screen.queryByTestId('tx-detail-voucher-row-v-talent-1')).not.toBeInTheDocument();
         });
+    });
+
+    it('shows distinct received status text and links known Von:/An: contacts to address book view mode without toggling row', async () => {
+        renderWithMode('simple');
+
+        await waitFor(() => {
+            expect(screen.getByText('Bob Baumeister')).toBeInTheDocument();
+        });
+
+        // Unknown sender Alice stays plain text (not linked)
+        expect(screen.getByText('Alice Wonder').closest('button')).toBeNull();
+
+        // Known recipient Bob is a link button navigating to address_book with initialViewContactDid + return target
+        const bobLink = screen.getByTestId('tx-counterparty-link');
+        expect(bobLink).toHaveTextContent('Bob Baumeister');
+        const bobToggle = bobLink
+            .closest('[data-testid="tx-row-layout"]')
+            ?.querySelector('[data-testid="tx-row-toggle"]') as HTMLElement;
+        expect(bobToggle).toHaveAttribute('aria-expanded', 'false');
+
+        fireEvent.click(bobLink);
+        expect(mockNavigate).toHaveBeenCalledWith({
+            view: 'address_book',
+            initialViewContactDid: 'did:key:z6MkpTHR',
+            previousView: {
+                view: 'transaction_history',
+                initialExpandedId: 'tx-2-sent',
+            },
+        });
+        expect(bobToggle).toHaveAttribute('aria-expanded', 'false');
+
+        // Received conflict-free entry shows statusReceivedVerified (never statusSentAcknowledged)
+        const aliceToggle = screen
+            .getByText('Alice Wonder')
+            .closest('[data-testid="tx-row-layout"]')
+            ?.querySelector('[data-testid="tx-row-toggle"]') as HTMLElement;
+        fireEvent.click(aliceToggle);
+        const statusBox = await screen.findByTestId('tx-status-box');
+        expect(statusBox).toHaveTextContent('history.statusReceivedVerified');
+        expect(statusBox).not.toHaveTextContent('history.statusSentAcknowledged');
+        expect(screen.queryByTestId('acknowledged-payment-detail')).not.toBeInTheDocument();
     });
 });

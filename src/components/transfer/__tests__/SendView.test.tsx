@@ -4,6 +4,7 @@ import { describe, it, expect, beforeEach, vi, Mock } from 'vitest';
 import { SendView } from '../SendView';
 import { SendConfirmPanel } from '../SendConfirmPanel';
 import { AssetInventory } from '../../send/AssetInventory';
+import type { TransferPlan } from '../../../services/transferService';
 import { sendReducer, initialSendState } from '../sendTransferHelpers';
 import { evaluateWalletSyncAlert } from '../../../utils/walletSyncAlert';
 import { invalidateContactResolverCache } from '../../../hooks/useContactResolver';
@@ -2672,6 +2673,123 @@ amount_decimal_places = 4`,
 
     expect(screen.getByTestId('manual-voucher-selection-toggle')).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByTestId('target-amount-auto-hint')).not.toBeInTheDocument();
+  });
+
+  it('uses the selected FreeTalent asset class unit instead of filteredVouchers[0] FreeTaler', () => {
+    const freetalerVoucher = {
+      localInstanceId: 'v-taler',
+      voucherId: 'vid-taler',
+      issuerId: 'did:key:zIssuer',
+      creatorId: 'did:key:zCreator',
+      creatorFirstName: 'Alice',
+      creatorLastName: 'Meyer',
+      displayStandardName: 'TEST-FreeTaler',
+      rawStandardName: 'FreeTaler',
+      displayCurrency: 'TEST-Taler',
+      currentAmount: '10',
+      nominalAmount: '10',
+      validUntil: '2027-12-31T00:00:00Z',
+      status: 'active',
+      isTestVoucher: true,
+      allowPartialTransfers: true,
+      isIssuer: false,
+      isInRecovery: false,
+      isQuarantined: false,
+      voucherStandardUuid: 'std-freetaler',
+      trust: { score: 1, trustPercent: 100, isOwnVoucher: false, blockedByOffender: false, additionalPathsCount: 0, viaGuarantor: false, bestPathNames: [] },
+      hasLayer2Anchor: false,
+    } as unknown as VoucherSummary;
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <AssetInventory
+          filteredVouchers={[freetalerVoucher]}
+          activeAssetClasses={[
+            {
+              standardUuid: 'std-freetaler',
+              isTestVoucher: true,
+              displayStandardName: 'TEST-FreeTaler',
+              displayCurrency: 'TEST-Taler',
+            } as AssetClassSummary,
+            {
+              standardUuid: 'std-freetalent',
+              isTestVoucher: true,
+              displayStandardName: 'TEST-FreeTalent',
+              displayCurrency: 'TEST-Talent',
+            } as AssetClassSummary,
+          ]}
+          selectedStandardId="freetalent_v1"
+          selectedIsTest={true}
+          onStandardSelect={vi.fn()}
+          targetAmountStr="10"
+          onTargetAmountChange={vi.fn()}
+          selection={new Map([['v-taler', '15']])}
+          onVoucherToggle={vi.fn()}
+          onAmountChange={vi.fn()}
+          uuidToPrecisionMap={new Map([['std-freetaler', 2], ['std-freetalent', 2]])}
+          standardIdToUuidMap={new Map([['freetaler_v1', 'std-freetaler'], ['freetalent_v1', 'std-freetalent']])}
+          currentPlan={{
+            needsSplit: true,
+            totalSelected: '15',
+            target: '10',
+            selectedVouchers: [],
+            minRecipientTrustPercent: 0,
+            totalAvailable: '15',
+            isSufficient: true,
+          } as unknown as TransferPlan}
+        />
+      </UiModeProvider>,
+    );
+
+    expect(screen.getByText(/5[.,]00 TEST-Talent/)).toBeInTheDocument();
+    expect(screen.queryByText(/TEST-Taler/)).not.toBeInTheDocument();
+  });
+
+  it('SendConfirmPanel prefers defaultStandardUuid/defaultIsTestVoucher over matching another voucher currency string', () => {
+    render(
+      <UiModeProvider initialMode="simple">
+        <SendConfirmPanel
+          recipientId="did:key:zBob"
+          contacts={[]}
+          selectedMap={new Map()}
+          selectionStats={{}}
+          availableVouchers={[
+            {
+              localInstanceId: 'v-taler',
+              voucherStandardUuid: 'std-freetaler',
+              displayCurrency: 'TEST-Taler',
+              isTestVoucher: true,
+              currentAmount: '10',
+              status: 'active',
+            } as unknown as VoucherSummary,
+            {
+              localInstanceId: 'v-talent',
+              voucherStandardUuid: 'std-freetalent',
+              displayCurrency: 'TEST-Talent',
+              isTestVoucher: true,
+              currentAmount: '10',
+              status: 'active',
+            } as unknown as VoucherSummary,
+          ]}
+          uuidToPrecisionMap={new Map([['std-freetaler', 2], ['std-freetalent', 2]])}
+          privacyMode="public"
+          isProcessing={false}
+          isPreviewPending={false}
+          showConfirm={false}
+          confirmedSnapshot={null}
+          defaultCurrency="TEST-Talent"
+          defaultStandardUuid="std-freetalent"
+          defaultIsTestVoucher={true}
+          defaultPrecision={2}
+          onPrepareTransfer={vi.fn()}
+          onConfirmExecute={vi.fn()}
+          onCancelConfirm={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    expect(screen.getByText('TEST-Talent')).toBeInTheDocument();
+    expect(screen.queryByText('TEST-Taler')).not.toBeInTheDocument();
   });
 });
 

@@ -97,9 +97,9 @@ export function AssetInventory({
     : undefined;
   const fallbackClass = activeAssetClasses.find(g => !g.isTestVoucher) ?? activeAssetClasses[0];
   const activeOrFallbackClass = selectedClass ?? fallbackClass;
-  const displayCurrencyUnit = filteredVouchers[0]?.displayCurrency ?? activeOrFallbackClass?.displayCurrency ?? '';
-  const unitStdUuid = filteredVouchers[0]?.voucherStandardUuid ?? activeOrFallbackClass?.standardUuid;
-  const unitIsTest = filteredVouchers[0]?.isTestVoucher ?? activeOrFallbackClass?.isTestVoucher;
+  const displayCurrencyUnit = activeOrFallbackClass?.displayCurrency ?? filteredVouchers[0]?.displayCurrency ?? '';
+  const unitStdUuid = activeOrFallbackClass?.standardUuid ?? filteredVouchers[0]?.voucherStandardUuid;
+  const unitIsTest = activeOrFallbackClass?.isTestVoucher ?? filteredVouchers[0]?.isTestVoucher;
   const formatSendUnit = (amt: string | number | null | undefined) =>
     formatUnit(displayCurrencyUnit, amt, { standardUuid: unitStdUuid, isTestVoucher: unitIsTest });
   const hasAnyActiveVouchers = activeAssetClasses.length > 0 || filteredVouchers.length > 0;

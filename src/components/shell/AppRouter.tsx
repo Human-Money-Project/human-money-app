@@ -127,6 +127,7 @@ export const AppRouter: React.FC<AppRouterProps> = ({ onFinishLaunchItem }) => {
                 initialSearchQuery={appState.initialSearchQuery}
                 initialOpenAddModal={appState.initialOpenAddModal}
                 initialContactPayload={appState.initialContactPayload}
+                initialViewContactDid={appState.initialViewContactDid}
             />;
         case "send_vouchers":
             return <SendView

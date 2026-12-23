@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 import {
     User,
     Download,
-    Hash,
     Layers,
     Info,
     CheckCircle2,
@@ -81,7 +80,6 @@ export function TransactionDetailsModal({
     const { t } = useTranslation();
     const { formatUnit } = useStandardUnits();
     const isSent = record.direction === 'sent';
-    const fullTxId = record.bundleId || record.id;
     const matchingEvents = matchEventsForTransactionRecord(record, events);
     const isQuarantined =
         !isSent && matchingEvents.some((ev) => ev.eventType === 'voucherQuarantined');
@@ -100,7 +98,7 @@ export function TransactionDetailsModal({
             )}
 
             <div className="flex flex-col md:flex-row gap-4">
-                {(canSaveAsContact || counterpartyDid || fullTxId) && (
+                {(canSaveAsContact || counterpartyDid) && (
                     <Advanced
                         fallback={
                             canSaveAsContact && counterpartyDid ? (
@@ -133,16 +131,9 @@ export function TransactionDetailsModal({
                             ) : null
                         }
                     >
-                        <div className="flex-1 min-w-0 space-y-3" onClick={(e) => e.stopPropagation()}>
-                            <div className="p-3 bg-white border border-theme-subtle rounded-xl space-y-1.5">
-                                <p className="text-[10px] font-bold text-theme-light uppercase tracking-wider flex items-center gap-1">
-                                    <Hash size={12} /> {t('history.txId')}
-                                </p>
-                                <TechId value={fullTxId} kind="bundle" />
-                            </div>
-
-                            {counterpartyDid && (
-                                <div className="p-3 bg-white border border-theme-subtle rounded-xl space-y-1.5">
+                        {counterpartyDid ? (
+                            <div className="flex-1 min-w-0 space-y-3" onClick={(e) => e.stopPropagation()}>
+                                <div className="p-2.5 bg-white border border-theme-subtle rounded-xl space-y-1">
                                     <div className="flex flex-wrap items-center justify-between gap-2">
                                         <p className="text-[10px] font-bold text-theme-light uppercase tracking-wider flex items-center gap-1">
                                             <User size={12} />{' '}
@@ -167,10 +158,10 @@ export function TransactionDetailsModal({
                                             </button>
                                         )}
                                     </div>
-                                    <TechId value={counterpartyDid} kind="did" />
+                                    <TechId value={counterpartyDid} kind="did" truncateMiddle compact />
                                 </div>
-                            )}
-                        </div>
+                            </div>
+                        ) : null}
                     </Advanced>
                 )}
 
@@ -231,7 +222,9 @@ export function TransactionDetailsModal({
                             <div className="flex items-center gap-2 text-emerald-900">
                                 <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
                                 <span className="text-xs font-bold leading-tight">
-                                    {t('history.verified')}
+                                    {isSent
+                                        ? t('history.statusSentAcknowledged')
+                                        : t('history.statusReceivedVerified')}
                                 </span>
                             </div>
                             {isSent && record.acknowledgedAt != null && (

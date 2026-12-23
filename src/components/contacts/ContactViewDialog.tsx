@@ -1,0 +1,296 @@
+// src/components/contacts/ContactViewDialog.tsx
+import React from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+    AlertCircle,
+    Banknote,
+    Building2,
+    Edit3,
+    IdCard,
+    MessageSquare,
+    Server,
+    ShieldCheck,
+    Tag,
+    Trash2,
+    UserCheck,
+} from 'lucide-react';
+import type { Contact, FrontendKnownCardSummary } from '../../types';
+import type { ResolvedCreatorBalance } from '../../hooks/useCreatorBalances';
+import { hasContactPostSync } from '../../utils/syncCapability';
+import { CreatorBalanceBadge } from '../common/CreatorBalanceBadge';
+import { Advanced } from '../ui/Advanced';
+import { Button } from '../ui/Button';
+import { ModalShell } from '../ui/ModalShell';
+import { TechId } from '../ui/TechId';
+import { UserAvatar } from '../ui/UserAvatar';
+import { localizeContactTag } from './contactTagUtils';
+import { getSyncEndpointBadgeMeta, TRUST_BADGE_STYLES } from './ContactListItem';
+
+export interface ContactViewDialogProps {
+    contact: Contact | null;
+    isGuardian?: boolean;
+    isGuardianWard?: boolean;
+    knownCard?: FrontendKnownCardSummary;
+    creatorBalance?: ResolvedCreatorBalance | null;
+    onClose: () => void;
+    onEdit: (contact: Contact) => void;
+    onDelete: (did: string) => void;
+    onMessageContact?: (contact: Contact) => void;
+    onPayContact?: (contact: Contact) => void;
+    onOpenCard?: (did: string) => void;
+}
+
+export const ContactViewDialog: React.FC<ContactViewDialogProps> = ({
+    contact,
+    isGuardian = false,
+    isGuardianWard = false,
+    knownCard,
+    creatorBalance,
+    onClose,
+    onEdit,
+    onDelete,
+    onMessageContact,
+    onPayContact,
+    onOpenCard,
+}) => {
+    const { t } = useTranslation();
+
+    if (!contact) return null;
+
+    const displayName =
+        contact.profile.firstName || contact.profile.lastName
+            ? `${contact.profile.firstName || ''} ${contact.profile.lastName || ''}`.trim()
+            : contact.profile.organization ||
+              contact.profile.community ||
+              t('contacts.unnamedIdentity');
+    const orgLine =
+        contact.profile.firstName || contact.profile.lastName
+            ? contact.profile.organization || contact.profile.community
+            : undefined;
+    const trustBadge =
+        contact.trustLevel !== null && contact.trustLevel !== undefined
+            ? TRUST_BADGE_STYLES[contact.trustLevel]
+            : undefined;
+    const hasMessagePostSync = hasContactPostSync(contact);
+    const trimmedNotes = (contact.notes || '').trim();
+    const hasTags = contact.tags.length > 0;
+    const hasSyncs = Boolean(contact.syncs && contact.syncs.length > 0);
+
+    return (
+        <ModalShell
+            isOpen={true}
+            onClose={onClose}
+            maxWidth="md"
+            ariaLabel={displayName}
+            title={
+                <div className="flex items-center gap-3 min-w-0 pr-1">
+                    <div className="w-11 h-11 rounded-2xl overflow-hidden border border-theme-subtle bg-white shrink-0 flex items-center justify-center">
+                        <UserAvatar
+                            size={40}
+                            rounded="xl"
+                            pictureUrl={contact.profile.pictureUrl}
+                            name={displayName}
+                        />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                        <p className="text-base font-black text-theme-primary tracking-tight truncate leading-tight">
+                            {displayName}
+                        </p>
+                        {orgLine && (
+                            <p className="text-xs font-semibold text-theme-light flex items-center gap-1 truncate mt-0.5">
+                                <Building2 size={12} className="shrink-0" aria-hidden="true" />
+                                <span className="truncate">{orgLine}</span>
+                            </p>
+                        )}
+                    </div>
+                    <button
+                        type="button"
+                        data-testid="contact-view-edit-button"
+                        onClick={() => onEdit(contact)}
+                        title={t('contacts.editProfile')}
+                        aria-label={t('contacts.editProfile')}
+                        className="p-2 rounded-xl text-theme-light hover:text-theme-primary hover:bg-theme-subtle/20 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-primary/40"
+                    >
+                        <Edit3 size={18} />
+                    </button>
+                </div>
+            }
+            footer={
+                <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {onMessageContact && hasMessagePostSync && (
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                data-testid="contact-view-message-button"
+                                onClick={() => onMessageContact(contact)}
+                                className="gap-1.5 text-xs"
+                            >
+                                <MessageSquare size={14} />
+                                <span>{t('messages.writeMessageBtn', 'Nachricht senden')}</span>
+                            </Button>
+                        )}
+                        {onPayContact && (
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                data-testid="contact-view-pay-button"
+                                onClick={() => {
+                                    onClose();
+                                    onPayContact(contact);
+                                }}
+                                className="gap-1.5 text-xs"
+                            >
+                                <Banknote size={14} />
+                                <span>{t('contacts.payContact')}</span>
+                            </Button>
+                        )}
+                        {knownCard && onOpenCard && (
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                data-testid="contact-view-card-button"
+                                onClick={() => {
+                                    onClose();
+                                    onOpenCard(contact.did);
+                                }}
+                                className="gap-1.5 text-xs"
+                            >
+                                <IdCard size={14} />
+                                <span>{t('contacts.openCardBtn', 'Visitenkarte')}</span>
+                            </Button>
+                        )}
+                    </div>
+                    <div className="flex items-center gap-1.5 ml-auto">
+                        <button
+                            type="button"
+                            data-testid="contact-view-delete-button"
+                            onClick={() => onDelete(contact.did)}
+                            title={t('contacts.removeContact')}
+                            aria-label={t('contacts.removeContact')}
+                            className="p-2 rounded-xl text-theme-light hover:text-rose-500 hover:bg-rose-50 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
+                        >
+                            <Trash2 size={16} />
+                        </button>
+                        <Button type="button" size="sm" variant="outline" onClick={onClose}>
+                            {t('common.close')}
+                        </Button>
+                    </div>
+                </div>
+            }
+        >
+            <div data-testid="contact-view-dialog" className="space-y-3.5 py-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                    {trustBadge ? (
+                        <span
+                            title={t('contacts.trustLevelHint')}
+                            className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider border ${trustBadge.style}`}
+                        >
+                            {t(trustBadge.key)}
+                        </span>
+                    ) : (
+                        <button
+                            type="button"
+                            data-testid="contact-view-unrated-button"
+                            onClick={() => onEdit(contact)}
+                            className="px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider border bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300 flex items-center gap-1 cursor-pointer transition-colors"
+                        >
+                            <AlertCircle size={11} aria-hidden="true" />
+                            <span>{t('contacts.trustLevelUnrated')}</span>
+                        </button>
+                    )}
+
+                    {isGuardian && (
+                        <span className="px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider border bg-purple-50 text-purple-800 border-purple-200 flex items-center gap-1">
+                            <ShieldCheck size={11} aria-hidden="true" />
+                            {t('backup.socialRecoveryStatusLabel')}
+                        </span>
+                    )}
+
+                    {isGuardianWard && (
+                        <button
+                            type="button"
+                            onClick={() =>
+                                window.dispatchEvent(
+                                    new CustomEvent('humoco:open-guardian-release', {
+                                        detail: { ownerDid: contact.did },
+                                    }),
+                                )
+                            }
+                            className="px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider border bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200 flex items-center gap-1 cursor-pointer transition-colors"
+                        >
+                            <UserCheck size={11} aria-hidden="true" />
+                            {t('backup.addressBookOpenRelease')}
+                        </button>
+                    )}
+
+                    <CreatorBalanceBadge balance={creatorBalance} />
+                </div>
+
+                {hasTags && (
+                    <div className="flex flex-wrap gap-1.5">
+                        {contact.tags.map((tag) => (
+                            <span
+                                key={tag}
+                                className="flex items-center gap-1 px-2.5 py-1 bg-white border border-theme-subtle/70 rounded-lg text-[10px] uppercase tracking-wider font-bold text-theme-secondary"
+                            >
+                                <Tag size={10} className="text-theme-light" aria-hidden="true" />
+                                {localizeContactTag(tag, t)}
+                            </span>
+                        ))}
+                    </div>
+                )}
+
+                {trimmedNotes && (
+                    <div className="p-3 bg-bg-app/60 border border-theme-subtle/70 rounded-xl space-y-1">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-theme-light">
+                            {t('contacts.notes')}
+                        </p>
+                        <p className="text-xs text-theme-secondary whitespace-pre-wrap break-words leading-relaxed">
+                            {trimmedNotes}
+                        </p>
+                    </div>
+                )}
+
+                <Advanced>
+                    <div className="p-3 bg-bg-app/60 border border-theme-subtle/70 rounded-xl space-y-2.5">
+                        <div className="space-y-1">
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-theme-light">
+                                {t('contacts.userId')}
+                            </p>
+                            <TechId value={contact.did} kind="did" truncateMiddle compact />
+                        </div>
+
+                        {hasSyncs && (
+                            <div className="space-y-1.5">
+                                <p className="text-[10px] font-bold uppercase tracking-wider text-theme-light flex items-center gap-1">
+                                    <Server size={11} aria-hidden="true" />
+                                    {t('contacts.hasSync')}
+                                </p>
+                                <div className="flex flex-wrap gap-1.5">
+                                    {contact.syncs!.map((syncEp, idx) => {
+                                        const meta = getSyncEndpointBadgeMeta(syncEp, t);
+                                        return (
+                                            <span
+                                                key={`${syncEp.writeUrl || syncEp.readUrl}-${idx}`}
+                                                className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border flex items-center gap-1 ${meta.badgeColor}`}
+                                                title={meta.tooltip}
+                                            >
+                                                <span className={`w-1.5 h-1.5 rounded-full ${meta.dotColor}`} />
+                                                <span className="font-mono">{meta.host}</span>
+                                                <span className="opacity-75 font-normal">({meta.statusLabel})</span>
+                                            </span>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                </Advanced>
+            </div>
+        </ModalShell>
+    );
+};
