@@ -10,12 +10,12 @@ An open-source **desktop and mobile app** — offline-capable, self-determined, 
 
 [![Build Status](https://github.com/Human-Money-Project/human-money-app/actions/workflows/release.yml/badge.svg)](https://github.com/Human-Money-Project/human-money-app/actions)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.9.1-blue)](https://github.com/Human-Money-Project/human-money-app/releases)
+[![Version](https://img.shields.io/badge/version-0.12.1-blue)](https://github.com/Human-Money-Project/human-money-app/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-lightgrey)](https://github.com/Human-Money-Project/human-money-app/releases)
 [![Languages](https://img.shields.io/badge/languages-EN%20%7C%20DE%20%7C%20ES%20%7C%20FR%20%7C%20IT-green)](#-localization)
 [![Status: Beta](https://img.shields.io/badge/status-Pre--Launch%20Beta-orange)](#%EF%B8%8F-status--disclaimer)
 
-> **Pre-Launch Beta (`v0.9.1`):** Start 100% offline in seconds with built-in test vouchers (**FreeTaler**), explore local trust circles and the marketplace, or host your own lightweight community postbox. Not recommended for high-value production use until v1.0 launch.
+> **Pre-Launch Beta (`v0.12.1`):** Start 100% offline in seconds with built-in test vouchers (**FreeTaler**), explore local trust circles and the marketplace, or host your own lightweight community postbox. Not recommended for high-value production use until v1.0 launch.
 
 </div>
 
@@ -37,7 +37,7 @@ Human Money is a quiet, practical everyday tool built on a simple idea: **people
 
 ## 📸 Screenshots
 
-*Captured live from `v0.9.1` using real offline **FreeTaler (`TEST-Taler`)** voucher transfers between Alice and Bob — no mocked UI.*
+*Captured live from real offline **FreeTaler (`TEST-Taler`)** test voucher transfers between Alice and Bob — no mocked UI.*
 
 <table>
   <tr>
@@ -57,7 +57,7 @@ Human Money is a quiet, practical everyday tool built on a simple idea: **people
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/create_voucher.png" alt="Create FreeTaler Voucher" width="100%" />
-      <br /><sub><b>Create Voucher:</b> Issue <code>FreeTaler</code>, <code>Minuto</code>, or custom community vouchers in seconds.</sub>
+      <br /><sub><b>Create Voucher:</b> Issue vouchers based on time, everyday currencies, or custom community standards in seconds.</sub>
     </td>
   </tr>
 </table>
@@ -69,6 +69,14 @@ Human Money is a quiet, practical everyday tool built on a simple idea: **people
 ### 1. Portable Value Promises (100% Offline-First)
 
 Every voucher is a self-contained, cryptographically chained JSON document (`ProofChain`). You can hand vouchers over face-to-face via QR code, `.transfer` file, messenger, or email — **no internet connection required**.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg" />
+    <img src="docs/assets/architecture-light.svg" alt="Direct offline exchange between Alice, Bob, and Carol with optional blind servers above" width="760" />
+  </picture>
+</p>
 
 ```text
 1. Alice issues a voucher backed by her skills (e.g. 10 hours of carpentry or repair work)
@@ -85,7 +93,7 @@ Every voucher is a self-contained, cryptographically chained JSON document (`Pro
 - **Offline Safety (`SST V5`):** If someone deliberately double-spends a voucher offline, conflicting signatures contain a Pedersen-VRF Sigma proof (`SST V5`) that mathematically exposes the offender's identity when paths converge — while honest mistakes (like an accidental restore) can be resolved transparently with the affected party through social reconciliation.
 - **Two Honest Signals:** The app clearly separates *"Do I know and trust the issuer?"* (Web of Trust) from *"Was double-spending checked online?"* (optional Layer-2 lock check). Offline payments among people you trust are normal everyday life.
 - **Optional Online Postbox & Lock ([`human-money-postbox`](https://github.com/Human-Money-Project/human-money-postbox)):** Want automatic delivery, encrypted backups, and preventive double-spend checks with strangers? Connect a public community postbox or export a **pre-configured 7-file PHP ZIP** (runs on ordinary shared web hosting) or Rust postbox bundle right from **Settings**.
-- **Permanent Phase-2 Horizon ([`human-money-node`](https://github.com/Human-Money-Project/human-money-node)):** As communities grow, cooperative notary cells & trust-based alliances (*HMNN v2+*, active `2.0.0-alpha.1`) coexist permanently alongside `human-money-postbox` on equal footing — giving groups worldwide stranger-protection with zero blockchain and zero Euro protocol clearing.
+- **Permanent Phase-2 Horizon ([`human-money-node`](https://github.com/Human-Money-Project/human-money-node)):** As communities grow, cooperative notary cells & trust-based alliances (*HMNN v2+*, active `2.0.0-alpha.4`) coexist permanently alongside `human-money-postbox` on equal footing — giving groups worldwide stranger-protection with zero blockchain and zero Euro protocol clearing.
 
 ---
 
@@ -96,8 +104,7 @@ A **standard** defines the rules for a voucher type (unit, divisibility, validit
 | Standard | Description | Status |
 |---|---|---|
 | **FreeTaler** | Divisible test standard (`TEST-Taler`, 0 guarantors required) — ideal for trying every flow safely | Included |
-| **Minuto** | Time-backed standard inspired by the paper-based [Minuto](https://minutocash.org/) system, with guarantor signatures | Included |
-| **Custom** | Any neighborhood, club, business, or region can define its own TOML + CEL voucher standard | Open standard |
+| **Custom** | Any neighborhood, club, business, or region can define its own TOML + CEL voucher standard — based on time, everyday currencies, or goods and services | Open standard |
 
 ---
 
@@ -168,7 +175,7 @@ graph TD
 - [`humoco-proto`](https://github.com/Human-Money-Project/humoco-proto) — Shared `#![forbid(unsafe_code)]` wire formats & verifiers
 - [`humoco-web-of-trust`](https://github.com/Human-Money-Project/humoco-web-of-trust) — Standalone subjective Web of Trust crate (`ADR 00–10`)
 - [`human-money-postbox`](https://github.com/Human-Money-Project/human-money-postbox) — Zero-knowledge comfort postbox & `N = 1` lock server (PHP & Rust)
-- [`human-money-node`](https://github.com/Human-Money-Project/human-money-node) — Phase-2 cooperative notary cells & alliances (`2.0.0-alpha.1`)
+- [`human-money-node`](https://github.com/Human-Money-Project/human-money-node) — Phase-2 cooperative notary cells & alliances (`2.0.0-alpha.4`)
 
 ---
 
@@ -230,7 +237,7 @@ The **Menschlich Miteinander** association supports this project. Their mission:
 
 ## ⚠️ Status & Disclaimer
 
-This software is in **Pre-Launch Beta (`v0.9.1`)**. Core voucher, Web of Trust, marketplace, backup, and `human-money-postbox` workflows are thoroughly tested and ready for community pilots, experimentation, and developer evaluation — not yet for high-value production use. This is **not** a cryptocurrency, investment instrument, or financial product.
+This software is in **Pre-Launch Beta (`v0.12.1`)**. Core voucher, Web of Trust, marketplace, backup, and `human-money-postbox` workflows are thoroughly tested and ready for community pilots, experimentation, and developer evaluation — not yet for high-value production use. This is **not** a cryptocurrency, investment instrument, or financial product.
 
 ## 📄 License
 
