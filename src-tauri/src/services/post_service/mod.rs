@@ -28,6 +28,7 @@ use crate::state::{
 pub(crate) mod handlers;
 pub mod inbox_poller;
 pub mod outbox;
+pub(crate) mod postbox_update;
 #[cfg(test)]
 mod tests;
 
@@ -551,6 +552,8 @@ pub(crate) fn merge_post_state_with_service(
         post_open_token_last_rotated_at: _,
         muted_post_senders: _,
         non_contact_auto_accept_log: _,
+        announced_own_syncs_hash_by_did: _,
+        accepted_postbox_notice_at_by_did: _,
     } = baseline;
     let latest: StoredPostState =
         load_store_or_default(service, STORE_POST_STATE, password).map_err(FrontendError::from)?;
@@ -733,6 +736,35 @@ pub(crate) fn merge_post_state_with_service(
                 }
             }
         }
+        merge_btree_map_3way(
+            &baseline.announced_own_syncs_hash_by_did,
+            &mut working.announced_own_syncs_hash_by_did,
+            &latest.announced_own_syncs_hash_by_did,
+        );
+        {
+            let mut notice_keys: std::collections::HashSet<String> = baseline
+                .accepted_postbox_notice_at_by_did
+                .keys()
+                .cloned()
+                .collect();
+            notice_keys.extend(working.accepted_postbox_notice_at_by_did.keys().cloned());
+            notice_keys.extend(latest.accepted_postbox_notice_at_by_did.keys().cloned());
+            for k in notice_keys {
+                let w_val = working.accepted_postbox_notice_at_by_did.get(&k).copied();
+                let l_val = latest.accepted_postbox_notice_at_by_did.get(&k).copied();
+                let b_val = baseline.accepted_postbox_notice_at_by_did.get(&k).copied();
+                let merged = match (b_val, w_val, l_val) {
+                    (Some(_), None, _) | (Some(_), _, None) => None,
+                    (_, Some(w), Some(l)) => Some(w.max(l)),
+                    (_, w, l) => w.or(l),
+                };
+                if let Some(ts) = merged {
+                    working.accepted_postbox_notice_at_by_did.insert(k, ts);
+                } else {
+                    working.accepted_postbox_notice_at_by_did.remove(&k);
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -774,9 +806,10 @@ pub(crate) fn save_post_state(
     save_post_state_with_service(state, &mut service, post_state, password)
 }
 
-/// Collects up to 3 active readable Sync endpoints for our own identity in canonical priority
-/// order (`Own > Contact > Public`, respecting custom priority and paused syncs).
-pub(crate) fn collect_own_reply_syncs_with_own(
+/// Collects up to 3 active own `"post"` server targets in canonical priority order
+/// (`Own > Contact > Public`, respecting custom priority and paused syncs).
+/// Intended ONLY for own server writes/polls; outbound `reply_drops` MUST use `collect_own_reply_syncs`.
+pub(crate) fn collect_own_post_server_targets(
     security_policy: &SecurityPolicy,
     own_sync: Option<&FrontendSyncDescriptor>,
 ) -> Vec<FrontendSyncDescriptor> {
@@ -787,6 +820,18 @@ pub(crate) fn collect_own_reply_syncs_with_own(
         Some("post"),
         Some(humoco_market::MAX_CARD_DROPS),
     )
+}
+
+/// Collects up to 3 active own `"post"` reply descriptors and ALWAYS resolves each entry's
+/// 64-hex `slot_id` (including private/own servers whose stored descriptor omits `slot_id`).
+pub(crate) fn collect_own_reply_syncs(
+    sync_ctx: &SyncIdentityContext,
+    security_policy: &SecurityPolicy,
+    own_sync: Option<&FrontendSyncDescriptor>,
+) -> Vec<FrontendSyncDescriptor> {
+    let mut syncs = collect_own_post_server_targets(security_policy, own_sync);
+    attach_own_slot_ids_fe(sync_ctx, &mut syncs);
+    syncs
 }
 
 /// Ensures `post_state` has a 16-byte `post_inbox_salt` and at least one 16-byte `open_token`
@@ -1111,7 +1156,7 @@ pub(crate) async fn sync_post_acl_to_own_servers_with_outcome(
                 .map_err(FrontendError::from)?;
             let own_sync_fe =
                 crate::services::common::load_active_own_sync_descriptor(state, service, password);
-            let targets = collect_own_reply_syncs_with_own(&security_policy, own_sync_fe.as_ref());
+            let targets = collect_own_post_server_targets(&security_policy, own_sync_fe.as_ref());
             let snapshot = build_post_acl_snapshot(state, service, post_state, password)?;
             let poll_cache = load_post_poll_cache_with_service(service, password)?;
             Ok((sync_ctx, targets, snapshot, poll_cache))
@@ -1237,9 +1282,8 @@ pub(crate) fn load_post_signing_context_for_service(
         .map_err(FrontendError::from)?;
     let own_sync_fe =
         crate::services::common::load_active_own_sync_descriptor(state, service, password);
-    let mut own_reply_syncs =
-        collect_own_reply_syncs_with_own(&security_policy, own_sync_fe.as_ref());
-    attach_own_slot_ids_fe(&sync_ctx, &mut own_reply_syncs);
+    let own_reply_syncs =
+        collect_own_reply_syncs(&sync_ctx, &security_policy, own_sync_fe.as_ref());
     Ok(PostSigningContext {
         identity,
         sync_ctx,

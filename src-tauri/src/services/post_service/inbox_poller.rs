@@ -234,7 +234,8 @@ pub async fn confirm_pending_post_payment_impl(
                 let security_policy = state.get_or_load_security_policy(service, pw).ok()?;
                 let own_sync_fe =
                     crate::services::common::load_active_own_sync_descriptor(state, service, pw);
-                let own_reply_syncs = super::collect_own_reply_syncs_with_own(
+                let own_reply_syncs = super::collect_own_reply_syncs(
+                    &sync_ctx,
                     &security_policy,
                     own_sync_fe.as_ref(),
                 );
@@ -772,7 +773,7 @@ fn collect_own_inbox_poll_targets(
     now_secs: u64,
 ) -> Vec<humoco_market::DropDescriptor> {
     let mut targets: Vec<humoco_market::DropDescriptor> =
-        super::collect_own_reply_syncs_with_own(security_policy, own_sync)
+        super::collect_own_post_server_targets(security_policy, own_sync)
             .into_iter()
             .map(Into::into)
             .collect();
@@ -1013,9 +1014,11 @@ pub async fn accept_pending_non_contact_payment_impl(
                 .map_err(FrontendError::from)?;
             let own_sync_fe =
                 crate::services::common::load_active_own_sync_descriptor(state, service, pw);
-            let mut own_reply_syncs =
-                super::collect_own_reply_syncs_with_own(&security_policy, own_sync_fe.as_ref());
-            super::attach_own_slot_ids_fe(&sync_ctx, &mut own_reply_syncs);
+            let own_reply_syncs = super::collect_own_reply_syncs(
+                &sync_ctx,
+                &security_policy,
+                own_sync_fe.as_ref(),
+            );
 
             match super::handlers::commit_post_transaction_bundle(
                 service,
@@ -1844,11 +1847,11 @@ pub async fn sync_post_channels_with_options_impl(
                     crate::services::common::SyncIdentityContext::from_service(service, pw)?;
                 let own_sync_fe =
                     crate::services::common::load_active_own_sync_descriptor(state, service, pw);
-                let own_reply_syncs =
-                    crate::services::post_service::collect_own_reply_syncs_with_own(
-                        &security_policy,
-                        own_sync_fe.as_ref(),
-                    );
+                let own_reply_syncs = crate::services::post_service::collect_own_reply_syncs(
+                    &sync_ctx,
+                    &security_policy,
+                    own_sync_fe.as_ref(),
+                );
                 let cleanup_now_secs = service.conservative_cleanup_now_secs();
                 Ok((
                     super::PostSigningContext {
@@ -1912,22 +1915,43 @@ pub async fn sync_post_channels_with_options_impl(
             .last_poll_at
             .is_some_and(|last| now_secs.saturating_sub(last) < POST_POLL_COOLDOWN_SECS);
 
+    // 2. Sync own POST ACL snapshot whenever not cooling down OR when an active own endpoint
+    //    has no confirmed ACL upload yet (diff-checked via hash; 0 HTTP calls if unchanged).
+    if !skip_poll_cooldown
+        || super::postbox_update::has_unconfirmed_own_post_acl(
+            &signing_ctx.own_reply_syncs,
+            &poll_cache,
+        )
+    {
+        let acl_errors =
+            sync_post_acl_to_own_servers(&client, state, &session, &mut post_state, false, pw)
+                .await;
+        stats.errors.extend(acl_errors);
+
+        // Reload poll_cache in case sync_post_acl_to_own_servers updated post_acl_hash_by_write_url
+        poll_cache = state.with_session_required(
+            &session,
+            "Active wallet session changed after ACL sync",
+            |service| load_post_poll_cache_with_service(service, pw),
+        )?;
+    }
+
+    // 2b. Single central reconciler: silently announce our ACL-confirmed postbox endpoints to
+    //     direct contacts whose last announced hash differs (before flushing outbox below).
+    let _ = super::postbox_update::reconcile_own_postbox_announcements(
+        state,
+        &session,
+        &signing_ctx,
+        &poll_cache,
+        &mut post_state,
+        now_secs,
+        pw,
+    );
+
     let (polled_syncs, download_retry_after, any_post_poll_succeeded, ack_targets) =
         if skip_poll_cooldown {
             (0usize, None, false, Vec::new())
         } else {
-            // 2. Sync own POST ACL snapshot (diff-checked via hash; 0 HTTP calls if unchanged)
-            let acl_errors =
-                sync_post_acl_to_own_servers(&client, state, &session, &mut post_state, false, pw)
-                    .await;
-            stats.errors.extend(acl_errors);
-
-            // Reload poll_cache in case sync_post_acl_to_own_servers updated post_acl_hash_by_write_url
-            poll_cache = state.with_session_required(
-                &session,
-                "Active wallet session changed after ACL sync",
-                |service| load_post_poll_cache_with_service(service, pw),
-            )?;
 
             // 3. Collect ONLY own active (1..=3) + relocated post inbox servers
             let poll_targets = collect_own_inbox_poll_targets(
@@ -2281,17 +2305,23 @@ pub async fn sync_post_channels_with_options_impl(
                                 );
                             if !reply_dtos.is_empty() {
                                 let committed = state.with_session(&session, |service| {
-                                    let _ = state.update_contact_from_card(
+                                    let changed = state.update_contact_from_card(
                                         service,
                                         &item.sender_did,
                                         &reply_dtos,
                                         None,
                                         pw,
-                                    );
-                                    Ok(())
+                                    )?;
+                                    Ok(changed)
                                 })?;
-                                if committed.is_none() {
-                                    break;
+                                match committed {
+                                    Some(true) => {
+                                        stats.updated_contact_syncs += 1;
+                                    }
+                                    Some(false) => {}
+                                    None => {
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -2506,6 +2536,7 @@ pub async fn sync_post_channels_with_options_impl(
         || stats.imported_wot_lists > 0
         || stats.new_message_threads > 0
         || stats.new_thread_messages > 0
+        || stats.updated_contact_syncs > 0
         || stats.new_tolerance_payments > 0
         || stats.new_non_contact_payments > 0
         || stats.new_unsupported_messages > 0;
@@ -2544,6 +2575,7 @@ pub async fn sync_post_channels_with_options_impl(
         imported_wot_lists: stats.imported_wot_lists,
         new_message_threads: stats.new_message_threads,
         new_thread_messages: stats.new_thread_messages,
+        updated_contact_syncs: stats.updated_contact_syncs,
         new_tolerance_payments: stats.new_tolerance_payments,
         new_non_contact_payments: stats.new_non_contact_payments,
         new_unsupported_messages: stats.new_unsupported_messages,

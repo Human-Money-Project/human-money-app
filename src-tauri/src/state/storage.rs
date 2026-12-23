@@ -157,6 +157,10 @@ pub struct StoredPostState {
     pub muted_post_senders: Vec<String>,
     #[serde(default)]
     pub non_contact_auto_accept_log: std::collections::BTreeMap<String, Vec<u64>>,
+    #[serde(default)]
+    pub announced_own_syncs_hash_by_did: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub accepted_postbox_notice_at_by_did: std::collections::BTreeMap<String, u64>,
 }
 
 /// Volatile HTTP/poll cache for PoST inbox & outbox operations, stored in `StorageTier::Cache`.

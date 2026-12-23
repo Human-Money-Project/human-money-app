@@ -306,6 +306,54 @@ describe('SessionContext Tauri event bridge', () => {
     }
   });
 
+  it('emits CONTACTS_UPDATED without POST_INBOX_UPDATED when humoco://post-synced reports only updatedContactSyncs > 0', async () => {
+    render(
+      <SessionProvider>
+        <div />
+      </SessionProvider>
+    );
+
+    await waitFor(() => {
+      expect(eventListeners.has('humoco://post-synced')).toBe(true);
+    });
+
+    const received: string[] = [];
+    const onPost = () => received.push(APP_EVENTS.POST_INBOX_UPDATED);
+    const onSync = () => received.push(APP_EVENTS.SYNC_COMPLETED);
+    const onContacts = () => received.push(APP_EVENTS.CONTACTS_UPDATED);
+    window.addEventListener(APP_EVENTS.POST_INBOX_UPDATED, onPost);
+    window.addEventListener(APP_EVENTS.SYNC_COMPLETED, onSync);
+    window.addEventListener(APP_EVENTS.CONTACTS_UPDATED, onContacts);
+
+    try {
+      await act(async () => {
+        eventListeners.get('humoco://post-synced')!({
+          payload: {
+            uploadedTo: 0,
+            polledSyncs: 1,
+            importedPayments: 0,
+            importedReceipts: 0,
+            importedSignatures: 0,
+            newSignRequests: 0,
+            newWotHandshakes: 0,
+            importedWotLists: 0,
+            newMessageThreads: 0,
+            newThreadMessages: 0,
+            updatedContactSyncs: 1,
+            prunedBoxes: 0,
+            errors: [],
+          },
+        });
+      });
+
+      expect(received).toEqual([APP_EVENTS.CONTACTS_UPDATED]);
+    } finally {
+      window.removeEventListener(APP_EVENTS.POST_INBOX_UPDATED, onPost);
+      window.removeEventListener(APP_EVENTS.SYNC_COMPLETED, onSync);
+      window.removeEventListener(APP_EVENTS.CONTACTS_UPDATED, onContacts);
+    }
+  });
+
   it('emits POST_INBOX_UPDATED, SYNC_COMPLETED, and APP_NOTICES_UPDATED when humoco://post-synced reports newUnsupportedMessages > 0', async () => {
     render(
       <SessionProvider>

@@ -630,6 +630,7 @@ export interface FrontendPostSyncResult {
     importedWotLists?: number;
     newMessageThreads: number;
     newThreadMessages: number;
+    updatedContactSyncs?: number;
     newTolerancePayments?: number;
     newNonContactPayments?: number;
     newUnsupportedMessages?: number;

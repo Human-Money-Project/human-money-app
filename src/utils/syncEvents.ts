@@ -213,6 +213,7 @@ export function dispatchPostSyncEvents(res: FrontendPostSyncResult | null | unde
         res.importedReceipts > 0 ||
         res.importedSignatures > 0 ||
         (res.newTolerancePayments ?? 0) > 0;
+    const hasContactSyncUpdates = (res.updatedContactSyncs ?? 0) > 0;
     const hasBackupChanges =
         hasCriticalBackupChanges ||
         res.uploadedTo > 0 ||
@@ -222,13 +223,27 @@ export function dispatchPostSyncEvents(res: FrontendPostSyncResult | null | unde
         (res.importedWotLists ?? 0) > 0 ||
         res.newMessageThreads > 0 ||
         res.newThreadMessages > 0 ||
+        hasContactSyncUpdates ||
         (res.newUnsupportedMessages ?? 0) > 0;
     const hasInboxChanges =
-        hasBackupChanges || (res.newNonContactPayments ?? 0) > 0 || res.prunedBoxes > 0;
+        hasCriticalBackupChanges ||
+        res.uploadedTo > 0 ||
+        res.newSignRequests > 0 ||
+        res.newWotHandshakes > 0 ||
+        (res.newPaymentRequests ?? 0) > 0 ||
+        (res.importedWotLists ?? 0) > 0 ||
+        res.newMessageThreads > 0 ||
+        res.newThreadMessages > 0 ||
+        (res.newUnsupportedMessages ?? 0) > 0 ||
+        (res.newNonContactPayments ?? 0) > 0 ||
+        res.prunedBoxes > 0;
 
     if (hasInboxChanges) {
         emitAppEvent(APP_EVENTS.POST_INBOX_UPDATED);
         emitAppEvent(APP_EVENTS.SYNC_COMPLETED, { source: 'post' });
+    }
+    if (hasContactSyncUpdates) {
+        emitAppEvent(APP_EVENTS.CONTACTS_UPDATED);
     }
     if (res.newWotHandshakes > 0 || (res.importedWotLists ?? 0) > 0) {
         emitAppEvent(APP_EVENTS.WOT_UPDATED);

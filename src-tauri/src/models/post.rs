@@ -269,6 +269,8 @@ pub struct FrontendPostSyncResult {
     pub new_message_threads: usize,
     pub new_thread_messages: usize,
     #[serde(default)]
+    pub updated_contact_syncs: usize,
+    #[serde(default)]
     pub new_tolerance_payments: usize,
     #[serde(default)]
     pub new_non_contact_payments: usize,

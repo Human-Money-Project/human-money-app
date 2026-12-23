@@ -228,6 +228,7 @@ pub async fn save_public_sync(
     .await?;
     if enabled {
         state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+            post: true,
             sync_backup: true,
             ..Default::default()
         });

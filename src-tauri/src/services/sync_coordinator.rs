@@ -1032,6 +1032,7 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                                 || res.new_payment_requests > 0
                                 || res.new_message_threads > 0
                                 || res.new_thread_messages > 0
+                                || res.updated_contact_syncs > 0
                                 || res.new_unsupported_messages > 0;
                             had_activity = has_critical_changes || has_deferred_changes;
                             log::debug!(

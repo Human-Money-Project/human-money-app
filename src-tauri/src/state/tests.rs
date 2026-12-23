@@ -579,6 +579,51 @@ fn test_merge_contact_syncs_unprobed_distinct_write_urls() {
 }
 
 #[test]
+fn test_merge_contact_syncs_preserves_local_health_and_revocation_metadata() {
+    let incoming_active = FrontendSyncDescriptor {
+        write_url: "https://sync-a.example.com/sync.php".to_string(),
+        read_url: "https://sync-a.example.com/d".to_string(),
+        slot_id: Some("slot_new".to_string()),
+        drop_pub: "pub_a".to_string(),
+        status: "active".to_string(),
+        ..Default::default()
+    };
+    let incoming_unverified = FrontendSyncDescriptor {
+        status: "unverified".to_string(),
+        ..incoming_active.clone()
+    };
+    let existing_revoked = FrontendSyncDescriptor {
+        write_url: "https://sync-a.example.com/sync.php".to_string(),
+        read_url: "https://sync-a.example.com/d".to_string(),
+        slot_id: Some("slot_new".to_string()),
+        drop_pub: "pub_a".to_string(),
+        last_seen_at: Some(1_760_000_100),
+        last_probed_at: Some(1_760_000_200),
+        last_error_at: Some(1_760_000_300),
+        fail_count: 2,
+        status: "revoked".to_string(),
+        sunset_at: Some(1_760_999_999),
+        revocation_reason: Some("moved".to_string()),
+        ..Default::default()
+    };
+
+    for incoming in [incoming_active, incoming_unverified] {
+        let merged = super::merge_contact_syncs(
+            std::slice::from_ref(&existing_revoked),
+            std::slice::from_ref(&incoming),
+        );
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].status, "revoked");
+        assert_eq!(merged[0].last_seen_at, Some(1_760_000_100));
+        assert_eq!(merged[0].last_probed_at, Some(1_760_000_200));
+        assert_eq!(merged[0].last_error_at, Some(1_760_000_300));
+        assert_eq!(merged[0].fail_count, 2);
+        assert_eq!(merged[0].sunset_at, Some(1_760_999_999));
+        assert_eq!(merged[0].revocation_reason.as_deref(), Some("moved"));
+    }
+}
+
+#[test]
 fn test_apply_revocation_notice_to_address_book_grace_and_inplace_replace() {
     use std::collections::HashMap;
     let old_pub = "aa".repeat(32);

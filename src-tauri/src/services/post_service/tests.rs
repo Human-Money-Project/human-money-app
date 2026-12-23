@@ -8703,3 +8703,1076 @@ fn todo_0118_sent_sign_request_cache_roundtrip_and_channel_validation() {
     // Isolated per voucher_id
     assert!(super::get_sent_sign_requests_impl("voucher-other", &alice_state).unwrap().is_empty());
 }
+
+fn store_own_private_sync_admin(
+    state: &AppState,
+    server: &MockSyncServer,
+    drop_pub: &str,
+    pw: &str,
+) {
+    let write_url = format!("{}/sync.php", server.base_url);
+    let read_url = format!("{}/{}", server.base_url, server.data_dir);
+    let mut s = state.service.lock().unwrap();
+    let admin = crate::state::StoredSyncAdmin {
+        descriptor: humoco_market::DropDescriptor {
+            write_url,
+            read_url,
+            drop_pub: drop_pub.to_string(),
+            slot_id: None,
+        },
+        sync_index: 0,
+        data_dir: server.data_dir.clone(),
+        max_members: 50,
+        max_total_storage_mb: 100,
+        max_user_storage_mb: 10,
+        policies: std::collections::BTreeMap::new(),
+        allow: Vec::new(),
+        last_members_hash: std::collections::BTreeMap::new(),
+        revocation: None,
+        relocation: None,
+    };
+    crate::state::save_store(&mut s, crate::state::STORE_SYNC_ADMIN, &Some(admin), Some(pw))
+        .unwrap();
+}
+
+fn import_signed_wot_edge(
+    host_state: &AppState,
+    issuer_state: &AppState,
+    target_did: &str,
+    trust_level: u8,
+    pw: &str,
+) {
+    let (issuer_sk, issuer_did) = {
+        let s = issuer_state.service.lock().unwrap();
+        s.with_wallet_and_identity(|_, id| (id.signing_key.clone(), id.user_id.clone()))
+            .unwrap()
+    };
+    let jwt = build_signed_wot_list_for_peer(&issuer_sk, &issuer_did, target_did, trust_level);
+    let can_issuer = crate::state::canonicalize_did(&issuer_did).unwrap();
+    let now = crate::sync_client::current_unix_timestamp();
+    let mut s = host_state.service.lock().unwrap();
+    let mut reg = host_state.get_or_load_wot_register(&mut s, Some(pw)).unwrap();
+    reg.import_sync_package(
+        &humoco_wot::WotSyncPackage {
+            format_version: 1,
+            lists: vec![jwt],
+            server_equivocations: Vec::new(),
+            hmnn_server_equivocations: Vec::new(),
+        },
+        Some(&can_issuer),
+        now,
+    )
+    .unwrap();
+    host_state.save_wot_register(&mut s, &reg, Some(pw)).unwrap();
+}
+
+#[tokio::test]
+async fn postbox_update_first_postbox_updates_contact_and_enables_return_delivery() {
+    let dir = TempDirGuard(temp_test_dir("pbupd_first_postbox"));
+    let pw = "pw-pbupd-1";
+    let mut alice_svc = setup_test_app(&dir.0.join("alice"), "Alice", ALICE_PHRASE, pw);
+    let mut bob_svc = setup_test_app(&dir.0.join("bob"), "Bob", BOB_PHRASE, pw);
+    alice_svc.unlock_session(pw, 3600).unwrap();
+    bob_svc.unlock_session(pw, 3600).unwrap();
+    let alice_state = create_test_state(alice_svc);
+    let bob_state = create_test_state(bob_svc);
+    let alice_did = wallet_user_id(&alice_state);
+    let bob_did = wallet_user_id(&bob_state);
+
+    let server_a = MockSyncServer::start("d-alice".to_string(), ADMIN_A.to_string()).await;
+    let server_b = MockSyncServer::start("d-bob".to_string(), ADMIN_B.to_string()).await;
+    let (alice_write, alice_saved) = setup_test_sync(&server_a, DROP_PUB_A, pw, &alice_state).await;
+    let alice_sync_desc =
+        make_sync_desc(&alice_write, &server_a, DROP_PUB_A, &alice_saved.access_pubkey);
+
+    // Alice saves Bob WITHOUT any postbox URL; Bob already knows Alice's server_a.
+    save_test_contact(&alice_state, &bob_did, "Bob", Some(1), vec![], pw);
+    // Alice syncs once so her post_acl on server_a includes Bob's personal DH ticket.
+    let alice_init = sync_post_channels_impl(None, None, None, Some(pw.to_string()), &alice_state)
+        .await
+        .unwrap();
+    assert!(alice_init.errors.is_empty(), "alice init errors: {:?}", alice_init.errors);
+    save_test_contact(
+        &bob_state,
+        &alice_did,
+        "Alice",
+        Some(1),
+        vec![alice_sync_desc],
+        pw,
+    );
+
+    // Baseline: Alice cannot send to Bob yet (no recipient address).
+    let baseline_err = start_message_thread_via_post_impl(
+        bob_did.clone(),
+        FrontendThreadContext::Direct,
+        "Hello before postbox".to_string(),
+        vec![],
+        Some(pw.to_string()),
+        &alice_state,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(baseline_err.code, "error.post.recipientUnreachable");
+    assert!(
+        baseline_err.message.contains("error.sync.noRecipientAddress"),
+        "expected noRecipientAddress before Bob has a postbox, got {}",
+        baseline_err.message
+    );
+
+    // Bob configures his FIRST postbox (server_b) and runs normal post sync (single gatekeeper).
+    let (bob_write, bob_saved) = setup_test_sync(&server_b, DROP_PUB_B, pw, &bob_state).await;
+    let bob_sync = sync_post_channels_impl(None, None, None, Some(pw.to_string()), &bob_state)
+        .await
+        .unwrap();
+    assert!(
+        bob_sync.uploaded_to >= 1,
+        "Bob must flush silent postbox_update_v1 to Alice's server_a"
+    );
+
+    // Alice polls her inbox: receives Bob's update silently (zero popups/handshakes).
+    let alice_sync = sync_post_channels_impl(None, None, None, Some(pw.to_string()), &alice_state)
+        .await
+        .unwrap();
+    assert_eq!(alice_sync.updated_contact_syncs, 1);
+    assert_eq!(alice_sync.new_wot_handshakes, 0);
+    assert_eq!(alice_sync.new_message_threads, 0);
+    assert_eq!(alice_sync.new_thread_messages, 0);
+    assert_eq!(alice_sync.new_unsupported_messages, 0);
+
+    // Alice's address book now carries Bob's server_b WITH a valid 64-hex slot_id.
+    let bob_entry = {
+        let mut s = alice_state.service.lock().unwrap();
+        alice_state
+            .load_contacts(&mut s, Some(pw))
+            .unwrap()
+            .into_iter()
+            .find(|c| c.did == bob_did)
+            .unwrap()
+    };
+    assert_eq!(bob_entry.syncs.len(), 1);
+    assert_eq!(
+        normalize_sync_url(&bob_entry.syncs[0].write_url),
+        normalize_sync_url(&bob_write)
+    );
+    assert_eq!(
+        bob_entry.syncs[0].slot_id.as_deref(),
+        Some(bob_saved.access_pubkey.as_str())
+    );
+
+    // Return delivery Alice -> Bob now succeeds via server_b (ACL was uploaded before announce).
+    let msg_thread = start_message_thread_via_post_impl(
+        bob_did.clone(),
+        FrontendThreadContext::Direct,
+        "Welcome online!".to_string(),
+        vec![],
+        Some(pw.to_string()),
+        &alice_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(msg_thread.counterparty_did, bob_did);
+
+    let bob_recv = sync_post_channels_impl(None, None, None, Some(pw.to_string()), &bob_state)
+        .await
+        .unwrap();
+    assert_eq!(bob_recv.new_message_threads, 1);
+}
+
+#[tokio::test]
+async fn postbox_update_private_own_server_reply_drops_include_slot_id() {
+    let dir = TempDirGuard(temp_test_dir("pbupd_private_slot"));
+    let pw = "pw-pbupd-priv";
+    let mut alice_svc = setup_test_app(&dir.0.join("alice"), "Alice", ALICE_PHRASE, pw);
+    let mut bob_svc = setup_test_app(&dir.0.join("bob"), "Bob", BOB_PHRASE, pw);
+    alice_svc.unlock_session(pw, 3600).unwrap();
+    bob_svc.unlock_session(pw, 3600).unwrap();
+    let alice_state = create_test_state(alice_svc);
+    let bob_state = create_test_state(bob_svc);
+    let alice_did = wallet_user_id(&alice_state);
+    let bob_did = wallet_user_id(&bob_state);
+
+    let server_a = MockSyncServer::start("d-alice".to_string(), ADMIN_A.to_string()).await;
+    let server_b = MockSyncServer::start("d-bob".to_string(), ADMIN_B.to_string()).await;
+    let (alice_write, alice_saved) = setup_test_sync(&server_a, DROP_PUB_A, pw, &alice_state).await;
+    let alice_sync_desc =
+        make_sync_desc(&alice_write, &server_a, DROP_PUB_A, &alice_saved.access_pubkey);
+
+    // Bob uses a private/own server whose stored descriptor has slot_id == None.
+    store_own_private_sync_admin(&bob_state, &server_b, DROP_PUB_B, pw);
+    let expected_bob_slot = {
+        let mut s = bob_state.service.lock().unwrap();
+        let ctx = crate::services::common::SyncIdentityContext::from_service(&mut s, Some(pw))
+            .unwrap();
+        let desc = humoco_market::DropDescriptor {
+            write_url: format!("{}/sync.php", server_b.base_url),
+            read_url: format!("{}/{}", server_b.base_url, server_b.data_dir),
+            drop_pub: DROP_PUB_B.to_string(),
+            slot_id: None,
+        };
+        crate::services::common::DropChannelSigner::from_identity(&ctx, &desc)
+            .derive_slot_pubkey()
+            .unwrap()
+    };
+
+    // Assert Knot 1 invariant directly: collect_own_reply_syncs always resolves private slot_id.
+    {
+        let mut s = bob_state.service.lock().unwrap();
+        let ctx = crate::services::common::SyncIdentityContext::from_service(&mut s, Some(pw))
+            .unwrap();
+        let policy = bob_state
+            .get_or_load_security_policy(&mut s, Some(pw))
+            .unwrap();
+        let own =
+            crate::services::common::load_active_own_sync_descriptor(&bob_state, &mut s, Some(pw));
+        let replies = super::collect_own_reply_syncs(&ctx, &policy, own.as_ref());
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            replies[0].slot_id.as_deref(),
+            Some(expected_bob_slot.as_str()),
+            "private own server reply_drops must include derived 64-hex slot_id"
+        );
+    }
+
+    // Alice knows Bob without syncs; Bob sends initial WoT handshake.
+    save_test_contact(&alice_state, &bob_did, "Bob", Some(1), vec![], pw);
+    let alice_init = sync_post_channels_impl(None, None, None, Some(pw.to_string()), &alice_state)
+        .await
+        .unwrap();
+    assert!(alice_init.errors.is_empty(), "alice init errors: {:?}", alice_init.errors);
+    save_test_contact(
+        &bob_state,
+        &alice_did,
+        "Alice",
+        Some(1),
+        vec![alice_sync_desc],
+        pw,
+    );
+    let hs_res = send_wot_handshake_via_post_impl(
+        alice_did.clone(),
+        1,
+        false,
+        Some(pw.to_string()),
+        &bob_state,
+    )
+    .await
+    .unwrap();
+    assert!(hs_res.recipient_deposited_to >= 1);
+
+    // Alice processes Bob's handshake and learns Bob's private server WITH derived slot_id.
+    let alice_poll = sync_post_channels_impl(None, None, None, Some(pw.to_string()), &alice_state)
+        .await
+        .unwrap();
+    assert_eq!(alice_poll.updated_contact_syncs, 1);
+
+    let bob_in_alice = {
+        let mut s = alice_state.service.lock().unwrap();
+        alice_state
+            .load_contacts(&mut s, Some(pw))
+            .unwrap()
+            .into_iter()
+            .find(|c| c.did == bob_did)
+            .unwrap()
+    };
+    assert_eq!(bob_in_alice.syncs.len(), 1);
+    assert_eq!(
+        bob_in_alice.syncs[0].slot_id.as_deref(),
+        Some(expected_bob_slot.as_str())
+    );
+}
+
+#[tokio::test]
+async fn postbox_update_per_contact_dedup_new_contact_acl_gate_and_move() {
+    let dir = TempDirGuard(temp_test_dir("pbupd_dedup_acl_move"));
+    let pw = "pw-pbupd-dedup";
+    let mut alice_svc = setup_test_app(&dir.0.join("alice"), "Alice", ALICE_PHRASE, pw);
+    let mut bob_svc = setup_test_app(&dir.0.join("bob"), "Bob", BOB_PHRASE, pw);
+    let mut charlie_svc = setup_test_app(
+        &dir.0.join("charlie"),
+        "Charlie",
+        crate::test_support::CHARLIE_PHRASE,
+        pw,
+    );
+    alice_svc.unlock_session(pw, 3600).unwrap();
+    bob_svc.unlock_session(pw, 3600).unwrap();
+    charlie_svc.unlock_session(pw, 3600).unwrap();
+    let alice_state = create_test_state(alice_svc);
+    let bob_state = create_test_state(bob_svc);
+    let charlie_state = create_test_state(charlie_svc);
+    let alice_did = wallet_user_id(&alice_state);
+    let bob_did = wallet_user_id(&bob_state);
+    let charlie_did = wallet_user_id(&charlie_state);
+
+    let server_a = MockSyncServer::start("d-alice".to_string(), ADMIN_A.to_string()).await;
+    let server_b = MockSyncServer::start("d-bob".to_string(), ADMIN_B.to_string()).await;
+    let server_c = MockSyncServer::start(
+        "d-charlie".to_string(),
+        "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3".to_string(),
+    )
+    .await;
+    let (alice_write, alice_saved) = setup_test_sync(&server_a, DROP_PUB_A, pw, &alice_state).await;
+    let (charlie_write, charlie_saved) =
+        setup_test_sync(&server_c, "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3", pw, &charlie_state).await;
+    let alice_desc =
+        make_sync_desc(&alice_write, &server_a, DROP_PUB_A, &alice_saved.access_pubkey);
+    let charlie_desc = make_sync_desc(
+        &charlie_write,
+        &server_c,
+        "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        &charlie_saved.access_pubkey,
+    );
+
+    save_test_contact(&alice_state, &bob_did, "Bob", Some(1), vec![], pw);
+    let alice_init = sync_post_channels_impl(None, None, None, Some(pw.to_string()), &alice_state)
+        .await
+        .unwrap();
+    assert!(alice_init.errors.is_empty(), "alice init errors: {:?}", alice_init.errors);
+    save_test_contact(&charlie_state, &bob_did, "Bob", Some(1), vec![], pw);
+    let charlie_init =
+        sync_post_channels_impl(None, None, None, Some(pw.to_string()), &charlie_state)
+            .await
+            .unwrap();
+    assert!(charlie_init.errors.is_empty(), "charlie init errors: {:?}", charlie_init.errors);
+    save_test_contact(&bob_state, &alice_did, "Alice", Some(1), vec![alice_desc], pw);
+
+    let (_bob_write, _bob_saved) = setup_test_sync(&server_b, DROP_PUB_B, pw, &bob_state).await;
+    {
+        let session = bob_state.begin_session_op().unwrap();
+        let signing_ctx =
+            super::load_post_signing_context_for_session(&bob_state, &session, Some(pw)).unwrap();
+        let mut ps = load_post_state(&bob_state, Some(pw)).unwrap();
+        let empty_cache = crate::state::StoredPostPollCache::default();
+        let enq = super::postbox_update::reconcile_own_postbox_announcements(
+            &bob_state,
+            &session,
+            &signing_ctx,
+            &empty_cache,
+            &mut ps,
+            crate::sync_client::current_unix_timestamp(),
+            Some(pw),
+        );
+        assert_eq!(enq, 0, "must not announce endpoint before its post_acl is confirmed");
+        assert!(ps.announced_own_syncs_hash_by_did.is_empty());
+    }
+
+    // 2. Normal sync uploads ACL, announces once to Alice, and flushes.
+    let r1 = sync_post_channels_impl(None, None, None, Some(pw.to_string()), &bob_state)
+        .await
+        .unwrap();
+    assert_eq!(r1.uploaded_to, 1);
+
+    // Second sync with unchanged endpoints must enqueue 0 new updates (no noise).
+    let r2 = sync_post_channels_impl(None, None, None, Some(pw.to_string()), &bob_state)
+        .await
+        .unwrap();
+    assert_eq!(r2.uploaded_to, 0);
+
+    // 3. Adding a NEW contact (trust_level: None) while Bob already has a postbox MUST still notify Charlie.
+    save_test_contact(
+        &bob_state,
+        &charlie_did,
+        "Charlie",
+        None,
+        vec![charlie_desc],
+        pw,
+    );
+    let r3 = sync_post_channels_impl(None, None, None, Some(pw.to_string()), &bob_state)
+        .await
+        .unwrap();
+    assert_eq!(
+        r3.uploaded_to, 1,
+        "new contact without trust_level must receive exactly 1 postbox update"
+    );
+
+    // 4. Replacing unsent pbupd- on endpoint change: two rapid calls before flush leave only 1 entry for Alice.
+    let now = crate::sync_client::current_unix_timestamp();
+    let session = bob_state.begin_session_op().unwrap();
+    let signing_ctx =
+        super::load_post_signing_context_for_session(&bob_state, &session, Some(pw)).unwrap();
+    let mut ps = load_post_state(&bob_state, Some(pw)).unwrap();
+    let mut poll_cache = {
+        let mut s = bob_state.service.lock().unwrap();
+        super::load_post_poll_cache_with_service(&mut s, Some(pw)).unwrap()
+    };
+    let norm_c = normalize_sync_url(&charlie_write);
+    poll_cache
+        .post_acl_hash_by_write_url
+        .insert(norm_c, "hash-c".to_string());
+    let mut ctx_moved = super::PostSigningContext {
+        identity: signing_ctx.identity.clone(),
+        sync_ctx: crate::services::common::SyncIdentityContext {
+            my_did: signing_ctx.sync_ctx.my_did.clone(),
+            my_ed_sk: signing_ctx.sync_ctx.my_ed_sk.clone(),
+            master_seed: signing_ctx.sync_ctx.master_seed,
+        },
+        own_reply_syncs: vec![make_sync_desc(
+            &charlie_write,
+            &server_c,
+            "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            &charlie_saved.access_pubkey,
+        )],
+    };
+    super::postbox_update::reconcile_own_postbox_announcements(
+        &bob_state,
+        &session,
+        &ctx_moved,
+        &poll_cache,
+        &mut ps,
+        now + 1,
+        Some(pw),
+    );
+    ctx_moved.own_reply_syncs[0].write_url = format!("{}/moved/sync.php", server_c.base_url);
+    poll_cache.post_acl_hash_by_write_url.insert(
+        normalize_sync_url(&ctx_moved.own_reply_syncs[0].write_url),
+        "hash-c2".to_string(),
+    );
+    super::postbox_update::reconcile_own_postbox_announcements(
+        &bob_state,
+        &session,
+        &ctx_moved,
+        &poll_cache,
+        &mut ps,
+        now + 2,
+        Some(pw),
+    );
+    let alice_pbupds = ps
+        .outbox_entries
+        .iter()
+        .filter(|e| {
+            are_dids_equal(&e.recipient_did, &alice_did)
+                && e.msg_id
+                    .starts_with(super::postbox_update::POSTBOX_UPDATE_DIRECT_PREFIX)
+        })
+        .count();
+    assert_eq!(
+        alice_pbupds, 1,
+        "newer unsent pbupd- must replace older unsent pbupd- for the same recipient"
+    );
+}
+
+#[tokio::test]
+async fn postbox_update_move_puts_newer_endpoint_first() {
+    let dir = TempDirGuard(temp_test_dir("pbupd_move_first"));
+    let pw = "pw-pbupd-move";
+    let mut alice_svc = setup_test_app(&dir.0.join("alice"), "Alice", ALICE_PHRASE, pw);
+    let mut bob_svc = setup_test_app(&dir.0.join("bob"), "Bob", BOB_PHRASE, pw);
+    alice_svc.unlock_session(pw, 3600).unwrap();
+    bob_svc.unlock_session(pw, 3600).unwrap();
+    let alice_state = create_test_state(alice_svc);
+    let bob_state = create_test_state(bob_svc);
+    let alice_did = wallet_user_id(&alice_state);
+    let bob_did = wallet_user_id(&bob_state);
+
+    let old_desc = FrontendSyncDescriptor {
+        write_url: "https://old-bob.example/sync.php".to_string(),
+        read_url: "https://old-bob.example/d".to_string(),
+        slot_id: Some(crate::test_support::test_ed25519_pub_hex(0x21)),
+        drop_pub: crate::test_support::test_ed25519_pub_hex(0x2b),
+        status: "active".to_string(),
+        ..Default::default()
+    };
+    save_test_contact(&alice_state, &bob_did, "Bob", Some(1), vec![old_desc], pw);
+
+    let now_move = crate::sync_client::current_unix_timestamp();
+    let (bob_sk, bob_did_real) = {
+        let s = bob_state.service.lock().unwrap();
+        s.with_wallet_and_identity(|_, id| (id.signing_key.clone(), id.user_id.clone()))
+            .unwrap()
+    };
+    let moved_notice = humoco_market::sign_postbox_notice(
+        &bob_did_real,
+        &bob_sk,
+        vec![humoco_market::DropDescriptor {
+            write_url: "https://new-bob.example/sync.php".to_string(),
+            read_url: "https://new-bob.example/d".to_string(),
+            drop_pub: crate::test_support::test_ed25519_pub_hex(0x2b),
+            slot_id: Some(crate::test_support::test_ed25519_pub_hex(0x22)),
+        }],
+        now_move,
+        now_move + 3600,
+    )
+    .unwrap();
+    let payload_bytes = serde_json::to_vec(&humoco_market::PostboxUpdateEnvelope {
+        relayed: false,
+        notice: moved_notice,
+    })
+    .unwrap();
+    let env = humoco_market::PostEnvelope::new_signed(
+        &bob_sk,
+        &bob_did_real,
+        &human_money_core::crypto::get_pubkey_from_user_id(&alice_did).unwrap(),
+        "pbupd-move-test".to_string(),
+        now_move,
+        vec![],
+        None,
+        payload_bytes.clone(),
+    )
+    .unwrap();
+    let session_a = alice_state.begin_session_op().unwrap();
+    let signing_a =
+        super::load_post_signing_context_for_session(&alice_state, &session_a, Some(pw)).unwrap();
+    let mut ps_a = load_post_state(&alice_state, Some(pw)).unwrap();
+    let mut stats = super::handlers::PostDispatchStats::default();
+    let ctx = super::handlers::PostEnvelopeContext {
+        state: &alice_state,
+        session: &session_a,
+        app: None,
+        extra_standards: None,
+        password: Some(pw),
+        my_identity: &signing_a.identity,
+        my_ed_sk: &signing_a.sync_ctx.my_ed_sk,
+        own_reply_syncs: &signing_a.own_reply_syncs,
+        sender_did: &bob_did_real,
+        envelope: &env,
+        tag16: &[7u8; 16],
+        decrypted_bytes: &payload_bytes,
+        now_secs: now_move,
+    };
+    assert_eq!(
+        super::postbox_update::handle_postbox_update(&ctx, &mut ps_a, &mut stats),
+        super::handlers::PostDispatchOutcome::Handled
+    );
+    assert_eq!(stats.updated_contact_syncs, 1);
+    let bob_after = {
+        let mut s = alice_state.service.lock().unwrap();
+        alice_state
+            .load_contacts(&mut s, Some(pw))
+            .unwrap()
+            .into_iter()
+            .find(|c| c.did == bob_did)
+            .unwrap()
+    };
+    assert_eq!(
+        normalize_sync_url(&bob_after.syncs[0].write_url),
+        "https://new-bob.example/sync.php",
+        "newer postbox endpoint must move to syncs[0]"
+    );
+}
+
+#[tokio::test]
+async fn postbox_update_triangle_1hop_relay_mutual_wot() {
+    let dir = TempDirGuard(temp_test_dir("pbupd_triangle_relay"));
+    let pw = "pw-pbupd-tri";
+    let mut alice_svc = setup_test_app(&dir.0.join("alice"), "Alice", ALICE_PHRASE, pw);
+    let mut bob_svc = setup_test_app(&dir.0.join("bob"), "Bob", BOB_PHRASE, pw);
+    let mut charlie_svc = setup_test_app(
+        &dir.0.join("charlie"),
+        "Charlie",
+        crate::test_support::CHARLIE_PHRASE,
+        pw,
+    );
+    alice_svc.unlock_session(pw, 3600).unwrap();
+    bob_svc.unlock_session(pw, 3600).unwrap();
+    charlie_svc.unlock_session(pw, 3600).unwrap();
+    let alice_state = create_test_state(alice_svc);
+    let bob_state = create_test_state(bob_svc);
+    let charlie_state = create_test_state(charlie_svc);
+    let alice_did = wallet_user_id(&alice_state);
+    let bob_did = wallet_user_id(&bob_state);
+    let charlie_did = wallet_user_id(&charlie_state);
+
+    let server_a = MockSyncServer::start("d-alice".to_string(), ADMIN_A.to_string()).await;
+    let server_b = MockSyncServer::start("d-bob".to_string(), ADMIN_B.to_string()).await;
+    let drop_c = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
+    let server_c = MockSyncServer::start("d-charlie".to_string(), drop_c.to_string()).await;
+    let (alice_write, alice_saved) = setup_test_sync(&server_a, DROP_PUB_A, pw, &alice_state).await;
+    let (charlie_write, charlie_saved) =
+        setup_test_sync(&server_c, drop_c, pw, &charlie_state).await;
+    let alice_desc =
+        make_sync_desc(&alice_write, &server_a, DROP_PUB_A, &alice_saved.access_pubkey);
+    let charlie_desc =
+        make_sync_desc(&charlie_write, &server_c, drop_c, &charlie_saved.access_pubkey);
+
+    // Upload initial post_acls for Alice and Charlie before cross-linking syncs.
+    save_test_contact(&alice_state, &bob_did, "Bob", Some(1), vec![], pw);
+    save_test_contact(&alice_state, &charlie_did, "Charlie", Some(1), vec![], pw);
+    save_test_contact(&charlie_state, &alice_did, "Alice", Some(1), vec![], pw);
+    save_test_contact(&charlie_state, &bob_did, "Bob", Some(1), vec![], pw);
+
+    // Mutual WoT in Charlie's register: Alice -> Bob AND Bob -> Alice.
+    // Bob also trusts Alice locally (without knowing Alice's postbox URL), so Bob's post_acl accepts Alice.
+    save_test_contact(&bob_state, &alice_did, "Alice", Some(2), vec![], pw);
+    import_signed_wot_edge(&charlie_state, &alice_state, &bob_did, 2, pw);
+    import_signed_wot_edge(&charlie_state, &bob_state, &alice_did, 2, pw);
+
+    let alice_init = sync_post_channels_impl(None, None, None, Some(pw.to_string()), &alice_state)
+        .await
+        .unwrap();
+    assert!(alice_init.errors.is_empty(), "alice init errors: {:?}", alice_init.errors);
+    let charlie_init =
+        sync_post_channels_impl(None, None, None, Some(pw.to_string()), &charlie_state)
+            .await
+            .unwrap();
+    assert!(charlie_init.errors.is_empty(), "charlie init errors: {:?}", charlie_init.errors);
+
+    // Now link Alice<->Charlie postboxes (already ACL-ready), while Bob knows ONLY Charlie.
+    save_test_contact(
+        &alice_state,
+        &charlie_did,
+        "Charlie",
+        Some(1),
+        vec![charlie_desc.clone()],
+        pw,
+    );
+    save_test_contact(&bob_state, &charlie_did, "Charlie", Some(1), vec![charlie_desc], pw);
+    save_test_contact(&charlie_state, &alice_did, "Alice", Some(1), vec![alice_desc], pw);
+
+    // Let Alice and Charlie exchange their own direct postbox notices first, so the
+    // subsequent relay check isolates Bob's 1-hop relayed notice cleanly.
+    let charlie_warmup =
+        sync_post_channels_impl(None, None, None, Some(pw.to_string()), &charlie_state)
+            .await
+            .unwrap();
+    assert_eq!(charlie_warmup.uploaded_to, 1);
+    let alice_warmup =
+        sync_post_channels_impl(None, None, None, Some(pw.to_string()), &alice_state)
+            .await
+            .unwrap();
+    assert_eq!(alice_warmup.uploaded_to, 1);
+    let charlie_after_alice =
+        sync_post_channels_impl(None, None, None, Some(pw.to_string()), &charlie_state)
+            .await
+            .unwrap();
+    assert_eq!(charlie_after_alice.uploaded_to, 0);
+
+    // Bob sets up server_b and sends direct notice ONLY to Charlie.
+    let (bob_write, bob_saved) = setup_test_sync(&server_b, DROP_PUB_B, pw, &bob_state).await;
+    let bob_sync = sync_post_channels_impl(None, None, None, Some(pw.to_string()), &bob_state)
+        .await
+        .unwrap();
+    assert_eq!(bob_sync.uploaded_to, 1);
+
+    // Charlie receives Bob's direct notice (relayed=false), updates Bob, AND relays 1-hop to Alice!
+    let charlie_sync =
+        sync_post_channels_impl(None, None, None, Some(pw.to_string()), &charlie_state)
+            .await
+            .unwrap();
+    assert_eq!(charlie_sync.updated_contact_syncs, 1);
+    assert_eq!(
+        charlie_sync.uploaded_to, 1,
+        "Charlie must relay Bob's notice to mutually trusted Alice"
+    );
+
+    // Alice receives the relayed notice (relayed=true), updates Bob, and MUST NOT re-relay!
+    let alice_sync = sync_post_channels_impl(None, None, None, Some(pw.to_string()), &alice_state)
+        .await
+        .unwrap();
+    assert_eq!(alice_sync.updated_contact_syncs, 1);
+    assert_eq!(alice_sync.new_wot_handshakes, 0);
+    assert_eq!(alice_sync.uploaded_to, 0, "Alice must NEVER re-relay a relayed notice");
+
+    let bob_in_alice = {
+        let mut s = alice_state.service.lock().unwrap();
+        alice_state
+            .load_contacts(&mut s, Some(pw))
+            .unwrap()
+            .into_iter()
+            .find(|c| c.did == bob_did)
+            .unwrap()
+    };
+    assert_eq!(bob_in_alice.syncs.len(), 1);
+    assert_eq!(
+        normalize_sync_url(&bob_in_alice.syncs[0].write_url),
+        normalize_sync_url(&bob_write)
+    );
+    assert_eq!(
+        bob_in_alice.syncs[0].slot_id.as_deref(),
+        Some(bob_saved.access_pubkey.as_str())
+    );
+
+    // End-to-end proof: Alice -> Bob message now arrives on Bob's server_b!
+    let send_thread = start_message_thread_via_post_impl(
+        bob_did.clone(),
+        FrontendThreadContext::Direct,
+        "Found you via Charlie!".to_string(),
+        vec![],
+        Some(pw.to_string()),
+        &alice_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(send_thread.counterparty_did, bob_did);
+    let bob_recv = sync_post_channels_impl(None, None, None, Some(pw.to_string()), &bob_state)
+        .await
+        .unwrap();
+    assert_eq!(bob_recv.new_message_threads, 1);
+}
+
+#[tokio::test]
+async fn postbox_update_triangle_one_way_wot_does_not_relay() {
+    let dir = TempDirGuard(temp_test_dir("pbupd_oneway_privacy"));
+    let pw = "pw-pbupd-priv-tri";
+    let mut alice_svc = setup_test_app(&dir.0.join("alice"), "Alice", ALICE_PHRASE, pw);
+    let mut bob_svc = setup_test_app(&dir.0.join("bob"), "Bob", BOB_PHRASE, pw);
+    let mut charlie_svc = setup_test_app(
+        &dir.0.join("charlie"),
+        "Charlie",
+        crate::test_support::CHARLIE_PHRASE,
+        pw,
+    );
+    alice_svc.unlock_session(pw, 3600).unwrap();
+    bob_svc.unlock_session(pw, 3600).unwrap();
+    charlie_svc.unlock_session(pw, 3600).unwrap();
+    let alice_state = create_test_state(alice_svc);
+    let bob_state = create_test_state(bob_svc);
+    let charlie_state = create_test_state(charlie_svc);
+    let alice_did = wallet_user_id(&alice_state);
+    let bob_did = wallet_user_id(&bob_state);
+    let charlie_did = wallet_user_id(&charlie_state);
+
+    let server_a = MockSyncServer::start("d-alice".to_string(), ADMIN_A.to_string()).await;
+    let server_b = MockSyncServer::start("d-bob".to_string(), ADMIN_B.to_string()).await;
+    let drop_c = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
+    let server_c = MockSyncServer::start("d-charlie".to_string(), drop_c.to_string()).await;
+    let (alice_write, alice_saved) = setup_test_sync(&server_a, DROP_PUB_A, pw, &alice_state).await;
+    let (charlie_write, charlie_saved) =
+        setup_test_sync(&server_c, drop_c, pw, &charlie_state).await;
+    let alice_desc =
+        make_sync_desc(&alice_write, &server_a, DROP_PUB_A, &alice_saved.access_pubkey);
+    let charlie_desc =
+        make_sync_desc(&charlie_write, &server_c, drop_c, &charlie_saved.access_pubkey);
+
+    // Upload initial post_acls for Alice and Charlie before linking their sync URLs.
+    save_test_contact(&alice_state, &bob_did, "Bob", Some(1), vec![], pw);
+    save_test_contact(&charlie_state, &alice_did, "Alice", Some(1), vec![], pw);
+    save_test_contact(&charlie_state, &bob_did, "Bob", Some(1), vec![], pw);
+
+    // One-way WoT ONLY: Alice -> Bob, but Bob does NOT trust Alice!
+    import_signed_wot_edge(&charlie_state, &alice_state, &bob_did, 2, pw);
+
+    let alice_init = sync_post_channels_impl(None, None, None, Some(pw.to_string()), &alice_state)
+        .await
+        .unwrap();
+    assert!(alice_init.errors.is_empty(), "alice init errors: {:?}", alice_init.errors);
+    let charlie_init =
+        sync_post_channels_impl(None, None, None, Some(pw.to_string()), &charlie_state)
+            .await
+            .unwrap();
+    assert!(charlie_init.errors.is_empty(), "charlie init errors: {:?}", charlie_init.errors);
+
+    save_test_contact(&bob_state, &charlie_did, "Charlie", Some(1), vec![charlie_desc], pw);
+    save_test_contact(&charlie_state, &alice_did, "Alice", Some(1), vec![alice_desc], pw);
+
+    let (bob_oneway_write, _bob_oneway_saved) =
+        setup_test_sync(&server_b, DROP_PUB_B, pw, &bob_state).await;
+    assert!(!bob_oneway_write.is_empty());
+    let bob_sync = sync_post_channels_impl(None, None, None, Some(pw.to_string()), &bob_state)
+        .await
+        .unwrap();
+    assert_eq!(bob_sync.uploaded_to, 1);
+
+    let charlie_sync =
+        sync_post_channels_impl(None, None, None, Some(pw.to_string()), &charlie_state)
+            .await
+            .unwrap();
+    assert_eq!(charlie_sync.updated_contact_syncs, 1);
+    assert_eq!(
+        charlie_sync.uploaded_to, 0,
+        "Charlie MUST NOT relay Bob's address when WoT trust is only one-way"
+    );
+    let charlie_ps = load_post_state(&charlie_state, Some(pw)).unwrap();
+    assert!(
+        charlie_ps.outbox_entries.iter().all(|e| {
+            !e.msg_id
+                .starts_with(super::postbox_update::POSTBOX_UPDATE_RELAY_PREFIX)
+        }),
+        "Charlie MUST NOT enqueue any pbrel- relay entry for one-way WoT"
+    );
+    assert!(
+        server_a
+            .post_boxes
+            .lock()
+            .unwrap()
+            .values()
+            .all(Vec::is_empty),
+        "Alice's postbox MUST receive nothing from Charlie for one-way WoT"
+    );
+
+    let alice_sync = sync_post_channels_impl(None, None, None, Some(pw.to_string()), &alice_state)
+        .await
+        .unwrap();
+    assert_eq!(alice_sync.updated_contact_syncs, 0);
+}
+
+#[tokio::test]
+async fn postbox_update_rejects_stranger_and_tampered_sig() {
+    let dir = TempDirGuard(temp_test_dir("pbupd_sec_stranger_sig"));
+    let pw = "pw-pbupd-sec1";
+    let mut alice_svc = setup_test_app(&dir.0.join("alice"), "Alice", ALICE_PHRASE, pw);
+    let mut bob_svc = setup_test_app(&dir.0.join("bob"), "Bob", BOB_PHRASE, pw);
+    let mut charlie_svc = setup_test_app(
+        &dir.0.join("charlie"),
+        "Charlie",
+        crate::test_support::CHARLIE_PHRASE,
+        pw,
+    );
+    alice_svc.unlock_session(pw, 3600).unwrap();
+    bob_svc.unlock_session(pw, 3600).unwrap();
+    charlie_svc.unlock_session(pw, 3600).unwrap();
+    let alice_state = create_test_state(alice_svc);
+    let bob_state = create_test_state(bob_svc);
+    let charlie_state = create_test_state(charlie_svc);
+    let alice_did = wallet_user_id(&alice_state);
+    let bob_did = wallet_user_id(&bob_state);
+    let charlie_did = wallet_user_id(&charlie_state);
+
+    let bob_sk = bob_state
+        .service
+        .lock()
+        .unwrap()
+        .with_wallet_and_identity(|_, id| id.signing_key.clone())
+        .unwrap();
+    let charlie_sk = charlie_state
+        .service
+        .lock()
+        .unwrap()
+        .with_wallet_and_identity(|_, id| id.signing_key.clone())
+        .unwrap();
+    let alice_pk = human_money_core::crypto::get_pubkey_from_user_id(&alice_did).unwrap();
+
+    save_test_contact(&alice_state, &bob_did, "Bob", Some(1), vec![], pw);
+    save_test_contact(&alice_state, &charlie_did, "Charlie", Some(1), vec![], pw);
+
+    let now = crate::sync_client::current_unix_timestamp();
+    let valid_drop = humoco_market::DropDescriptor {
+        write_url: "https://bob.example/sync.php".to_string(),
+        read_url: "https://bob.example/d".to_string(),
+        drop_pub: DROP_PUB_B.to_string(),
+        slot_id: Some(hex::encode([0x22u8; 32])),
+    };
+    let good_notice = humoco_market::sign_postbox_notice(
+        &bob_did,
+        &bob_sk,
+        vec![valid_drop],
+        now,
+        now + 3600,
+    )
+    .unwrap();
+    let good_bytes = serde_json::to_vec(&humoco_market::PostboxUpdateEnvelope {
+        relayed: true,
+        notice: good_notice.clone(),
+    })
+    .unwrap();
+    let env = humoco_market::PostEnvelope::new_signed(
+        &charlie_sk,
+        &charlie_did,
+        &alice_pk,
+        "pbrel-test-1".to_string(),
+        now,
+        vec![],
+        None,
+        good_bytes.clone(),
+    )
+    .unwrap();
+    let session_a = alice_state.begin_session_op().unwrap();
+    let signing_a =
+        super::load_post_signing_context_for_session(&alice_state, &session_a, Some(pw)).unwrap();
+    let mut ps_a = load_post_state(&alice_state, Some(pw)).unwrap();
+    let mut baseline_a = ps_a.clone();
+    let payload_type = human_money_core::models::secure_container::PayloadType::Generic(
+        humoco_market::PAYLOAD_POSTBOX_UPDATE_V1.to_string(),
+    );
+
+    let mut stats_stranger = super::handlers::PostDispatchStats::default();
+    let mut discard_cache = Vec::new();
+    let mut discard_dirty = false;
+    let stranger_ctx = super::handlers::PostEnvelopeContext {
+        state: &alice_state,
+        session: &session_a,
+        app: None,
+        extra_standards: None,
+        password: Some(pw),
+        my_identity: &signing_a.identity,
+        my_ed_sk: &signing_a.sync_ctx.my_ed_sk,
+        own_reply_syncs: &signing_a.own_reply_syncs,
+        sender_did: &charlie_did,
+        envelope: &env,
+        tag16: &[1u8; 16],
+        decrypted_bytes: &good_bytes,
+        now_secs: now,
+    };
+    let out_stranger = super::handlers::dispatch_post_payload_with_routing(
+        &stranger_ctx,
+        &payload_type,
+        super::handlers::SenderTrustClass::UnknownStranger,
+        "",
+        true,
+        &mut ps_a,
+        &mut baseline_a,
+        &mut stats_stranger,
+        &mut discard_cache,
+        &mut discard_dirty,
+    )
+    .await;
+    assert_eq!(
+        out_stranger,
+        super::handlers::PostDispatchOutcome::DiscardedAndAck
+    );
+    assert_eq!(stats_stranger.updated_contact_syncs, 0);
+
+    let mut bad_notice = good_notice;
+    bad_notice.drops[0].write_url = "https://evil.example/sync.php".to_string();
+    let bad_bytes = serde_json::to_vec(&humoco_market::PostboxUpdateEnvelope {
+        relayed: true,
+        notice: bad_notice,
+    })
+    .unwrap();
+    let mut stats_bad = super::handlers::PostDispatchStats::default();
+    let bad_ctx = super::handlers::PostEnvelopeContext {
+        decrypted_bytes: &bad_bytes,
+        ..stranger_ctx
+    };
+    assert_eq!(
+        super::postbox_update::handle_postbox_update(&bad_ctx, &mut ps_a, &mut stats_bad),
+        super::handlers::PostDispatchOutcome::Handled
+    );
+    assert_eq!(stats_bad.updated_contact_syncs, 0);
+    assert!(ps_a.accepted_postbox_notice_at_by_did.is_empty());
+}
+
+#[tokio::test]
+async fn postbox_update_rejects_duplicate_and_stale_replay() {
+    let dir = TempDirGuard(temp_test_dir("pbupd_sec_replay"));
+    let pw = "pw-pbupd-replay";
+    let mut alice_svc = setup_test_app(&dir.0.join("alice"), "Alice", ALICE_PHRASE, pw);
+    let mut bob_svc = setup_test_app(&dir.0.join("bob"), "Bob", BOB_PHRASE, pw);
+    let mut charlie_svc = setup_test_app(
+        &dir.0.join("charlie"),
+        "Charlie",
+        crate::test_support::CHARLIE_PHRASE,
+        pw,
+    );
+    alice_svc.unlock_session(pw, 3600).unwrap();
+    bob_svc.unlock_session(pw, 3600).unwrap();
+    charlie_svc.unlock_session(pw, 3600).unwrap();
+    let alice_state = create_test_state(alice_svc);
+    let bob_state = create_test_state(bob_svc);
+    let charlie_state = create_test_state(charlie_svc);
+    let alice_did = wallet_user_id(&alice_state);
+    let bob_did = wallet_user_id(&bob_state);
+    let charlie_did = wallet_user_id(&charlie_state);
+
+    let bob_sk = bob_state
+        .service
+        .lock()
+        .unwrap()
+        .with_wallet_and_identity(|_, id| id.signing_key.clone())
+        .unwrap();
+    let charlie_sk = charlie_state
+        .service
+        .lock()
+        .unwrap()
+        .with_wallet_and_identity(|_, id| id.signing_key.clone())
+        .unwrap();
+    let alice_pk = human_money_core::crypto::get_pubkey_from_user_id(&alice_did).unwrap();
+
+    save_test_contact(&alice_state, &bob_did, "Bob", Some(1), vec![], pw);
+    save_test_contact(&alice_state, &charlie_did, "Charlie", Some(1), vec![], pw);
+
+    let now = crate::sync_client::current_unix_timestamp();
+    let good_notice = humoco_market::sign_postbox_notice(
+        &bob_did,
+        &bob_sk,
+        vec![humoco_market::DropDescriptor {
+            write_url: "https://bob.example/sync.php".to_string(),
+            read_url: "https://bob.example/d".to_string(),
+            drop_pub: DROP_PUB_B.to_string(),
+            slot_id: Some(hex::encode([0x22u8; 32])),
+        }],
+        now,
+        now + 3600,
+    )
+    .unwrap();
+    let good_bytes = serde_json::to_vec(&humoco_market::PostboxUpdateEnvelope {
+        relayed: true,
+        notice: good_notice,
+    })
+    .unwrap();
+    let env = humoco_market::PostEnvelope::new_signed(
+        &charlie_sk,
+        &charlie_did,
+        &alice_pk,
+        "pbrel-test-replay".to_string(),
+        now,
+        vec![],
+        None,
+        good_bytes.clone(),
+    )
+    .unwrap();
+    let session_a = alice_state.begin_session_op().unwrap();
+    let signing_a =
+        super::load_post_signing_context_for_session(&alice_state, &session_a, Some(pw)).unwrap();
+    let mut ps_a = load_post_state(&alice_state, Some(pw)).unwrap();
+    let ctx = super::handlers::PostEnvelopeContext {
+        state: &alice_state,
+        session: &session_a,
+        app: None,
+        extra_standards: None,
+        password: Some(pw),
+        my_identity: &signing_a.identity,
+        my_ed_sk: &signing_a.sync_ctx.my_ed_sk,
+        own_reply_syncs: &signing_a.own_reply_syncs,
+        sender_did: &charlie_did,
+        envelope: &env,
+        tag16: &[2u8; 16],
+        decrypted_bytes: &good_bytes,
+        now_secs: now,
+    };
+
+    let mut stats_ok = super::handlers::PostDispatchStats::default();
+    assert_eq!(
+        super::postbox_update::handle_postbox_update(&ctx, &mut ps_a, &mut stats_ok),
+        super::handlers::PostDispatchOutcome::Handled
+    );
+    assert_eq!(stats_ok.updated_contact_syncs, 1);
+
+    let mut stats_dup = super::handlers::PostDispatchStats::default();
+    assert_eq!(
+        super::postbox_update::handle_postbox_update(&ctx, &mut ps_a, &mut stats_dup),
+        super::handlers::PostDispatchOutcome::Handled
+    );
+    assert_eq!(stats_dup.updated_contact_syncs, 0);
+
+    let older_notice = humoco_market::sign_postbox_notice(
+        &bob_did,
+        &bob_sk,
+        vec![humoco_market::DropDescriptor {
+            write_url: "https://old-bob.example/sync.php".to_string(),
+            read_url: "https://old-bob.example/d".to_string(),
+            drop_pub: DROP_PUB_B.to_string(),
+            slot_id: Some(hex::encode([0x22u8; 32])),
+        }],
+        now - 10,
+        now + 3600,
+    )
+    .unwrap();
+    let older_bytes = serde_json::to_vec(&humoco_market::PostboxUpdateEnvelope {
+        relayed: true,
+        notice: older_notice,
+    })
+    .unwrap();
+    let mut stats_old = super::handlers::PostDispatchStats::default();
+    let old_ctx = super::handlers::PostEnvelopeContext {
+        decrypted_bytes: &older_bytes,
+        ..ctx
+    };
+    assert_eq!(
+        super::postbox_update::handle_postbox_update(&old_ctx, &mut ps_a, &mut stats_old),
+        super::handlers::PostDispatchOutcome::Handled
+    );
+    assert_eq!(stats_old.updated_contact_syncs, 0);
+
+    let bob_in_alice = {
+        let mut s = alice_state.service.lock().unwrap();
+        alice_state
+            .load_contacts(&mut s, Some(pw))
+            .unwrap()
+            .into_iter()
+            .find(|c| c.did == bob_did)
+            .unwrap()
+    };
+    assert_eq!(bob_in_alice.syncs.len(), 1);
+    assert_eq!(
+        normalize_sync_url(&bob_in_alice.syncs[0].write_url),
+        "https://bob.example/sync.php"
+    );
+}

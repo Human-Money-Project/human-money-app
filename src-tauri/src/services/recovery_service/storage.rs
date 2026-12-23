@@ -14,7 +14,7 @@ use crate::models::{FrontendError, RecoveryOwnerState};
 use crate::services::{
     common::collect_backup_sync_targets_with_service,
     post_service::{
-        collect_own_reply_syncs_with_own, flush_post_slots_impl, merge_post_state_with_service,
+        collect_own_reply_syncs, flush_post_slots_impl, merge_post_state_with_service,
         save_post_state_with_service,
     },
 };
@@ -283,7 +283,7 @@ pub async fn enqueue_guardian_locator_updates_if_configured(
         return Ok(0);
     };
 
-    let Some((candidate_descriptors, security_policy, own_sync_fe)) =
+    let Some((candidate_descriptors, sync_ctx, security_policy, own_sync_fe)) =
         state.with_session(session, |service| {
             let descriptors = collect_backup_sync_targets_with_service(
                 state,
@@ -291,18 +291,21 @@ pub async fn enqueue_guardian_locator_updates_if_configured(
                 password,
                 Some(humoco_market::MAX_CARD_DROPS),
             )?;
+            let sync_ctx = crate::services::common::SyncIdentityContext::from_service(
+                service, password,
+            )?;
             let policy = state
                 .get_or_load_security_policy(service, password)
                 .map_err(FrontendError::from)?;
             let own =
                 crate::services::common::load_active_own_sync_descriptor(state, service, password);
-            Ok((descriptors, policy, own))
+            Ok((descriptors, sync_ctx, policy, own))
         })?
     else {
         return Ok(0);
     };
     let reply_drops: Vec<DropDescriptor> =
-        collect_own_reply_syncs_with_own(&security_policy, own_sync_fe.as_ref())
+        collect_own_reply_syncs(&sync_ctx, &security_policy, own_sync_fe.as_ref())
             .into_iter()
             .map(Into::into)
             .collect();

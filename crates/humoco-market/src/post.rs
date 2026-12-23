@@ -44,10 +44,15 @@ const _: () = assert!(
 );
 
 pub const PAYLOAD_POST_RECEIPT_V1: &str = "post_delivery_receipt_v1";
+pub const PAYLOAD_POSTBOX_UPDATE_V1: &str = "postbox_update_v1";
 pub const PAYLOAD_MESSAGE_THREAD_START_V1: &str = "message_thread_start_v1";
 pub const PAYLOAD_MESSAGE_THREAD_REPLY_V1: &str = "message_thread_reply_v1";
 pub const PAYLOAD_PAYMENT_REQUEST_V1: &str = "humoco-payment-request-v1";
 pub const PAYLOAD_RESOLUTION_ENDORSEMENT_V1: &str = "resolution_endorsement_v1";
+pub const POSTBOX_NOTICE_SIG_DOMAIN: &[u8] = b"HUMOCO_POSTBOX_NOTICE_V1\0";
+pub const MAX_POSTBOX_UPDATE_JSON_BYTES: usize = 4 * 1024;
+pub const MAX_POSTBOX_NOTICE_FUTURE_SKEW_SECS: u64 = 300;
+pub const POSTBOX_NOTICE_TTL_SECS: u64 = POST_TTL_SECS;
 pub const MAX_RESOLUTION_ENDORSEMENT_JSON_BYTES: usize = 8 * 1024;
 pub const MAX_PAYMENT_REQUEST_WOT_JWT_BYTES: usize = 48_000;
 const MAX_PAYMENT_REQUEST_TEXT_CHARS: usize = 120;
@@ -1184,6 +1189,160 @@ pub fn validate_payment_request_post_payload(
     Ok(())
 }
 
+/// Self-signed postbox endpoint card authored by `owner_did` so direct contacts and 1-hop
+/// mutual-WoT friends can forward it unchanged without forgery risk.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SignedPostboxNotice {
+    pub owner_did: String,
+    pub drops: Vec<DropDescriptor>,
+    pub updated_at: u64,
+    pub valid_until: u64,
+    pub sig_b64: String,
+}
+
+/// Wire payload for `postbox_update_v1` (shared by direct updates and 1-hop friend relays).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct PostboxUpdateEnvelope {
+    pub relayed: bool,
+    pub notice: SignedPostboxNotice,
+}
+
+fn push_len_prefixed(buf: &mut Vec<u8>, bytes: &[u8]) {
+    buf.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    buf.extend_from_slice(bytes);
+}
+
+fn postbox_notice_signing_bytes(
+    owner_did: &str,
+    drops: &[DropDescriptor],
+    updated_at: u64,
+    valid_until: u64,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(256);
+    out.extend_from_slice(POSTBOX_NOTICE_SIG_DOMAIN);
+    push_len_prefixed(&mut out, owner_did.as_bytes());
+    out.extend_from_slice(&updated_at.to_le_bytes());
+    out.extend_from_slice(&valid_until.to_le_bytes());
+    out.extend_from_slice(&(drops.len() as u32).to_le_bytes());
+    for d in drops {
+        push_len_prefixed(&mut out, d.write_url.as_bytes());
+        push_len_prefixed(&mut out, d.read_url.as_bytes());
+        push_len_prefixed(&mut out, d.drop_pub.as_bytes());
+        push_len_prefixed(&mut out, d.slot_id.as_deref().unwrap_or("").as_bytes());
+    }
+    out
+}
+
+fn validate_postbox_notice_fields(notice: &SignedPostboxNotice) -> Result<VerifyingKey, MarketError> {
+    let owner = ValidatedUserId::parse(&notice.owner_did)
+        .map_err(|e| MarketError::Validation(format!("Invalid postbox notice owner_did: {}", e)))?;
+    if notice.drops.is_empty() || notice.drops.len() > crate::model::MAX_CARD_DROPS {
+        return Err(MarketError::Validation(format!(
+            "Postbox notice must contain 1..={} drops, got {}",
+            crate::model::MAX_CARD_DROPS,
+            notice.drops.len()
+        )));
+    }
+    for d in &notice.drops {
+        if d.write_url.trim().is_empty() || d.read_url.trim().is_empty() {
+            return Err(MarketError::Validation(
+                "Postbox notice drop URLs must be non-empty".to_string(),
+            ));
+        }
+        crate::parse_ed25519_pubkey_hex64(&d.drop_pub).map_err(|e| {
+            MarketError::Validation(format!("Invalid postbox notice drop_pub: {}", e))
+        })?;
+        let slot_id = d
+            .slot_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                MarketError::Validation("Postbox notice drop must include slot_id".to_string())
+            })?;
+        crate::parse_ed25519_pubkey_hex64(slot_id).map_err(|e| {
+            MarketError::Validation(format!("Invalid postbox notice slot_id: {}", e))
+        })?;
+    }
+    if notice.updated_at == 0 || notice.valid_until <= notice.updated_at {
+        return Err(MarketError::Validation(
+            "Postbox notice timestamps must satisfy 0 < updated_at < valid_until".to_string(),
+        ));
+    }
+    if notice.valid_until > notice.updated_at.saturating_add(POSTBOX_NOTICE_TTL_SECS) {
+        return Err(MarketError::Validation(
+            "Postbox notice validity window exceeds maximum TTL".to_string(),
+        ));
+    }
+    Ok(*owner.public_key())
+}
+
+/// Signs a `SignedPostboxNotice` with `owner_sk` after validating key ownership and drop bounds.
+pub fn sign_postbox_notice(
+    owner_did: &str,
+    owner_sk: &SigningKey,
+    drops: Vec<DropDescriptor>,
+    updated_at: u64,
+    valid_until: u64,
+) -> Result<SignedPostboxNotice, MarketError> {
+    let mut notice = SignedPostboxNotice {
+        owner_did: owner_did.to_string(),
+        drops,
+        updated_at,
+        valid_until,
+        sig_b64: String::new(),
+    };
+    let owner_pk = validate_postbox_notice_fields(&notice)?;
+    if owner_sk.verifying_key() != owner_pk {
+        return Err(MarketError::Crypto(
+            "Signing key does not match postbox notice owner_did".to_string(),
+        ));
+    }
+    let msg = postbox_notice_signing_bytes(
+        &notice.owner_did,
+        &notice.drops,
+        notice.updated_at,
+        notice.valid_until,
+    );
+    let sig = owner_sk.sign(&msg);
+    notice.sig_b64 = URL_SAFE_NO_PAD.encode(sig.to_bytes());
+    Ok(notice)
+}
+
+/// Validates structure, freshness window (bounded future skew + non-expired TTL), and Ed25519
+/// signature of a `SignedPostboxNotice`.
+pub fn validate_and_verify_postbox_notice(
+    notice: &SignedPostboxNotice,
+    now_secs: u64,
+) -> Result<(), MarketError> {
+    let owner_pk = validate_postbox_notice_fields(notice)?;
+    if notice.updated_at > now_secs.saturating_add(MAX_POSTBOX_NOTICE_FUTURE_SKEW_SECS) {
+        return Err(MarketError::Validation(
+            "Postbox notice updated_at exceeds future clock skew limit".to_string(),
+        ));
+    }
+    if notice.valid_until <= now_secs {
+        return Err(MarketError::Validation(
+            "Postbox notice has expired".to_string(),
+        ));
+    }
+    let sig_bytes = URL_SAFE_NO_PAD
+        .decode(notice.sig_b64.as_bytes())
+        .map_err(|_| MarketError::Crypto("Invalid postbox notice signature encoding".to_string()))?;
+    let sig_arr: [u8; 64] = sig_bytes
+        .try_into()
+        .map_err(|_| MarketError::Crypto("Postbox notice signature must be 64 bytes".to_string()))?;
+    let sig = Signature::from_bytes(&sig_arr);
+    let msg = postbox_notice_signing_bytes(
+        &notice.owner_did,
+        &notice.drops,
+        notice.updated_at,
+        notice.valid_until,
+    );
+    owner_pk
+        .verify_strict(&msg, &sig)
+        .map_err(|_| MarketError::Crypto("Postbox notice signature verification failed".to_string()))
+}
+
 #[cfg(test)]
 mod payment_request_tests {
     use super::*;
@@ -1261,5 +1420,70 @@ mod payment_request_tests {
         let decoded: PostBoxEntry =
             serde_json::from_str(&json).expect("deserialize PostBoxEntry");
         assert_eq!(decoded, entry);
+    }
+
+    #[test]
+    fn signed_postbox_notice_enforces_sig_slot_id_and_time_bounds() {
+        let sk = SigningKey::from_bytes(&[0x42u8; 32]);
+        let wrong_sk = SigningKey::from_bytes(&[0x43u8; 32]);
+        let did = create_user_id(&sk.verifying_key()).expect("create did");
+        let drop_pub = hex::encode([0x11u8; 32]);
+        let slot_id = hex::encode([0x22u8; 32]);
+        let now = 1_760_000_000u64;
+        let drops = vec![DropDescriptor {
+            write_url: "https://post.example/sync.php".to_string(),
+            read_url: "https://post.example/d".to_string(),
+            drop_pub: drop_pub.clone(),
+            slot_id: Some(slot_id),
+        }];
+
+        // Positive baseline: valid signed notice passes
+        let notice =
+            sign_postbox_notice(&did, &sk, drops.clone(), now, now + POSTBOX_NOTICE_TTL_SECS)
+                .expect("sign valid notice");
+        validate_and_verify_postbox_notice(&notice, now).expect("valid notice must verify");
+
+        // Wrong signing key rejected
+        let wrong_err =
+            sign_postbox_notice(&did, &wrong_sk, drops.clone(), now, now + 3600).unwrap_err();
+        assert!(matches!(wrong_err, MarketError::Crypto(_)));
+
+        // Missing slot_id rejected
+        let no_slot = vec![DropDescriptor {
+            write_url: "https://post.example/sync.php".to_string(),
+            read_url: "https://post.example/d".to_string(),
+            drop_pub,
+            slot_id: None,
+        }];
+        let slot_err = sign_postbox_notice(&did, &sk, no_slot, now, now + 3600).unwrap_err();
+        assert!(matches!(slot_err, MarketError::Validation(_)));
+
+        // Tampered write_url breaks signature verification
+        let mut tampered = notice.clone();
+        tampered.drops[0].write_url = "https://evil.example/sync.php".to_string();
+        assert!(matches!(
+            validate_and_verify_postbox_notice(&tampered, now).unwrap_err(),
+            MarketError::Crypto(_)
+        ));
+
+        // Future skew > 300s rejected (prevents timestamp lockout)
+        let future = sign_postbox_notice(
+            &did,
+            &sk,
+            drops.clone(),
+            now + MAX_POSTBOX_NOTICE_FUTURE_SKEW_SECS + 1,
+            now + 7200,
+        )
+        .expect("sign future notice");
+        assert!(matches!(
+            validate_and_verify_postbox_notice(&future, now).unwrap_err(),
+            MarketError::Validation(_)
+        ));
+
+        // Expired valid_until rejected
+        assert!(matches!(
+            validate_and_verify_postbox_notice(&notice, now + POSTBOX_NOTICE_TTL_SECS).unwrap_err(),
+            MarketError::Validation(_)
+        ));
     }
 }

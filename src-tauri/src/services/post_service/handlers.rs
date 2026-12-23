@@ -65,6 +65,7 @@ pub(crate) struct PostDispatchStats {
     pub imported_wot_lists: usize,
     pub new_message_threads: usize,
     pub new_thread_messages: usize,
+    pub updated_contact_syncs: usize,
     pub new_tolerance_payments: usize,
     pub new_non_contact_payments: usize,
     pub new_unsupported_messages: usize,
@@ -197,10 +198,11 @@ pub(crate) async fn dispatch_post_payload_with_routing(
                         })
                     })
             }
-            // PaymentRequest, TrustAssertion, Guardian* only allowed from FullContact.
+            // PaymentRequest, TrustAssertion, PostboxUpdate, Guardian* only allowed from FullContact.
             PayloadType::TrustAssertion => false,
             PayloadType::Generic(ref s)
                 if s == PAYLOAD_PAYMENT_REQUEST_V1
+                    || s == humoco_market::PAYLOAD_POSTBOX_UPDATE_V1
                     || s == humoco_market::PAYLOAD_GUARDIAN_ASSIGN_V1
                     || s == humoco_market::PAYLOAD_GUARDIAN_ACK_V1
                     || s == humoco_market::PAYLOAD_GUARDIAN_LOCATOR_V1
@@ -244,6 +246,9 @@ pub(crate) async fn dispatch_post_payload_with_routing(
         PayloadType::TrustAssertion => as_outcome(handle_trust_assertion(ctx, post_state, stats)),
         PayloadType::Generic(ref s) if s == PAYLOAD_POST_RECEIPT_V1 => {
             as_outcome(handle_post_receipt(ctx, post_state, stats))
+        }
+        PayloadType::Generic(ref s) if s == humoco_market::PAYLOAD_POSTBOX_UPDATE_V1 => {
+            super::postbox_update::handle_postbox_update(ctx, post_state, stats)
         }
         PayloadType::Generic(ref s) if s == PAYLOAD_MESSAGE_THREAD_START_V1 => {
             handle_message_thread_start(ctx, post_state, stats);

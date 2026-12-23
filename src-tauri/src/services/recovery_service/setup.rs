@@ -16,7 +16,7 @@ use crate::services::{
     common::{
         are_dids_equal, collect_backup_sync_targets_with_service, load_active_own_sync_descriptor,
     },
-    post_service::{collect_own_reply_syncs_with_own, sync_post_channels_impl},
+    post_service::{collect_own_reply_syncs, sync_post_channels_impl},
 };
 use crate::state::AppState;
 
@@ -222,10 +222,14 @@ fn build_prepared_recovery_setup(
     let new_epoch = old_epoch + 1;
     let now_secs = crate::sync_client::current_unix_timestamp();
 
-    let (security_policy, own_sync_fe, backup_descriptors) = state.with_session_required(
+    let (sync_ctx, security_policy, own_sync_fe, backup_descriptors) = state.with_session_required(
         &snap.session,
         "Active wallet session changed during social recovery setup",
         |service| {
+            let sync_ctx = crate::services::common::SyncIdentityContext::from_service(
+                service,
+                Some(password),
+            )?;
             let sp = state
                 .get_or_load_security_policy(service, Some(password))
                 .map_err(FrontendError::from)?;
@@ -236,11 +240,11 @@ fn build_prepared_recovery_setup(
                 Some(password),
                 Some(humoco_market::MAX_CARD_DROPS),
             )?;
-            Ok((sp, own, bd))
+            Ok((sync_ctx, sp, own, bd))
         },
     )?;
     let reply_drops: Vec<DropDescriptor> =
-        collect_own_reply_syncs_with_own(&security_policy, own_sync_fe.as_ref())
+        collect_own_reply_syncs(&sync_ctx, &security_policy, own_sync_fe.as_ref())
             .into_iter()
             .map(Into::into)
             .collect();
@@ -531,19 +535,23 @@ pub async fn revoke_social_recovery_impl(
 
         let new_epoch = old_epoch + 1;
         let now_secs = crate::sync_client::current_unix_timestamp();
-        let (security_policy, own_sync_fe) = state.with_session_required(
+        let (sync_ctx, security_policy, own_sync_fe) = state.with_session_required(
             &session,
             "Active wallet session changed before recovery revocation could load policy",
             |service| {
+                let sync_ctx = crate::services::common::SyncIdentityContext::from_service(
+                    service,
+                    password.as_deref(),
+                )?;
                 let sp = state
                     .get_or_load_security_policy(service, password.as_deref())
                     .map_err(FrontendError::from)?;
                 let own = load_active_own_sync_descriptor(state, service, password.as_deref());
-                Ok((sp, own))
+                Ok((sync_ctx, sp, own))
             },
         )?;
         let reply_drops: Vec<DropDescriptor> =
-            collect_own_reply_syncs_with_own(&security_policy, own_sync_fe.as_ref())
+            collect_own_reply_syncs(&sync_ctx, &security_policy, own_sync_fe.as_ref())
                 .into_iter()
                 .map(Into::into)
                 .collect();

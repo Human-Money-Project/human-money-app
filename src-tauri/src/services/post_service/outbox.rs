@@ -2049,8 +2049,12 @@ pub(crate) async fn send_wot_handshake_via_post_with_session(
                     .map_err(FrontendError::from)?;
                 let own_sync_fe =
                     crate::services::common::load_active_own_sync_descriptor(state, service, pw);
-                let reply_syncs =
-                    super::collect_own_reply_syncs_with_own(&security_policy, own_sync_fe.as_ref());
+                let sync_ctx = SyncIdentityContext::from_service(service, pw)?;
+                let reply_syncs = super::collect_own_reply_syncs(
+                    &sync_ctx,
+                    &security_policy,
+                    own_sync_fe.as_ref(),
+                );
                 let now_secs = sync_client::current_unix_timestamp();
 
                 let assertion = WotHandshakeAssertion {

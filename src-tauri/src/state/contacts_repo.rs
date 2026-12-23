@@ -1425,12 +1425,35 @@ pub fn merge_contact_syncs(
             if target.slot_id.is_none() && d.slot_id.is_some() {
                 target.slot_id = d.slot_id.clone();
             }
-            if target.status == "unverified" && d.status != "unverified" {
-                target.status = d.status.clone();
+            // Preserve local health/probe/revocation metadata when merging incoming card/reply
+            // descriptors for an already-known URL (prevents resetting last_seen_at / revoked status).
+            if target.last_probed_at.is_none() && d.last_probed_at.is_some() {
                 target.last_probed_at = d.last_probed_at;
+            }
+            if target.last_seen_at.is_none() && d.last_seen_at.is_some() {
                 target.last_seen_at = d.last_seen_at;
+            }
+            if target.last_error_at.is_none() && d.last_error_at.is_some() {
                 target.last_error_at = d.last_error_at;
+            }
+            if target.fail_count == 0 && d.fail_count > 0 {
                 target.fail_count = d.fail_count;
+            }
+            let preserve_existing_status = (target.status == "unverified"
+                && d.status != "unverified")
+                || (matches!(d.status.as_str(), "deprecating" | "revoked" | "unreachable")
+                    && target.status == "active");
+            if preserve_existing_status {
+                target.status = d.status.clone();
+                if matches!(d.status.as_str(), "deprecating" | "revoked") {
+                    target.sunset_at = d.sunset_at.or(target.sunset_at);
+                    target.revocation_reason = d
+                        .revocation_reason
+                        .clone()
+                        .or_else(|| target.revocation_reason.clone());
+                    target.replacement =
+                        d.replacement.clone().or_else(|| target.replacement.clone());
+                }
             }
         } else if res.len() < humoco_market::MAX_CARD_DROPS {
             res.push(d.clone());
