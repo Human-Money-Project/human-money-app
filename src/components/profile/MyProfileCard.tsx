@@ -148,8 +148,8 @@ export const MyProfileCard: React.FC<MyProfileCardProps> = ({
     if (!effectiveProfile) {
         return (
             <div className="p-4 rounded-2xl bg-bg-app border border-theme-subtle space-y-3">
-                <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0 basis-[14rem] grow">
                         <UserAvatar
                             size={42}
                             pictureUrl={session?.userAvatarUrl}
@@ -237,8 +237,8 @@ export const MyProfileCard: React.FC<MyProfileCardProps> = ({
             } border border-theme-subtle space-y-4`}
             data-testid={effectiveProfile.published ? "my-published-card-summary" : "my-local-card-summary"}
         >
-            <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 min-w-0">
-                <div className="flex items-center gap-3.5 min-w-0 flex-1 w-full">
+            <div className="flex flex-wrap items-center justify-between gap-4 min-w-0">
+                <div className="flex items-center gap-3.5 min-w-0 basis-[22rem] grow">
                     <UserAvatar
                         size={48}
                         rounded="2xl"
@@ -251,14 +251,14 @@ export const MyProfileCard: React.FC<MyProfileCardProps> = ({
                                 {displayName}
                             </h4>
                             {effectiveProfile.published ? (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap shrink-0">
                                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                                     <span>
                                         {`${t("marketplace.publishedBadge", "Veröffentlicht")} · ${formatReachStepLabel(effectiveProfile.maxHops, t)}`}
                                     </span>
                                 </span>
                             ) : (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200 whitespace-nowrap shrink-0">
                                     <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
                                     <span>{t("marketplace.localDraftBadge", "Nur lokal")}</span>
                                 </span>
@@ -282,9 +282,9 @@ export const MyProfileCard: React.FC<MyProfileCardProps> = ({
                     </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
+                <div className="flex flex-wrap items-center gap-2 max-w-full">
                     <label
-                        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-theme-subtle cursor-pointer text-xs font-semibold text-theme-secondary select-none hover:border-theme-primary/40 transition-colors"
+                        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-theme-subtle cursor-pointer text-xs font-semibold text-theme-secondary select-none hover:border-theme-primary/40 transition-colors max-w-full"
                         title={t(
                             "marketplace.publishCardSwitchHint",
                             "Aus: Nur lokal auf diesem Gerät gespeichert. · An: Signiert, teilbar und gemäß Sichtbarkeit im Netzwerk auffindbar."
@@ -296,9 +296,9 @@ export const MyProfileCard: React.FC<MyProfileCardProps> = ({
                             disabled={isTogglingPublish}
                             onChange={handlePublishToggle}
                             data-testid="my-card-publish-checkbox"
-                            className="rounded accent-theme-primary w-4 h-4 cursor-pointer"
+                            className="rounded accent-theme-primary w-4 h-4 cursor-pointer shrink-0"
                         />
-                        <span>{t("marketplace.publishedToggle", "Veröffentlicht")}</span>
+                        <span className="min-w-0">{t("marketplace.publishedToggle", "Veröffentlicht")}</span>
                     </label>
 
                     <Button
