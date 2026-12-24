@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Offline release signing helper for Human Money App.
+# 0. Verifies CI provenance (build-info.json + SHA256SUMS.ci.txt) against all downloaded artifacts
+#    before touching any unsigned APK or signing the release manifest.
 # 1. If an *-unsigned.apk is present in --artifacts-dir, aligns it to 16 KB page boundaries
 #    (Android 15+), signs it with apksigner, verifies alignment & signature, and removes the
 #    unsigned APK so it cannot be hashed into SHA256SUMS.txt.
@@ -19,6 +21,10 @@ KS_PASS_ENV="HUMOCO_ANDROID_KEYSTORE_PASSWORD"
 KEY_PASS_ENV="HUMOCO_ANDROID_KEY_PASSWORD"
 SYNC_PHP_ZIP_SHA256=""
 SYNC_PHP_ZIP=""
+EXPECTED_TAG=""
+EXPECTED_VERSION=""
+EXPECTED_COMMIT=""
+EXPECTED_WORKFLOW=""
 
 usage() {
     cat <<'EOF'
@@ -37,6 +43,10 @@ Options:
   --ks-alias <alias>              Android keystore key alias (default: $HUMOCO_ANDROID_KEY_ALIAS)
   --ks-pass-env <ENV>             Env var holding Android keystore password (default: HUMOCO_ANDROID_KEYSTORE_PASSWORD)
   --key-pass-env <ENV>            Env var holding Android key password (default: HUMOCO_ANDROID_KEY_PASSWORD)
+  --expected-tag <tag>            Require build-info.json tag to match <tag>
+  --expected-version <semver>     Require build-info.json version to match <semver>
+  --expected-commit <40-hex>      Require build-info.json commit SHA to match <40-hex>
+  --expected-workflow <name>      Require build-info.json workflow name (default: Release Tauri App)
   -h, --help                      Show this help message
 EOF
 }
@@ -83,6 +93,22 @@ while [[ $# -gt 0 ]]; do
             KEY_PASS_ENV="${2:-}"
             shift 2
             ;;
+        --expected-tag)
+            EXPECTED_TAG="${2:-}"
+            shift 2
+            ;;
+        --expected-version)
+            EXPECTED_VERSION="${2:-}"
+            shift 2
+            ;;
+        --expected-commit)
+            EXPECTED_COMMIT="${2:-}"
+            shift 2
+            ;;
+        --expected-workflow)
+            EXPECTED_WORKFLOW="${2:-}"
+            shift 2
+            ;;
         -h|--help)
             usage
             exit 0
@@ -124,6 +150,25 @@ if [[ -z "${!MANIFEST_PW_ENV:-}" ]]; then
     echo "ERROR: Environment variable '${MANIFEST_PW_ENV}' is empty or unset." >&2
     exit 1
 fi
+
+# Step 0: Verify CI provenance (build-info.json + SHA256SUMS.ci.txt) before signing anything.
+PROVENANCE_ARGS=(
+    --artifacts-dir "$ARTIFACTS_DIR"
+    --draft "$DRAFT_JSON"
+)
+if [[ -n "$EXPECTED_TAG" ]]; then
+    PROVENANCE_ARGS+=(--expected-tag "$EXPECTED_TAG")
+fi
+if [[ -n "$EXPECTED_VERSION" ]]; then
+    PROVENANCE_ARGS+=(--expected-version "$EXPECTED_VERSION")
+fi
+if [[ -n "$EXPECTED_COMMIT" ]]; then
+    PROVENANCE_ARGS+=(--expected-commit "$EXPECTED_COMMIT")
+fi
+if [[ -n "$EXPECTED_WORKFLOW" ]]; then
+    PROVENANCE_ARGS+=(--expected-workflow "$EXPECTED_WORKFLOW")
+fi
+node "${SCRIPT_DIR}/release-manifest.mjs" verify-provenance "${PROVENANCE_ARGS[@]}"
 
 # Step 1: Align and sign all unsigned APKs if present (e.g. universal + fdroid).
 shopt -s nullglob
@@ -254,4 +299,4 @@ echo "  Checksums:   ${SUMS_OUT}"
 echo ""
 echo "Before publishing the GitHub Draft Release:"
 echo "  - Remove any *-unsigned.apk and humoco-release-manifest.draft.json assets from the draft."
-echo "  - Upload humoco-release-manifest.json, SHA256SUMS.txt, and (if signed offline) the signed .apk."
+echo "  - Upload humoco-release-manifest.json, SHA256SUMS.txt, and (if signed offline) the signed .apk file(s)."

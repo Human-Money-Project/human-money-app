@@ -70,6 +70,17 @@ tauri = { version = "~2.11", features = ["test"] }
 human_money_core = { path = "../../human-money-core", features = ["test-utils"] }
 sysinfo = "0.30"
 
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+opt-level = "z"
+# Keep default panic = "unwind" for CEL parsing catch_unwind defense-in-depth
+# in human-money-core/src/services/dynamic_policy_engine.rs.
+
+[profile.release.package.argon2]
+opt-level = 3
+
 [profile.dev]
 debug = 1
 

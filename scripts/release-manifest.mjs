@@ -6,7 +6,8 @@
  *   generate-key    --out <key.json> --key-id <release-v1|backup-v1> [--passphrase <pw> | --passphrase-env ENV] [--force]
  *   init-draft      --artifacts-dir <dir> --version <semver> --tag <tag> --out <draft.json> [--manifest-seq <n>] [--sync-version <semver>]
  *   sign-manifest   --key <key.json> --input <draft.json> --out <manifest.json> [--artifacts-dir <dir>] [--sums-out <SHA256SUMS.txt>] [--passphrase <pw> | --passphrase-env ENV]
- *   verify-manifest --manifest <manifest.json> --pubkey <64-hex> [--backup-pubkey <64-hex>]
+ *   verify-manifest   --manifest <manifest.json> --pubkey <64-hex> [--backup-pubkey <64-hex>]
+ *   verify-provenance --artifacts-dir <dir> [--draft <draft.json>] [--expected-tag <tag>] [--expected-version <semver>] [--expected-commit <40-hex>] [--expected-workflow <name>]
  */
 
 import crypto from 'node:crypto';
@@ -318,6 +319,207 @@ export function verifyReleaseManifest({ envelope, activePubkeyHex, backupPubkeyH
     return payload;
 }
 
+export const REQUIRED_SIBLING_REPOS = [
+    'human-money-core',
+    'humoco-proto',
+    'humoco-web-of-trust',
+    'human-money-postbox',
+];
+
+const CI_PROVENANCE_IGNORED_FILES = new Set([
+    'SHA256SUMS.ci.txt',
+    'SHA256SUMS.txt',
+    'humoco-release-manifest.draft.json',
+    'humoco-release-manifest.json',
+]);
+
+function assertRegularFile(filePath, label) {
+    let stat;
+    try {
+        stat = fs.lstatSync(filePath);
+    } catch {
+        throw new Error(`${label} not found: ${filePath}`);
+    }
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+        throw new Error(`${label} must be a regular file (not a symlink or directory): ${filePath}`);
+    }
+}
+
+export function parseSha256SumsText(text) {
+    const entries = new Map();
+    const lines = String(text || '').split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (!line) continue;
+        const match = /^([0-9a-f]{64})  (.+)$/.exec(line);
+        if (!match) {
+            throw new Error(`Malformed SHA256SUMS.ci.txt line ${i + 1}: '${line}'`);
+        }
+        const [, expectedSha, filename] = match;
+        if (
+            filename === '.' ||
+            filename === '..' ||
+            filename.includes('/') ||
+            filename.includes('\\') ||
+            filename.includes('\0')
+        ) {
+            throw new Error(`Invalid filename in SHA256SUMS.ci.txt line ${i + 1}: '${filename}'`);
+        }
+        if (entries.has(filename)) {
+            throw new Error(`Duplicate filename in SHA256SUMS.ci.txt: '${filename}'`);
+        }
+        entries.set(filename, expectedSha);
+    }
+    if (entries.size === 0) {
+        throw new Error('SHA256SUMS.ci.txt is empty.');
+    }
+    return entries;
+}
+
+export function verifyCiProvenance({
+    artifactsDir,
+    draftPath,
+    expectedTag,
+    expectedVersion,
+    expectedCommit,
+    expectedWorkflow = 'Release Tauri App',
+}) {
+    if (!artifactsDir) {
+        throw new Error('artifactsDir is required.');
+    }
+    const buildInfoPath = path.join(artifactsDir, 'build-info.json');
+    const ciSumsPath = path.join(artifactsDir, 'SHA256SUMS.ci.txt');
+    assertRegularFile(buildInfoPath, 'build-info.json');
+    assertRegularFile(ciSumsPath, 'SHA256SUMS.ci.txt');
+
+    let info;
+    try {
+        info = JSON.parse(fs.readFileSync(buildInfoPath, 'utf8'));
+    } catch (err) {
+        throw new Error(`Failed to parse build-info.json: ${err.message}`);
+    }
+    if (!info || typeof info !== 'object' || info.schema_version !== 1) {
+        throw new Error('build-info.json schema_version must equal 1.');
+    }
+    if (typeof info.tag !== 'string' || !info.tag.trim()) {
+        throw new Error('build-info.json tag is required.');
+    }
+    if (typeof info.version !== 'string' || !info.version.trim()) {
+        throw new Error('build-info.json version is required.');
+    }
+    if (info.tag.startsWith('draft-v')) {
+        if (info.tag !== `draft-v${info.version}`) {
+            throw new Error(`build-info.json tag '${info.tag}' does not match version '${info.version}'.`);
+        }
+    } else if (info.tag.startsWith('v') && info.tag !== `v${info.version}`) {
+        throw new Error(`build-info.json tag '${info.tag}' does not match version '${info.version}'.`);
+    }
+    if (!/^[0-9a-f]{40}$/i.test(String(info.commit || ''))) {
+        throw new Error(`build-info.json commit must be a 40-char hex SHA, got '${String(info.commit || '')}'.`);
+    }
+    if (typeof info.workflow !== 'string' || !info.workflow.trim()) {
+        throw new Error('build-info.json workflow is required.');
+    }
+    if (expectedWorkflow && info.workflow !== expectedWorkflow) {
+        throw new Error(`build-info.json workflow '${info.workflow}' does not match expected '${expectedWorkflow}'.`);
+    }
+    if (!/^[1-9][0-9]*$/.test(String(info.run_id ?? ''))) {
+        throw new Error(`build-info.json run_id must be a positive integer string, got '${String(info.run_id ?? '')}'.`);
+    }
+    if (!/^[1-9][0-9]*$/.test(String(info.run_attempt ?? ''))) {
+        throw new Error(
+            `build-info.json run_attempt must be a positive integer string, got '${String(info.run_attempt ?? '')}'.`,
+        );
+    }
+    if (info.event !== 'push' && info.event !== 'workflow_dispatch') {
+        throw new Error(`build-info.json event must be 'push' or 'workflow_dispatch', got '${String(info.event || '')}'.`);
+    }
+    if (info.missing_optional_platforms !== undefined && !Array.isArray(info.missing_optional_platforms)) {
+        throw new Error('build-info.json missing_optional_platforms must be an array when present.');
+    }
+    if (!info.sibling_refs || typeof info.sibling_refs !== 'object' || Array.isArray(info.sibling_refs)) {
+        throw new Error('build-info.json sibling_refs object is required.');
+    }
+    for (const repoName of REQUIRED_SIBLING_REPOS) {
+        const entry = info.sibling_refs[repoName];
+        if (!entry || typeof entry !== 'object') {
+            throw new Error(`build-info.json sibling_refs is missing '${repoName}'.`);
+        }
+        if (typeof entry.ref !== 'string' || !entry.ref.trim()) {
+            throw new Error(`build-info.json sibling_refs.${repoName}.ref is required.`);
+        }
+        if (!/^[0-9a-f]{40}$/i.test(String(entry.commit || ''))) {
+            throw new Error(
+                `build-info.json sibling_refs.${repoName}.commit must be a 40-char hex SHA, got '${String(entry.commit || '')}'.`,
+            );
+        }
+    }
+
+    if (expectedTag && info.tag !== expectedTag) {
+        throw new Error(`build-info.json tag '${info.tag}' does not match expected tag '${expectedTag}'.`);
+    }
+    if (expectedVersion && info.version !== expectedVersion) {
+        throw new Error(`build-info.json version '${info.version}' does not match expected version '${expectedVersion}'.`);
+    }
+    if (expectedCommit) {
+        if (!/^[0-9a-f]{40}$/i.test(expectedCommit)) {
+            throw new Error(`expectedCommit must be a 40-char hex SHA, got '${expectedCommit}'.`);
+        }
+        if (info.commit.toLowerCase() !== expectedCommit.toLowerCase()) {
+            throw new Error(`build-info.json commit '${info.commit}' does not match expected commit '${expectedCommit}'.`);
+        }
+    }
+
+    if (draftPath) {
+        assertRegularFile(draftPath, 'draft manifest');
+        const draft = JSON.parse(fs.readFileSync(draftPath, 'utf8'));
+        if (draft?.app?.version !== info.version) {
+            throw new Error(
+                `Draft manifest app.version '${String(draft?.app?.version || '')}' does not match build-info.json version '${info.version}'.`,
+            );
+        }
+        const releaseUrl = String(draft?.app?.release_url || '');
+        if (!releaseUrl.endsWith(`/releases/tag/${info.tag}`)) {
+            throw new Error(
+                `Draft manifest app.release_url '${releaseUrl}' does not match build-info.json tag '${info.tag}'.`,
+            );
+        }
+    }
+
+    const expectedSums = parseSha256SumsText(fs.readFileSync(ciSumsPath, 'utf8'));
+    if (!expectedSums.has('build-info.json')) {
+        throw new Error('SHA256SUMS.ci.txt must include build-info.json.');
+    }
+
+    for (const [filename, expectedSha] of expectedSums.entries()) {
+        const filePath = path.join(artifactsDir, filename);
+        assertRegularFile(filePath, `Artifact '${filename}' listed in SHA256SUMS.ci.txt`);
+        const actualSha = sha256File(filePath);
+        if (actualSha !== expectedSha) {
+            throw new Error(
+                `SHA-256 mismatch for '${filename}': SHA256SUMS.ci.txt expects ${expectedSha}, got ${actualSha}.`,
+            );
+        }
+    }
+
+    const dirEntries = fs.readdirSync(artifactsDir, { withFileTypes: true });
+    for (const dirent of dirEntries) {
+        if (CI_PROVENANCE_IGNORED_FILES.has(dirent.name) || dirent.name.endsWith('.idsig')) {
+            continue;
+        }
+        if (!expectedSums.has(dirent.name)) {
+            throw new Error(
+                `Unlisted file '${dirent.name}' found in artifacts directory (missing from SHA256SUMS.ci.txt).`,
+            );
+        }
+    }
+
+    return {
+        info,
+        verifiedFiles: [...expectedSums.keys()].sort(),
+    };
+}
+
 export function seedBytesToEd25519PrivateKey(seed32) {
     const pkcs8 = Buffer.concat([ED25519_PKCS8_PREFIX, Buffer.from(seed32)]);
     return crypto.createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' });
@@ -473,7 +675,29 @@ function main() {
         return;
     }
 
-    throw new Error('Usage: release-manifest.mjs <generate-key|init-draft|sign-manifest|verify-manifest> ...');
+    if (cmd === 'verify-provenance') {
+        if (!args['artifacts-dir']) {
+            throw new Error('--artifacts-dir is required.');
+        }
+        const { info, verifiedFiles } = verifyCiProvenance({
+            artifactsDir: args['artifacts-dir'],
+            draftPath: args.draft,
+            expectedTag: args['expected-tag'],
+            expectedVersion: args['expected-version'],
+            expectedCommit: args['expected-commit'],
+            expectedWorkflow: args['expected-workflow'],
+        });
+        console.log(
+            `Verified CI provenance: tag=${info.tag} version=${info.version} commit=${info.commit} run=${info.run_id}#${info.run_attempt} files=${verifiedFiles.length}`,
+        );
+        for (const repoName of REQUIRED_SIBLING_REPOS) {
+            const sib = info.sibling_refs[repoName];
+            console.log(`  sibling ${repoName}: ref=${sib.ref} commit=${sib.commit}`);
+        }
+        return;
+    }
+
+    throw new Error('Usage: release-manifest.mjs <generate-key|init-draft|sign-manifest|verify-manifest|verify-provenance> ...');
 }
 
 const isCliEntry = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

@@ -34,9 +34,22 @@ val hasReleaseSigning = !resolvedStoreFile.isNullOrBlank() &&
     !resolvedKeyPassword.isNullOrBlank() &&
     file(resolvedStoreFile).exists()
 
+val baseVersionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
+val abiVersionOffsets = mapOf(
+    "universal" to 0,
+    "arm" to 1,
+    "arm64" to 2,
+    "x86" to 3,
+    "x86_64" to 4,
+)
+
 android {
     compileSdk = 36
     namespace = "human.money.app"
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
     packaging {
         jniLibs {
             useLegacyPackaging = false
@@ -57,7 +70,7 @@ android {
         applicationId = "human.money.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
+        versionCode = baseVersionCode * 10
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
     buildTypes {
@@ -76,7 +89,8 @@ android {
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 *fileTree(".") { include("**/*.pro") }
                     .plus(getDefaultProguardFile("proguard-android-optimize.txt"))
@@ -89,6 +103,15 @@ android {
     }
     buildFeatures {
         buildConfig = true
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val offset = abiVersionOffsets[variant.flavorName] ?: 0
+        variant.outputs.forEach { output ->
+            output.versionCode.set(baseVersionCode * 10 + offset)
+        }
     }
 }
 

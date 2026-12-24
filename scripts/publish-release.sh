@@ -153,7 +153,7 @@ if [[ ! -f "$MANIFEST_KEY" ]]; then
     exit 1
 fi
 
-RELEASE_JSON="$(gh release view "$TAG" --repo "$REPO" --json isDraft,assets 2>/dev/null || true)"
+RELEASE_JSON="$(gh release view "$TAG" --repo "$REPO" --json isDraft,targetCommitish,assets 2>/dev/null || true)"
 if [[ -z "$RELEASE_JSON" ]]; then
     echo "ERROR: Draft release '${TAG}' not found in '${REPO}'." >&2
     exit 1
@@ -163,6 +163,11 @@ IS_DRAFT="$(printf '%s' "$RELEASE_JSON" | node -e "
   const fs = require('node:fs');
   const data = JSON.parse(fs.readFileSync(0, 'utf8'));
   console.log(String(data.isDraft));
+")"
+TARGET_COMMITISH="$(printf '%s' "$RELEASE_JSON" | node -e "
+  const fs = require('node:fs');
+  const data = JSON.parse(fs.readFileSync(0, 'utf8'));
+  console.log(String(data.targetCommitish || '').trim());
 ")"
 if [[ "$IS_DRAFT" != "true" ]]; then
     if [[ "$IS_DRAFT" == "false" ]]; then
@@ -188,6 +193,31 @@ TOTAL_ASSETS="${#ASSET_ROWS[@]}"
 if [[ "$TOTAL_ASSETS" -eq 0 ]]; then
     echo "ERROR: Draft release '${TAG}' contains no downloadable assets." >&2
     exit 1
+fi
+
+MISSING_PROVENANCE="$(printf '%s' "$RELEASE_JSON" | node -e "
+  const fs = require('node:fs');
+  const data = JSON.parse(fs.readFileSync(0, 'utf8'));
+  const names = new Set((data.assets || []).map((a) => String(a.name || '')));
+  const required = ['build-info.json', 'SHA256SUMS.ci.txt', 'humoco-release-manifest.draft.json'];
+  console.log(required.filter((n) => !names.has(n)).join(', '));
+")"
+if [[ -n "$MISSING_PROVENANCE" ]]; then
+    echo "ERROR: Draft '${TAG}' is missing required CI provenance/draft asset(s): ${MISSING_PROVENANCE}" >&2
+    exit 1
+fi
+
+EXPECTED_COMMIT=""
+if [[ "$TARGET_COMMITISH" =~ ^[0-9a-fA-F]{40}$ ]]; then
+    EXPECTED_COMMIT="$(printf '%s' "$TARGET_COMMITISH" | tr '[:upper:]' '[:lower:]')"
+fi
+LOCAL_TAG_COMMIT="$(git -C "$APP_DIR" rev-parse --verify --quiet "refs/tags/${TAG}^{commit}" 2>/dev/null || true)"
+if [[ -n "$LOCAL_TAG_COMMIT" && -n "$EXPECTED_COMMIT" && "${LOCAL_TAG_COMMIT,,}" != "$EXPECTED_COMMIT" ]]; then
+    echo "ERROR: Local tag '${TAG}' points to ${LOCAL_TAG_COMMIT}, but GitHub draft targetCommitish is ${EXPECTED_COMMIT}." >&2
+    exit 1
+fi
+if [[ -z "$EXPECTED_COMMIT" && "$LOCAL_TAG_COMMIT" =~ ^[0-9a-fA-F]{40}$ ]]; then
+    EXPECTED_COMMIT="$(printf '%s' "$LOCAL_TAG_COMMIT" | tr '[:upper:]' '[:lower:]')"
 fi
 
 TOTAL_BYTES=0
@@ -472,12 +502,16 @@ if [[ -z "$RESOLVED_SYNC_SHA" ]]; then
     exit 1
 fi
 
-echo "==> 3/5 Signiere lokal via sign-release-offline.sh..."
+echo "==> 3/5 Prüfe CI-Herkunft und signiere lokal via sign-release-offline.sh..."
 SIGN_ARGS=(
     --artifacts-dir "$WORK_DIR"
     --manifest-key "$MANIFEST_KEY"
     --sync-php-zip-sha256 "$RESOLVED_SYNC_SHA"
+    --expected-tag "$TAG"
 )
+if [[ -n "$EXPECTED_COMMIT" ]]; then
+    SIGN_ARGS+=(--expected-commit "$EXPECTED_COMMIT")
+fi
 if [[ "$HAS_UNSIGNED_APK" -eq 1 ]]; then
     SIGN_ARGS+=(
         --keystore "$KEYSTORE"

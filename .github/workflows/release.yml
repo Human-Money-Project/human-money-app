@@ -418,7 +418,9 @@ jobs:
           if [ ! -d src-tauri/gen/android ]; then
             npx tauri android init --ci
           fi
-          if [ "${{ matrix.format }}" = "apk" ]; then
+          if [ "${{ matrix.dist_channel }}" = "fdroid" ]; then
+            npx tauri android build --apk --split-per-abi --target aarch64 --target armv7 -- --locked
+          elif [ "${{ matrix.format }}" = "apk" ]; then
             npx tauri android build --apk --target aarch64 --target armv7 -- --locked
           else
             npx tauri android build --aab --target aarch64 --target armv7 -- --locked
@@ -435,14 +437,41 @@ jobs:
           rm -rf "$OUT_DIR"
           mkdir -p "$OUT_DIR"
 
-          if [ "${{ matrix.format }}" = "apk" ]; then
+          if [ "${{ matrix.dist_channel }}" = "fdroid" ]; then
+            if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+              echo "ERROR: Unexpected CI signing keystore configured for fdroid channel." >&2
+              exit 1
+            fi
+            for ABI_SPEC in "arm64:arm64-v8a" "arm:armeabi-v7a"; do
+              FLAVOR="${ABI_SPEC%%:*}"
+              ABI="${ABI_SPEC##*:}"
+              OUT_BASE="src-tauri/gen/android/app/build/outputs/apk/${FLAVOR}/release"
+              SRC_APK="${OUT_BASE}/app-${FLAVOR}-release-unsigned.apk"
+              META_JSON="${OUT_BASE}/output-metadata.json"
+              if [ ! -f "$SRC_APK" ] || [ ! -f "$META_JSON" ]; then
+                echo "ERROR: Expected split fdroid APK or output-metadata.json not found under '$OUT_BASE'." >&2
+                exit 1
+              fi
+              VERCODE="$(node -e "
+                const fs = require('node:fs');
+                const meta = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+                const vc = meta?.elements?.[0]?.versionCode;
+                if (!Number.isInteger(vc) || vc <= 0) process.exit(1);
+                console.log(String(vc));
+              " "$META_JSON")"
+              DEST_APK="${OUT_DIR}/human-money-app_${VERSION}_android-fdroid-${VERCODE}-unsigned.apk"
+              APK_BYTES=$(stat -c '%s' "$SRC_APK")
+              echo "Staged ${DEST_APK} (${ABI}, versionCode=${VERCODE}, ${APK_BYTES} bytes)"
+              if [ "$APK_BYTES" -ge 30000000 ]; then
+                echo "ERROR: fdroid APK '${ABI}' (versionCode=${VERCODE}, ${APK_BYTES} bytes) exceeds the 30,000,000-byte IzzyOnDroid limit." >&2
+                exit 1
+              fi
+              cp -f "$SRC_APK" "$DEST_APK"
+            done
+          elif [ "${{ matrix.format }}" = "apk" ]; then
             SIGNED_APK="src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk"
             UNSIGNED_APK="src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
-            if [ "${{ matrix.dist_channel }}" = "fdroid" ]; then
-              APK_BASE="human-money-app_${VERSION}_android-fdroid"
-            else
-              APK_BASE="human-money-app_${VERSION}_android-universal"
-            fi
+            APK_BASE="human-money-app_${VERSION}_android-universal"
             if [ -f "$SIGNED_APK" ] && [ "${{ matrix.allow_ci_signing }}" = "true" ]; then
               "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$SIGNED_APK"
               cp -f "$SIGNED_APK" "${OUT_DIR}/${APK_BASE}.apk"
@@ -468,6 +497,14 @@ jobs:
           path: ${{ runner.temp }}/android-out/*
           if-no-files-found: error
           retention-days: 3
+
+      - name: Upload R8 Mapping (${{ matrix.dist_channel }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-r8-mapping-${{ matrix.dist_channel }}
+          path: human-money-app/src-tauri/gen/android/app/build/outputs/mapping/*Release/mapping.txt
+          if-no-files-found: ignore
+          retention-days: 30
 
   release:
     name: Create Draft Release
@@ -514,6 +551,7 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: artifacts-*
           path: release-assets
           merge-multiple: true
 
@@ -525,7 +563,6 @@ jobs:
             "human-money-app_${APP_VERSION}_linux-x86_64.AppImage"
             "human-money-app_${APP_VERSION}_linux-x86_64.deb"
             "human-money-app_${APP_VERSION}_windows-x64-setup.exe"
-            "human-money-app_${APP_VERSION}_android-fdroid-unsigned.apk"
             "human-money-app_${APP_VERSION}_android-play-unsigned.aab"
           )
           MISSING_REQUIRED=()
@@ -534,6 +571,17 @@ jobs:
               MISSING_REQUIRED+=("$file")
             fi
           done
+          FDROID_COUNT=0
+          for candidate in release-assets/human-money-app_"${APP_VERSION}"_android-fdroid-*-unsigned.apk; do
+            [ -f "$candidate" ] || continue
+            base="$(basename "$candidate")"
+            if [[ "$base" =~ ^human-money-app_.*_android-fdroid-[0-9]+-unsigned\.apk$ ]]; then
+              FDROID_COUNT=$((FDROID_COUNT + 1))
+            fi
+          done
+          if [ "$FDROID_COUNT" -ne 2 ]; then
+            MISSING_REQUIRED+=("expected exactly 2 human-money-app_${APP_VERSION}_android-fdroid-<versionCode>-unsigned.apk files (found ${FDROID_COUNT})")
+          fi
           if [ ! -f "release-assets/human-money-app_${APP_VERSION}_android-universal.apk" ] \
             && [ ! -f "release-assets/human-money-app_${APP_VERSION}_android-universal-unsigned.apk" ]; then
             MISSING_REQUIRED+=("human-money-app_${APP_VERSION}_android-universal[-unsigned].apk")
@@ -651,7 +699,12 @@ jobs:
           set -euo pipefail
           cat > release-body.md <<EOF
           Draft build artifacts for Human Money \`${APP_VERSION}\` (${{ steps.get_version.outputs.date }}).
-          Includes \`build-info.json\` and pre-signing \`SHA256SUMS.ci.txt\`, unsigned \`apk\` / \`fdroid\` APKs, and an unsigned \`play\` AAB (\`HUMOCO_DIST_CHANNEL=play\`).
+          Includes \`build-info.json\` and pre-signing \`SHA256SUMS.ci.txt\`, unsigned \`apk\` (universal) / \`fdroid\` (per-ABI: \`android-fdroid-<versionCode>.apk\`) APKs, and an unsigned \`play\` AAB (\`HUMOCO_DIST_CHANNEL=play\`).
+
+          **Which Android APK should I pick?**
+          - Most phones (since ~2018): \`android-universal.apk\` (or the higher \`versionCode\` \`android-fdroid-<versionCode>.apk\` for \`arm64-v8a\` — smaller).
+          - Older 32-bit devices: the lower \`versionCode\` \`android-fdroid-<versionCode>.apk\` (\`armeabi-v7a\`).
+          - IzzyOnDroid / F-Droid automatically pick the right version for your device.
           Download all assets into a directory and run \`bash scripts/sign-release-offline.sh --artifacts-dir <dir> --manifest-key <release-v1.key.json> [--keystore <release.keystore> --ks-alias <alias>]\` offline to align/sign all unsigned APKs (with your own release key) and produce \`humoco-release-manifest.json\` + \`SHA256SUMS.txt\`.
           Sign \`*-android-play-unsigned.aab\` separately with your Google Play Upload Keystore (never the F-Droid/GitHub key).
           Remove \`humoco-release-manifest.draft.json\` and any \`*-unsigned.apk\` from the draft, upload the signed APKs + \`humoco-release-manifest.json\` + \`SHA256SUMS.txt\`, then publish.

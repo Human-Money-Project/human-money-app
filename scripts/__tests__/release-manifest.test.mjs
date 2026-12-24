@@ -8,8 +8,10 @@ import {
     computeSha256Sums,
     decryptPrivateKey,
     generateEncryptedKeypair,
+    parseSha256SumsText,
     seedBytesToEd25519PrivateKey,
     signReleaseManifest,
+    verifyCiProvenance,
     verifyReleaseManifest,
 } from '../release-manifest.mjs';
 
@@ -488,6 +490,180 @@ function makeSamplePayload(filename = 'Human-Money-App_1.0.0_amd64.AppImage') {
                     { env, encoding: 'utf8', stdio: 'pipe' },
                 ),
             /must be 64 non-zero lowercase hex characters/,
+        );
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+// 9. verifyCiProvenance validates build-info.json + SHA256SUMS.ci.txt and rejects tampering, unlisted files, and mismatches
+{
+    const dir = makeTempDir();
+    try {
+        const artifactsDir = path.join(dir, 'artifacts');
+        fs.mkdirSync(artifactsDir);
+
+        const appCommit = 'a'.repeat(40);
+        const coreCommit = '1'.repeat(40);
+        const protoCommit = '2'.repeat(40);
+        const wotCommit = '3'.repeat(40);
+        const postboxCommit = '4'.repeat(40);
+
+        const apkName = 'human-money-app_0.12.1_android-fdroid-unsigned.apk';
+        const apkPath = path.join(artifactsDir, apkName);
+        fs.writeFileSync(apkPath, Buffer.from('unsigned-fdroid-apk-bytes'));
+
+        const info = {
+            schema_version: 1,
+            tag: 'v0.12.1',
+            version: '0.12.1',
+            commit: appCommit,
+            workflow: 'Release Tauri App',
+            run_id: '51433760978',
+            run_attempt: '1',
+            event: 'push',
+            built_at: '2026-12-23T21:00:00Z',
+            android_channels: ['apk', 'fdroid', 'play'],
+            missing_optional_platforms: [],
+            sibling_refs: {
+                'human-money-core': { ref: 'dev', commit: coreCommit },
+                'humoco-proto': { ref: 'dev', commit: protoCommit },
+                'humoco-web-of-trust': { ref: 'dev', commit: wotCommit },
+                'human-money-postbox': { ref: 'dev', commit: postboxCommit },
+            },
+        };
+        const buildInfoPath = path.join(artifactsDir, 'build-info.json');
+        fs.writeFileSync(buildInfoPath, JSON.stringify(info, null, 2) + '\n', 'utf8');
+
+        const draftPath = path.join(artifactsDir, 'humoco-release-manifest.draft.json');
+        fs.writeFileSync(
+            draftPath,
+            JSON.stringify({
+                app: {
+                    version: '0.12.1',
+                    release_url: 'https://github.com/Human-Money-Project/human-money-app/releases/tag/v0.12.1',
+                },
+            }),
+            'utf8',
+        );
+
+        const writeSums = () => {
+            const biSha = crypto.createHash('sha256').update(fs.readFileSync(buildInfoPath)).digest('hex');
+            const apkSha = crypto.createHash('sha256').update(fs.readFileSync(apkPath)).digest('hex');
+            fs.writeFileSync(
+                path.join(artifactsDir, 'SHA256SUMS.ci.txt'),
+                `${biSha}  build-info.json\n${apkSha}  ${apkName}\n`,
+                'utf8',
+            );
+        };
+        writeSums();
+
+        // Positive baseline (direct + CLI)
+        const res = verifyCiProvenance({
+            artifactsDir,
+            draftPath,
+            expectedTag: 'v0.12.1',
+            expectedVersion: '0.12.1',
+            expectedCommit: appCommit.toUpperCase(),
+        });
+        assert.equal(res.info.tag, 'v0.12.1');
+        assert.deepEqual(res.verifiedFiles, ['build-info.json', apkName]);
+
+        const cliOut = execFileSync(
+            process.execPath,
+            [
+                CLI_PATH,
+                'verify-provenance',
+                '--artifacts-dir', artifactsDir,
+                '--draft', draftPath,
+                '--expected-tag', 'v0.12.1',
+                '--expected-commit', appCommit,
+            ],
+            { encoding: 'utf8' },
+        );
+        assert.match(cliOut, /Verified CI provenance: tag=v0\.12\.1 version=0\.12\.1/);
+        assert.match(cliOut, /sibling human-money-core: ref=dev commit=1{40}/);
+
+        // Reject tampered APK bytes
+        fs.writeFileSync(apkPath, Buffer.from('tampered-apk-bytes'));
+        assert.throws(
+            () => verifyCiProvenance({ artifactsDir, draftPath, expectedTag: 'v0.12.1' }),
+            /SHA-256 mismatch for 'human-money-app_0\.12\.1_android-fdroid-unsigned\.apk'/,
+        );
+        fs.writeFileSync(apkPath, Buffer.from('unsigned-fdroid-apk-bytes'));
+
+        // Reject unlisted extra file
+        const roguePath = path.join(artifactsDir, 'rogue-extra.exe');
+        fs.writeFileSync(roguePath, Buffer.from('evil'));
+        assert.throws(
+            () => verifyCiProvenance({ artifactsDir, draftPath }),
+            /Unlisted file 'rogue-extra\.exe'/,
+        );
+        fs.unlinkSync(roguePath);
+
+        // Reject mismatched tag / commit / workflow / missing sibling SHA
+        assert.throws(
+            () => verifyCiProvenance({ artifactsDir, expectedTag: 'v0.99.0' }),
+            /does not match expected tag 'v0\.99\.0'/,
+        );
+        assert.throws(
+            () => verifyCiProvenance({ artifactsDir, expectedCommit: 'b'.repeat(40) }),
+            /does not match expected commit/,
+        );
+        assert.throws(
+            () => verifyCiProvenance({ artifactsDir, expectedWorkflow: 'Other Workflow' }),
+            /does not match expected 'Other Workflow'/,
+        );
+
+        const badInfo = structuredClone(info);
+        badInfo.sibling_refs['humoco-proto'].commit = 'short';
+        fs.writeFileSync(buildInfoPath, JSON.stringify(badInfo), 'utf8');
+        writeSums();
+        assert.throws(
+            () => verifyCiProvenance({ artifactsDir }),
+            /sibling_refs\.humoco-proto\.commit must be a 40-char hex SHA/,
+        );
+
+        // Reject malformed / traversal / duplicate entries in SHA256SUMS.ci.txt
+        assert.throws(() => parseSha256SumsText('not-a-sum\n'), /Malformed SHA256SUMS\.ci\.txt/);
+        assert.throws(
+            () => parseSha256SumsText(`${'a'.repeat(64)}  ../escape.apk\n`),
+            /Invalid filename in SHA256SUMS\.ci\.txt/,
+        );
+        assert.throws(
+            () => parseSha256SumsText(`${'a'.repeat(64)}  dup.apk\n${'b'.repeat(64)}  dup.apk\n`),
+            /Duplicate filename in SHA256SUMS\.ci\.txt/,
+        );
+
+        // Restore valid build-info and check draft mismatch & missing build-info in sums
+        fs.writeFileSync(buildInfoPath, JSON.stringify(info), 'utf8');
+        const apkShaOnly = crypto.createHash('sha256').update(fs.readFileSync(apkPath)).digest('hex');
+        fs.writeFileSync(path.join(artifactsDir, 'SHA256SUMS.ci.txt'), `${apkShaOnly}  ${apkName}\n`, 'utf8');
+        assert.throws(
+            () => verifyCiProvenance({ artifactsDir }),
+            /must include build-info\.json/,
+        );
+        writeSums();
+        fs.writeFileSync(
+            draftPath,
+            JSON.stringify({
+                app: {
+                    version: '0.12.0',
+                    release_url: 'https://github.com/Human-Money-Project/human-money-app/releases/tag/v0.12.0',
+                },
+            }),
+            'utf8',
+        );
+        assert.throws(
+            () => verifyCiProvenance({ artifactsDir, draftPath }),
+            /does not match build-info\.json version/,
+        );
+
+        // Reject missing SHA256SUMS.ci.txt
+        fs.unlinkSync(path.join(artifactsDir, 'SHA256SUMS.ci.txt'));
+        assert.throws(
+            () => verifyCiProvenance({ artifactsDir }),
+            /SHA256SUMS\.ci\.txt not found/,
         );
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
