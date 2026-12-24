@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // scripts/capture-store-screenshots.mjs
-// Generates real portrait phone screenshots (390x844) for Fastlane / F-Droid / Play Store
+// Generates real portrait phone screenshots (400x800, 2:1 max ratio) for Fastlane / F-Droid / Play Store
 // using a live FreeTaler flow (Alice & Bob) via e2e-arena.mjs + e2e-pilot.mjs.
 //
 // Outputs:
@@ -31,8 +31,8 @@ const OUT_BASE = outIdx >= 0
 
 const BASE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'humoco-store-shots-'));
 const PASSWORD = 'StoreShotPassword123!';
-const VIEWPORT_W = 390;
-const VIEWPORT_H = 844;
+const VIEWPORT_W = 400;
+const VIEWPORT_H = 800;
 
 function sleep(ms) {
     return new Promise((r) => setTimeout(r, ms));
@@ -177,7 +177,7 @@ async function createProfileDe(agent, displayName) {
 }
 
 async function openMobileMenu(agent) {
-    // On 390x844 mobile shell, open the sidebar drawer via its menu button.
+    // On 400x800 mobile shell, open the sidebar drawer via its menu button.
     const snap = snapJson(agent);
     const hasMenu = snap.lines.some((l) => /button "(Navigation öffnen|Open navigation|Menü|Menu|Navigation|Sidebar)"/i.test(l) && /\[@e\d+\]$/.test(l));
     if (hasMenu) {

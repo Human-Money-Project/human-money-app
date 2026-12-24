@@ -3,9 +3,10 @@ De la promesse personnelle jusqu'à la monnaie locale : utilisable hors ligne, s
 Human Money est un outil ouvert du quotidien pour des bons personnels directs et des échanges locaux — sans banque, sans blockchain, sans frais et sans compte central. L'application n'est ni une banque, ni une plateforme d'échange, ni un dépositaire, ni un service de paiement. Elle gère uniquement des bons locaux créés par leurs utilisateurs (par exemple pour l'entraide de voisinage, du temps, des compétences, des biens ou des monnaies locales et associatives).
 
 Ce que propose l'application :
+
 - 100 % hors ligne : créez, vérifiez, envoyez et recevez des bons par code QR ou par fichier, sans connexion Internet.
 - Une confiance réelle plutôt qu'un score global : vous choisissez localement à quels contacts et communautés vous faites confiance. Aucun score de crédit central, aucun pistage.
-- Standards flexibles : démarrez avec des exemples inclus comme Minuto ou FreeTaler, ou définissez vos propres standards pour votre collectif, association ou région.
+- Standards flexibles : des standards de démonstration inclus (comme FreeTaler et FreeTalent) permettent de tester et comprendre l'application (bons de test uniquement, sans valeur réelle ni engagement), ou définissez vos propres standards pour votre collectif, association ou région.
 - Boîte en ligne facultative : si vous le souhaitez, connectez une boîte chiffrée de bout en bout (également auto-hébergeable) pour les sauvegardes, les petites annonces locales et la remise différée — sans cloud imposé.
 - Protection locale et récupération : vos données restent chiffrées sur votre appareil. Des mots de récupération et des contacts de confiance optionnels permettent de restaurer votre profil en cas de besoin.
 - Libre et sans publicité : code source ouvert (Apache-2.0), sans suivi, sans publicité et sans frais cachés.

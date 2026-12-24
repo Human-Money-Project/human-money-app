@@ -3,9 +3,10 @@ Vom eigenen Leistungsversprechen bis zur lokalen Regionalwährung – offline-f�
 Human Money ist ein offenes Alltagswerkzeug für direkte, persönliche Gutscheine und lokale Tauschkreise – ohne Bank, ohne Blockchain, ohne Gebühren und ohne zentrale Konten. Die App ist keine Bank, keine Börse, keine Verwahrung und kein Zahlungsdienst. Sie verwaltet rein lokale, selbst erstellte Gutscheine und Leistungsversprechen (zum Beispiel für Nachbarschaftshilfe, Zeit, Fähigkeiten, Waren oder Vereins- und Regionalwährungen).
 
 Was dich erwartet:
+
 - 100 % offline-fähig: Gutscheine erstellen, prüfen, bezahlen und empfangen per QR-Code oder Datei – ganz ohne Internetverbindung.
 - Echtes Vertrauen statt globaler Punktzahl: Du entscheidest selbst, welchen Kontakten und Gemeinschaften du vertraust. Kein zentraler Bonitätsscore, keine Verfolgung.
-- Frei wählbare Standards: Nutze mitgelieferte Beispiele wie Minuto oder FreeTaler oder erstelle eigene Gutschein-Standards für deinen Verein oder deine Region.
+- Frei wählbare Standards: Zum Ausprobieren und Verstehen liegen Demo-Standards wie FreeTaler und FreeTalent bei (reine Test-Gutscheine ohne realen Wert oder echte Versprechen) – oder erstelle eigene Standards für deinen Verein oder deine Region.
 - Optionales Online-Postfach: Auf Wunsch verbindest du ein Ende-zu-Ende-verschlüsseltes Postfach (auch selbst betreibbar) für Backups, Marktplatz-Anzeigen und zeitversetzte Zustellung – ganz ohne Cloud-Zwang.
 - Lokal geschützt & wiederherstellbar: Deine Daten liegen verschlüsselt auf deinem Gerät. Mit Wiederherstellungswörtern und optionalen Vertrauenspersonen sicherst du dein Profil für den Notfall.
 - Offen & ohne Werbung: Quelloffen (Apache-2.0), kein Tracking, keine Werbung, keine versteckten Kosten.
