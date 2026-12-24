@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Interactive convenience wrapper around scripts/sign-release-offline.sh.
 # Prompts silently for passphrases upfront (and verifies them before downloading),
-# downloads GitHub Draft Release assets in parallel via curl -4 (IPv4 default,
-# with fallback to gh release download), signs the APK (if unsigned) and release
-# manifest offline, uploads the signed assets back to the draft, removes obsolete
-# draft/unsigned assets, and publishes the release live.
+# resolves the GitHub Draft Release via numeric ID (avoiding gh CLI draft lookup races),
+# caches verified downloads locally (size + SHA-256) so re-runs skip already-fetched files,
+# downloads via curl retry loops (with numeric-ID gh api fallback), signs offline,
+# uploads/cleans up assets and publishes via numeric IDs.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,9 +19,10 @@ KS_ALIAS="${HUMOCO_ANDROID_KEY_ALIAS:-humoco-release}"
 SYNC_PHP_ZIP_SHA256=""
 SYNC_PHP_ZIP=""
 KEEP_DIR=""
+CACHE_BASE="${HUMOCO_RELEASE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/humoco-release}"
 AUTO_PUBLISH=1
 FORCE_IPV4=1
-MAX_JOBS=6
+MAX_JOBS=3
 TAG=""
 
 usage() {
@@ -40,8 +41,8 @@ Options:
   --manifest-key <path>    Encrypted Ed25519 manifest key JSON (default: <keys-dir>/release-v1.key.json)
   --keystore <path>        Android release keystore (default: <keys-dir>/humoco-release.keystore)
   --ks-alias <alias>       Android keystore key alias (default: $HUMOCO_ANDROID_KEY_ALIAS or humoco-release)
-  --keep-dir <dir>         Keep downloaded and signed artifacts in <dir> instead of deleting temp dir
-  --jobs <n>               Max parallel asset downloads (default: 6)
+  --keep-dir <dir>         Keep signed artifacts in <dir> instead of deleting temp dir
+  --jobs <n>               Max parallel asset downloads (default: 3)
   --no-ipv4                Do not force IPv4 (curl -4) during asset downloads
   --no-publish             Keep the release as a signed draft instead of publishing automatically
   -h, --help               Show this help message
@@ -153,28 +154,118 @@ if [[ ! -f "$MANIFEST_KEY" ]]; then
     exit 1
 fi
 
-RELEASE_JSON="$(gh release view "$TAG" --repo "$REPO" --json isDraft,targetCommitish,assets 2>/dev/null || true)"
+retry_cmd() {
+    local max_attempts="$1"
+    shift
+    local attempt=1
+    while true; do
+        if "$@"; then
+            return 0
+        fi
+        if [[ "$attempt" -ge "$max_attempts" ]]; then
+            return 1
+        fi
+        sleep "$attempt"
+        attempt=$((attempt + 1))
+    done
+}
+
+sha256_file() {
+    local file="$1"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$file" | awk '{print tolower($1)}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$file" | awk '{print tolower($1)}'
+    else
+        node -e "
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          console.log(crypto.createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'));
+        " "$file"
+    fi
+}
+
+verify_local_file() {
+    local file="$1"
+    local expected_size="$2"
+    local expected_sha="$3"
+    [[ -f "$file" ]] || return 1
+    local actual_size
+    actual_size="$(wc -c < "$file" | tr -d '[:space:]')"
+    if [[ "$expected_size" =~ ^[0-9]+$ && "$expected_size" -gt 0 && "$actual_size" -ne "$expected_size" ]]; then
+        return 1
+    fi
+    if [[ "$expected_sha" =~ ^[0-9a-f]{64}$ && ! "$expected_sha" =~ ^0+$ ]]; then
+        local actual_sha
+        actual_sha="$(sha256_file "$file")"
+        [[ "$actual_sha" == "$expected_sha" ]] || return 1
+    fi
+    return 0
+}
+
+fetch_releases_json() {
+    local repo="$1"
+    local err_file out
+    err_file="$(mktemp)"
+    local attempt=1
+    while true; do
+        if out="$(gh api --paginate --slurp "repos/${repo}/releases?per_page=100" 2>"$err_file")"; then
+            rm -f "$err_file"
+            printf '%s' "$out"
+            return 0
+        fi
+        if [[ "$attempt" -ge 4 ]]; then
+            cat "$err_file" >&2
+            rm -f "$err_file"
+            return 1
+        fi
+        sleep "$attempt"
+        attempt=$((attempt + 1))
+    done
+}
+
+# Resolve release via list endpoint (with pagination) to avoid gh 2.105's parallel
+# REST/GraphQL race where draft releases randomly fail with "release not found".
+if ! RELEASES_PAGES_JSON="$(fetch_releases_json "$REPO")"; then
+    echo "ERROR: Could not list releases for '${REPO}' via GitHub API." >&2
+    exit 1
+fi
+
+RELEASE_JSON="$(printf '%s' "$RELEASES_PAGES_JSON" | node -e "
+  const fs = require('node:fs');
+  const tag = process.argv[1];
+  const pages = JSON.parse(fs.readFileSync(0, 'utf8'));
+  const all = Array.isArray(pages) ? pages.flat() : [];
+  const matches = all.filter((r) => r && r.tag_name === tag);
+  const chosen = matches.find((r) => r.draft === true) || matches[0] || null;
+  if (chosen) process.stdout.write(JSON.stringify(chosen));
+" "$TAG")"
 if [[ -z "$RELEASE_JSON" ]]; then
     echo "ERROR: Draft release '${TAG}' not found in '${REPO}'." >&2
     exit 1
 fi
 
-IS_DRAFT="$(printf '%s' "$RELEASE_JSON" | node -e "
+read -r RELEASE_ID IS_DRAFT TARGET_COMMITISH UPLOAD_BASE < <(printf '%s' "$RELEASE_JSON" | node -e "
   const fs = require('node:fs');
   const data = JSON.parse(fs.readFileSync(0, 'utf8'));
-  console.log(String(data.isDraft));
-")"
-TARGET_COMMITISH="$(printf '%s' "$RELEASE_JSON" | node -e "
-  const fs = require('node:fs');
-  const data = JSON.parse(fs.readFileSync(0, 'utf8'));
-  console.log(String(data.targetCommitish || '').trim());
-")"
+  const id = String(data.id || '');
+  const draft = String(Boolean(data.draft));
+  const commit = String(data.target_commitish || '').trim() || '-';
+  const uploadUrl = String(data.upload_url || '').replace(/\{.*$/, '') || '-';
+  console.log([id, draft, commit, uploadUrl].join(' '));
+")
+if [[ "$TARGET_COMMITISH" == "-" ]]; then
+    TARGET_COMMITISH=""
+fi
+if [[ "$UPLOAD_BASE" == "-" ]]; then
+    UPLOAD_BASE=""
+fi
+if [[ ! "$RELEASE_ID" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: Invalid release ID '${RELEASE_ID}' for '${TAG}' in '${REPO}'." >&2
+    exit 1
+fi
 if [[ "$IS_DRAFT" != "true" ]]; then
-    if [[ "$IS_DRAFT" == "false" ]]; then
-        echo "ERROR: Release '${TAG}' in '${REPO}' is already published (not a draft)." >&2
-    else
-        echo "ERROR: Draft release '${TAG}' not found in '${REPO}'." >&2
-    fi
+    echo "ERROR: Release '${TAG}' in '${REPO}' is already published (not a draft)." >&2
     exit 1
 fi
 
@@ -183,9 +274,16 @@ mapfile -t ASSET_ROWS < <(printf '%s' "$RELEASE_JSON" | node -e "
   const data = JSON.parse(fs.readFileSync(0, 'utf8'));
   for (const a of (data.assets || [])) {
     const name = String(a.name || '');
+    if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\\\')) {
+      console.error('ERROR: Unsafe asset name in release metadata: ' + JSON.stringify(name));
+      process.exit(1);
+    }
     const size = Number.isFinite(a.size) ? a.size : 0;
-    const apiUrl = String(a.apiUrl || '');
-    if (name) console.log(name + '\t' + size + '\t' + apiUrl);
+    const apiUrl = String(a.url || '');
+    const id = String(a.id || '');
+    const rawDigest = a.digest ? String(a.digest).replace(/^sha256:/i, '').toLowerCase() : '';
+    const sha = /^[0-9a-f]{64}$/.test(rawDigest) && !/^0+$/.test(rawDigest) ? rawDigest : '-';
+    console.log([name, size, apiUrl, id, sha].join('\t'));
   }
 ")
 
@@ -222,7 +320,7 @@ fi
 
 TOTAL_BYTES=0
 for row in "${ASSET_ROWS[@]}"; do
-    IFS=$'\t' read -r _row_name row_size _row_url <<< "$row"
+    IFS=$'\t' read -r _row_name row_size _row_url _row_id _row_sha <<< "$row"
     if [[ "$row_size" =~ ^[0-9]+$ ]]; then
         TOTAL_BYTES=$((TOTAL_BYTES + row_size))
     fi
@@ -245,6 +343,8 @@ if [[ "${#UNSIGNED_APK_NAMES[@]}" -gt 0 ]]; then
     fi
 fi
 
+CACHE_DIR=""
+CLEAR_CACHE_ON_EXIT=0
 WORK_DIR=""
 POSTBOX_TMP_DIR=""
 REMOVE_WORK_DIR=0
@@ -255,6 +355,12 @@ cleanup() {
         kill "${DOWNLOAD_PIDS[@]}" 2>/dev/null || true
     fi
     unset GH_AUTH_TOKEN HUMOCO_RELEASE_KEY_PASSPHRASE HUMOCO_ANDROID_KEYSTORE_PASSWORD HUMOCO_ANDROID_KEY_PASSWORD
+    if [[ -n "$CACHE_DIR" && -d "$CACHE_DIR" ]]; then
+        rm -f "${CACHE_DIR}"/*.part.* 2>/dev/null || true
+        if [[ "$CLEAR_CACHE_ON_EXIT" -eq 1 ]]; then
+            rm -rf "$CACHE_DIR"
+        fi
+    fi
     if [[ -n "$POSTBOX_TMP_DIR" && -d "$POSTBOX_TMP_DIR" ]]; then
         rm -rf "$POSTBOX_TMP_DIR"
     fi
@@ -302,6 +408,17 @@ if [[ "$HAS_UNSIGNED_APK" -eq 1 ]]; then
     fi
 fi
 
+SAFE_REPO="${REPO//[^A-Za-z0-9._-]/__}"
+SAFE_TAG="${TAG//[^A-Za-z0-9._-]/_}"
+CACHE_COMMIT_KEY="${EXPECTED_COMMIT:0:12}"
+if [[ -z "$CACHE_COMMIT_KEY" ]]; then
+    CACHE_COMMIT_KEY="rel-${RELEASE_ID}"
+fi
+CACHE_DIR="${CACHE_BASE}/${SAFE_REPO}/${SAFE_TAG}-${CACHE_COMMIT_KEY}"
+mkdir -p "$CACHE_DIR"
+chmod 700 "$CACHE_BASE" "$CACHE_DIR" 2>/dev/null || true
+rm -f "${CACHE_DIR}"/*.part.* 2>/dev/null || true
+
 if [[ -n "$KEEP_DIR" ]]; then
     mkdir -p "$KEEP_DIR"
     WORK_DIR="$KEEP_DIR"
@@ -325,36 +442,86 @@ download_asset() {
     local name="$1"
     local expected_size="$2"
     local api_url="$3"
-    local out="${WORK_DIR}/${name}"
+    local asset_id="$4"
+    local expected_sha="$5"
+    local out="${CACHE_DIR}/${name}"
+    local part="${out}.part.$$"
 
+    # Reuse already-downloaded file only when GitHub provides a SHA-256 digest and both size & digest match.
+    if [[ "$expected_sha" != "-" ]]; then
+        if verify_local_file "$out" "$expected_size" "$expected_sha"; then
+            local cached_size
+            cached_size="$(wc -c < "$out" | tr -d '[:space:]')"
+            echo "  ✓ ${name} (bereits lokal vorhanden, SHA-256 OK — $(format_size "$cached_size"))"
+            return 0
+        fi
+        if [[ -f "$out" ]]; then
+            echo "  ↻ ${name}: lokale Cache-Datei veraltet/unvollständig, lade neu..." >&2
+            rm -f "$out"
+        fi
+    else
+        rm -f "$out"
+    fi
+
+    local downloaded=0
     if command -v curl >/dev/null 2>&1 && [[ -n "$api_url" && -n "${GH_AUTH_TOKEN:-}" ]]; then
-        local curl_opts=(-fsSL --retry 3 --retry-delay 2)
+        local curl_opts=(-fsSL --connect-timeout 15 --retry 2 --retry-delay 1 --retry-connrefused)
         if [[ "$FORCE_IPV4" -eq 1 ]]; then
             curl_opts+=(-4)
         fi
-        # Pass Authorization header via stdin so the token never appears in process argv.
-        printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/octet-stream"\nheader = "X-GitHub-Api-Version: 2022-11-28"\n' "$GH_AUTH_TOKEN" \
-            | curl "${curl_opts[@]}" --config - -o "$out" "$api_url"
-    else
-        gh release download "$TAG" --repo "$REPO" --dir "$WORK_DIR" --clobber -p "$name"
+        local attempt=1
+        while [[ "$attempt" -le 4 ]]; do
+            rm -f "$part"
+            # Pass Authorization header via stdin so the token never appears in process argv.
+            # Running fresh curl processes lets DNS round-robin across GitHub CDN IPs on retry.
+            if printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/octet-stream"\nheader = "X-GitHub-Api-Version: 2022-11-28"\n' "$GH_AUTH_TOKEN" \
+                | curl "${curl_opts[@]}" --config - -o "$part" "$api_url" \
+                && verify_local_file "$part" "$expected_size" "$expected_sha"; then
+                downloaded=1
+                break
+            fi
+            rm -f "$part"
+            if [[ "$attempt" -lt 4 ]]; then
+                sleep "$attempt"
+            fi
+            attempt=$((attempt + 1))
+        done
+        if [[ "$downloaded" -eq 0 ]]; then
+            echo "  ↻ ${name}: curl nach 4 Versuchen fehlgeschlagen, versuche gh-API-Fallback..." >&2
+        fi
     fi
 
-    if [[ ! -f "$out" ]]; then
-        echo "ERROR: Downloaded asset missing: ${name}" >&2
+    if [[ "$downloaded" -eq 0 && "$asset_id" =~ ^[0-9]+$ ]]; then
+        local gh_attempt=1
+        while [[ "$gh_attempt" -le 2 ]]; do
+            rm -f "$part"
+            # Use numeric asset ID so gh CLI never triggers the draft tag lookup race.
+            if gh api -H "Accept: application/octet-stream" "repos/${REPO}/releases/assets/${asset_id}" > "$part" \
+                && verify_local_file "$part" "$expected_size" "$expected_sha"; then
+                downloaded=1
+                break
+            fi
+            rm -f "$part"
+            if [[ "$gh_attempt" -lt 2 ]]; then
+                sleep "$gh_attempt"
+            fi
+            gh_attempt=$((gh_attempt + 1))
+        done
+    fi
+
+    if [[ "$downloaded" -eq 0 ]]; then
+        rm -f "$part"
+        echo "ERROR: Failed to download verified asset '${name}'." >&2
         return 1
     fi
 
+    mv -f "$part" "$out"
     local actual_size
     actual_size="$(wc -c < "$out" | tr -d '[:space:]')"
-    if [[ "$expected_size" =~ ^[0-9]+$ && "$expected_size" -gt 0 && "$actual_size" -ne "$expected_size" ]]; then
-        echo "ERROR: Size mismatch for '${name}' (expected ${expected_size} B, got ${actual_size} B)." >&2
-        return 1
-    fi
-
     echo "  ✓ ${name} ($(format_size "$actual_size"))"
 }
 
-DOWNLOAD_MODE="gh"
+DOWNLOAD_MODE="gh api"
 if command -v curl >/dev/null 2>&1; then
     if [[ "$FORCE_IPV4" -eq 1 ]]; then
         DOWNLOAD_MODE="curl -4"
@@ -369,8 +536,8 @@ export GH_AUTH_TOKEN
 
 RUNNING=0
 for row in "${ASSET_ROWS[@]}"; do
-    IFS=$'\t' read -r asset_name asset_size asset_url <<< "$row"
-    download_asset "$asset_name" "$asset_size" "$asset_url" &
+    IFS=$'\t' read -r asset_name asset_size asset_url asset_id asset_sha <<< "$row"
+    download_asset "$asset_name" "$asset_size" "$asset_url" "$asset_id" "$asset_sha" &
     DOWNLOAD_PIDS+=("$!")
     RUNNING=$((RUNNING + 1))
     if [[ "$RUNNING" -ge "$MAX_JOBS" ]]; then
@@ -386,12 +553,19 @@ for pid in "${DOWNLOAD_PIDS[@]}"; do
     fi
 done
 DOWNLOAD_PIDS=()
-unset GH_AUTH_TOKEN
 
 if [[ "$DOWNLOAD_FAILED" -ne 0 ]]; then
     echo "ERROR: One or more asset downloads failed." >&2
+    echo "  Hinweis: Bereits erfolgreich geladene Dateien bleiben im Cache: ${CACHE_DIR}" >&2
+    echo "  Einfach erneut ausführen — vollständige Dateien werden nicht nochmal heruntergeladen." >&2
     exit 1
 fi
+
+# Copy pristine verified assets into WORK_DIR so sign-release-offline.sh never mutates the cache.
+for row in "${ASSET_ROWS[@]}"; do
+    IFS=$'\t' read -r asset_name _asset_size _asset_url _asset_id _asset_sha <<< "$row"
+    cp -f "${CACHE_DIR}/${asset_name}" "${WORK_DIR}/${asset_name}"
+done
 
 shopt -s nullglob
 UNSIGNED_APKS=("${WORK_DIR}"/*-unsigned.apk)
@@ -444,27 +618,35 @@ fi
 
 if [[ -z "$RESOLVED_SYNC_SHA" && -n "$SYNC_VERSION" ]]; then
     POSTBOX_TAG="v${SYNC_VERSION}"
-    POSTBOX_RELEASE_JSON="$(gh release view "$POSTBOX_TAG" --repo "$POSTBOX_REPO" --json isDraft,assets 2>/dev/null || true)"
+    POSTBOX_RELEASES_JSON="$(fetch_releases_json "$POSTBOX_REPO" 2>/dev/null || true)"
+    POSTBOX_RELEASE_JSON=""
+    if [[ -n "$POSTBOX_RELEASES_JSON" ]]; then
+        POSTBOX_RELEASE_JSON="$(printf '%s' "$POSTBOX_RELEASES_JSON" | node -e "
+          const fs = require('node:fs');
+          const tag = process.argv[1];
+          const pages = JSON.parse(fs.readFileSync(0, 'utf8'));
+          const all = Array.isArray(pages) ? pages.flat() : [];
+          const chosen = all.find((r) => r && r.tag_name === tag) || null;
+          if (chosen) process.stdout.write(JSON.stringify(chosen));
+        " "$POSTBOX_TAG")"
+    fi
     if [[ -n "$POSTBOX_RELEASE_JSON" ]]; then
-        read -r POSTBOX_IS_DRAFT POSTBOX_ASSET_SHA POSTBOX_HAS_ZIP < <(printf '%s' "$POSTBOX_RELEASE_JSON" | node -e "
+        read -r POSTBOX_IS_DRAFT POSTBOX_ASSET_SHA POSTBOX_ASSET_ID < <(printf '%s' "$POSTBOX_RELEASE_JSON" | node -e "
           const fs = require('node:fs');
           const data = JSON.parse(fs.readFileSync(0, 'utf8'));
           const asset = (data.assets || []).find((a) => a.name === 'human-money-postbox-php.zip');
           const rawDigest = asset && asset.digest ? String(asset.digest).replace(/^sha256:/i, '').toLowerCase() : '';
           const valid = /^[0-9a-f]{64}$/.test(rawDigest) && !/^0+$/.test(rawDigest) ? rawDigest : '';
-          console.log(String(data.isDraft) + ' ' + (valid || '-') + ' ' + (asset ? '1' : '0'));
+          const id = asset && asset.id ? String(asset.id) : '-';
+          console.log(String(Boolean(data.draft)) + ' ' + (valid || '-') + ' ' + id);
         ")
         if [[ "$POSTBOX_ASSET_SHA" != "-" ]]; then
             RESOLVED_SYNC_SHA="$POSTBOX_ASSET_SHA"
             echo "  Postbox PHP-ZIP SHA-256 aus ${POSTBOX_REPO}@${POSTBOX_TAG} übernommen."
-        elif [[ "$POSTBOX_HAS_ZIP" == "1" ]]; then
+        elif [[ "$POSTBOX_ASSET_ID" =~ ^[0-9]+$ ]]; then
             POSTBOX_TMP_DIR="$(mktemp -d -t humoco-postbox-zip-XXXXXX)"
-            gh release download "$POSTBOX_TAG" --repo "$POSTBOX_REPO" --dir "$POSTBOX_TMP_DIR" --clobber -p "human-money-postbox-php.zip"
-            RESOLVED_SYNC_SHA="$(node -e "
-              const fs = require('node:fs');
-              const crypto = require('node:crypto');
-              console.log(crypto.createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'));
-            " "${POSTBOX_TMP_DIR}/human-money-postbox-php.zip")"
+            retry_cmd 3 gh api -H "Accept: application/octet-stream" "repos/${POSTBOX_REPO}/releases/assets/${POSTBOX_ASSET_ID}" > "${POSTBOX_TMP_DIR}/human-money-postbox-php.zip"
+            RESOLVED_SYNC_SHA="$(sha256_file "${POSTBOX_TMP_DIR}/human-money-postbox-php.zip")"
             echo "  Postbox PHP-ZIP aus ${POSTBOX_REPO}@${POSTBOX_TAG} heruntergeladen und gehasht."
         fi
         if [[ "$POSTBOX_IS_DRAFT" == "true" ]]; then
@@ -518,7 +700,69 @@ if [[ "$HAS_UNSIGNED_APK" -eq 1 ]]; then
         --ks-alias "$KS_ALIAS"
     )
 fi
-bash "${SCRIPT_DIR}/sign-release-offline.sh" "${SIGN_ARGS[@]}"
+env -u GH_AUTH_TOKEN bash "${SCRIPT_DIR}/sign-release-offline.sh" "${SIGN_ARGS[@]}"
+
+declare -A ASSET_IDS_BY_NAME=()
+for row in "${ASSET_ROWS[@]}"; do
+    IFS=$'\t' read -r asset_name _asset_size _asset_url asset_id _asset_sha <<< "$row"
+    if [[ "$asset_id" =~ ^[0-9]+$ ]]; then
+        ASSET_IDS_BY_NAME["$asset_name"]="$asset_id"
+    fi
+done
+
+delete_asset_by_name() {
+    local target_name="$1"
+    local old_id="${ASSET_IDS_BY_NAME[$target_name]:-}"
+    [[ "$old_id" =~ ^[0-9]+$ ]] || return 1
+    retry_cmd 4 gh api --method DELETE "repos/${REPO}/releases/assets/${old_id}" >/dev/null
+    unset 'ASSET_IDS_BY_NAME[$target_name]'
+}
+
+upload_release_asset() {
+    local file="$1"
+    local name encoded_name content_type upload_target uploaded=0
+    name="$(basename "$file")"
+    encoded_name="$(node -e "console.log(encodeURIComponent(process.argv[1]))" "$name")"
+    case "$name" in
+        *.apk) content_type="application/vnd.android.package-archive" ;;
+        *.json) content_type="application/json" ;;
+        *.txt) content_type="text/plain; charset=utf-8" ;;
+        *) content_type="application/octet-stream" ;;
+    esac
+    if [[ -n "${ASSET_IDS_BY_NAME[$name]:-}" ]]; then
+        delete_asset_by_name "$name"
+    fi
+    upload_target="${UPLOAD_BASE:-https://uploads.github.com/repos/${REPO}/releases/${RELEASE_ID}/assets}?name=${encoded_name}"
+
+    if command -v curl >/dev/null 2>&1 && [[ -n "${GH_AUTH_TOKEN:-}" ]]; then
+        local curl_opts=(-fsSL --connect-timeout 15 --retry 2 --retry-delay 1 --retry-connrefused -X POST -H "Content-Type: ${content_type}" --data-binary "@${file}")
+        if [[ "$FORCE_IPV4" -eq 1 ]]; then
+            curl_opts+=(-4)
+        fi
+        local attempt=1
+        while [[ "$attempt" -le 4 ]]; do
+            if printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github+json"\nheader = "X-GitHub-Api-Version: 2022-11-28"\n' "$GH_AUTH_TOKEN" \
+                | curl "${curl_opts[@]}" --config - "$upload_target" >/dev/null; then
+                uploaded=1
+                break
+            fi
+            if [[ "$attempt" -lt 4 ]]; then
+                sleep "$attempt"
+            fi
+            attempt=$((attempt + 1))
+        done
+    fi
+    if [[ "$uploaded" -eq 0 ]]; then
+        if retry_cmd 2 gh api --method POST -H "Content-Type: ${content_type}" --input "$file" "$upload_target" >/dev/null; then
+            uploaded=1
+        fi
+    fi
+    if [[ "$uploaded" -eq 0 ]]; then
+        echo "ERROR: Failed to upload '${name}' to release ${RELEASE_ID}." >&2
+        return 1
+    fi
+    echo "  ✓ Hochgeladen: ${name}"
+}
 
 echo "==> 4/5 Lade signierte Dateien hoch und räume alte Draft-Dateien weg..."
 UPLOAD_FILES=(
@@ -528,14 +772,19 @@ UPLOAD_FILES=(
 if [[ "$HAS_UNSIGNED_APK" -eq 1 ]]; then
     UPLOAD_FILES=("${SIGNED_APK_PATHS[@]}" "${UPLOAD_FILES[@]}")
 fi
-gh release upload "$TAG" "${UPLOAD_FILES[@]}" --repo "$REPO" --clobber
+for upload_file in "${UPLOAD_FILES[@]}"; do
+    upload_release_asset "$upload_file"
+done
+unset GH_AUTH_TOKEN
 
-if gh release delete-asset "$TAG" "humoco-release-manifest.draft.json" --repo "$REPO" --yes >/dev/null 2>&1; then
-    echo "  Entfernt: humoco-release-manifest.draft.json"
+if [[ -n "${ASSET_IDS_BY_NAME[humoco-release-manifest.draft.json]:-}" ]]; then
+    if delete_asset_by_name "humoco-release-manifest.draft.json"; then
+        echo "  Entfernt: humoco-release-manifest.draft.json"
+    fi
 fi
 if [[ "$HAS_UNSIGNED_APK" -eq 1 ]]; then
     for unsigned_name in "${UNSIGNED_APK_NAMES[@]}"; do
-        if gh release delete-asset "$TAG" "$unsigned_name" --repo "$REPO" --yes >/dev/null 2>&1; then
+        if [[ -n "${ASSET_IDS_BY_NAME[$unsigned_name]:-}" ]] && delete_asset_by_name "$unsigned_name"; then
             echo "  Entfernt: ${unsigned_name}"
         fi
     done
@@ -544,12 +793,13 @@ fi
 echo ""
 if [[ "$AUTO_PUBLISH" -eq 1 ]]; then
     echo "==> 5/5 Veröffentliche Release ${TAG} auf GitHub..."
-    gh release edit "$TAG" --draft=false --repo "$REPO"
+    retry_cmd 4 gh api --method PATCH "repos/${REPO}/releases/${RELEASE_ID}" -F draft=false >/dev/null
     echo "Release ${TAG} ist jetzt LIVE: https://github.com/${REPO}/releases/tag/${TAG}"
 else
     echo "==> 5/5 Fertig signiert und hochgeladen (--no-publish gesetzt)."
     echo "  Release-Übersicht (Draft): https://github.com/${REPO}/releases"
 fi
+CLEAR_CACHE_ON_EXIT=1
 if [[ "$REMOVE_WORK_DIR" -eq 0 ]]; then
     echo "  Lokale Dateien behalten in: ${WORK_DIR}"
 fi
