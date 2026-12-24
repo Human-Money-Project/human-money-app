@@ -2368,7 +2368,7 @@ dependencies = [
 
 [[package]]
 name = "human_money_core"
-version = "0.8.6"
+version = "0.8.7"
 dependencies = [
  "anyhow",
  "argon2",
