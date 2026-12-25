@@ -17,6 +17,7 @@ export interface SegmentedTabsProps<T extends string = string> {
     activeTab: T;
     onChange: (id: T) => void;
     fullWidth?: boolean;
+    hideWhenSingle?: boolean;
     className?: string;
 }
 
@@ -25,6 +26,7 @@ export function SegmentedTabs<T extends string = string>({
     activeTab,
     onChange,
     fullWidth = false,
+    hideWhenSingle = false,
     className = '',
 }: SegmentedTabsProps<T>) {
     const { isExpert } = useUiMode();
@@ -38,6 +40,10 @@ export function SegmentedTabs<T extends string = string>({
             onChange(fallbackTabId);
         }
     }, [isActiveVisible, fallbackTabId, activeTab, onChange]);
+
+    if (hideWhenSingle && visibleTabs.length <= 1) {
+        return null;
+    }
 
     return (
         <div

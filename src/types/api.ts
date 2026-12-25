@@ -279,7 +279,7 @@ export type AppState =
           initialPaymentRequestMsgId?: string;
       }
     | { view: "receive_bundle"; droppedFile?: { name: string; bytes: number[]; launchItem?: string } }
-    | { view: "transaction_history"; initialExpandedId?: string }
+    | { view: "transaction_history"; initialExpandedId?: string; initialTab?: 'payments' | 'events' }
     | { view: "transfer_success"; bundleData: number[]; recipientId: string; summary: string; l2Dispatch?: IntentDispatchObservation[]; sourceCount?: number; skippedL2PastRetention?: boolean; bundleId?: string; depositedTo?: number; recipientDepositedTo?: number; depositError?: string; deliveryStatus?: string }
     | { view: "receive_success"; payload: ReceiveSuccessPayload; pendingCommit?: PendingReceiveCommit; launchItem?: string }
     | { view: "address_book"; initialSearchQuery?: string; initialOpenAddModal?: boolean; initialContactPayload?: string; initialViewContactDid?: string; previousView?: AppState }

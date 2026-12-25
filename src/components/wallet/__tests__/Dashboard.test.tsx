@@ -1,7 +1,6 @@
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Dashboard } from '../Dashboard';
-import { ActiveVouchersDisclosure } from '../dashboard/ActiveVouchersDisclosure';
 import { UiModeProvider } from '../../../context/UiModeContext';
 import { profileService } from '../../../services/profileService';
 import { voucherService } from '../../../services/voucherService';
@@ -512,50 +511,6 @@ describe('Dashboard Component', () => {
         const createBtn = screen.getByTestId('empty-balance-create-btn');
         fireEvent.click(createBtn);
         expect(mockNavigate).toHaveBeenCalledWith({ view: 'create_voucher', previousView: { view: 'logged_in' } });
-    });
-
-    it('shows collapsible voucher overview with issuer and expiry, hiding full wallet button in simple mode and showing it in expert mode', async () => {
-        const simpleRender = render(
-            <UiModeProvider initialMode="simple">
-                <Dashboard />
-            </UiModeProvider>
-        );
-
-        const toggleBtn = await screen.findByTestId('dashboard-vouchers-toggle');
-        expect(screen.queryByTestId('dashboard-vouchers-list')).not.toBeInTheDocument();
-
-        fireEvent.click(toggleBtn);
-
-        await waitFor(() => {
-            expect(screen.getByTestId('dashboard-vouchers-list')).toBeInTheDocument();
-        });
-
-        const row = screen.getByTestId('dashboard-voucher-row');
-        expect(row).toHaveTextContent(/700[.,]00 Minuto/);
-        expect(row).toHaveTextContent('dashboard.voucherIssuedBy');
-        expect(row).toHaveTextContent('dashboard.expiresInDays:15');
-        expect(screen.queryByTestId('dashboard-open-wallet-btn')).not.toBeInTheDocument();
-
-        fireEvent.click(row);
-        expect(mockNavigate).toHaveBeenCalledWith({
-            view: 'voucher_details',
-            voucherId: 'inst-1',
-            previousView: { view: 'logged_in' },
-        });
-
-        simpleRender.unmount();
-
-        // Expert mode exposes button to open full voucher list with filters
-        render(
-            <UiModeProvider initialMode="expert">
-                <Dashboard />
-            </UiModeProvider>
-        );
-
-        fireEvent.click(await screen.findByTestId('dashboard-vouchers-toggle'));
-        const openWalletBtn = await screen.findByTestId('dashboard-open-wallet-btn');
-        fireEvent.click(openWalletBtn);
-        expect(mockNavigate).toHaveBeenCalledWith({ view: 'wallet' });
     });
 
     it('hides security warning card when integrityReport is null and maps invalidSignature report', async () => {
@@ -1220,72 +1175,5 @@ describe('Dashboard Component', () => {
         } finally {
             statusSpy.mockRestore();
         }
-    });
-
-    it('renders compact protection badges in ActiveVouchersDisclosure for online, offline, and notary vouchers, and hides them on test vouchers', () => {
-        const makeRow = (id: string, overrides: Partial<VoucherSummary>): VoucherSummary => ({
-            localInstanceId: id,
-            status: 'active',
-            validUntil: '2028-01-01T00:00:00Z',
-            creatorId: 'did:key:zAlice',
-            description: '',
-            currentAmount: '10',
-            unit: 'Taler',
-            rawStandardName: 'FreeTaler',
-            voucherStandardUuid: 'std-1',
-            transactionCount: 0,
-            signaturesCount: 0,
-            hasCollateral: false,
-            isTestVoucher: false,
-            displayCurrency: 'Taler',
-            displayStandardName: 'FreeTaler',
-            allowPartialTransfers: true,
-            ...overrides,
-        });
-
-        render(
-            <UiModeProvider initialMode="simple">
-                <ActiveVouchersDisclosure
-                    activeVouchers={[
-                        makeRow('v-on', { hasLayer2Anchor: true, l2BackendKind: 'sync_lock' }),
-                        makeRow('v-off', { hasLayer2Anchor: false, l2BackendKind: 'none' }),
-                        makeRow('v-hmnn', { hasLayer2Anchor: true, l2BackendKind: 'hmnn' }),
-                        makeRow('v-test', { isTestVoucher: true, hasLayer2Anchor: false, l2BackendKind: 'none' }),
-                        makeRow('v-expired', {
-                            isTestVoucher: true,
-                            hasLayer2Anchor: true,
-                            l2BackendKind: 'sync_lock',
-                            pastL2Retention: true,
-                        }),
-                    ]}
-                    resolveIdentity={() => 'Alice'}
-                    onNavigate={mockNavigate}
-                />
-            </UiModeProvider>,
-        );
-
-        fireEvent.click(screen.getByTestId('dashboard-vouchers-toggle'));
-        const rows = screen.getAllByTestId('dashboard-voucher-row');
-        expect(rows).toHaveLength(5);
-        expect(rows[0].querySelector('[data-testid="dashboard-voucher-protection-badge"]')).toHaveAttribute(
-            'data-protection-kind',
-            'online_postbox',
-        );
-        expect(rows[1].querySelector('[data-testid="dashboard-voucher-protection-badge"]')).toHaveAttribute(
-            'data-protection-kind',
-            'offline_only',
-        );
-        expect(rows[2].querySelector('[data-testid="dashboard-voucher-protection-badge"]')).toHaveAttribute(
-            'data-protection-kind',
-            'notary_cell',
-        );
-        expect(rows[3].querySelector('[data-testid="dashboard-voucher-protection-badge"]')).toHaveAttribute(
-            'data-protection-kind',
-            'offline_only',
-        );
-        expect(rows[4].querySelector('[data-testid="dashboard-voucher-protection-badge"]')).toHaveAttribute(
-            'data-protection-kind',
-            'protection_expired',
-        );
     });
 });

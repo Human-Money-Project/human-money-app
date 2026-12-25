@@ -159,17 +159,16 @@ Legende: **E** = im einfachen Modus sichtbar · **A** = automatisch / Standardwe
 
 | Bereich | Einfach | Erweitert |
 |---|---|---|
-| Hauptpunkte | **Übersicht** · **Verlauf** · **Kontakte** · **Marktplatz** | zusätzlich **Meine Gutscheine** (Detailliste mit Filtern) |
+| Hauptpunkte | **Übersicht** · **Meine Gutscheine** · **Verlauf** · **Kontakte** · **Marktplatz** | gleich (plus Filter/Details) |
 | Unten | Hilfe · Einstellungen · Abmelden | zusätzlich Konflikte (immer), Support, Fehler melden |
 | Konflikte | **Nur als Banner bzw. Menüpunkt, wenn offen** (sicherheitsrelevant, immer sichtbar) | dauerhaft als Menüpunkt |
 | Kopf | Name, Avatar, Sperren | zusätzlich **ID** |
 
 Doppelten Titel „Human Money App“ in Sidebar **und** Kopfzeile auflösen. In der Kopfzeile steht künftig der Seitentitel bzw. der `UiModeToggle`.
 
-### 4.2 Übersicht (Dashboard und Wallet zusammengelegt)
+### 4.2 Übersicht (Dashboard)
 
-- **E:** Guthaben pro Währung (große Kacheln), drei Aktionen **Senden / Empfangen / Erstellen**, offene Anfragen (Bürgschaft, Kontaktaustausch), Sicherungs-Ampel, Erste-Schritte-Checkliste.
-- **E:** „Meine Gutscheine anzeigen ▾“ öffnet eine einfache Liste (Betrag, Aussteller, läuft ab in …).
+- **E:** Guthaben pro Währung (große Kacheln, Klick springt direkt in die gefilterte Gutschein-Liste), drei Aktionen **Senden / Empfangen / Erstellen**, offene Anfragen (Bürgschaft, Kontaktaustausch), Sicherungs-Ampel, Erste-Schritte-Checkliste.
 - **A:** Ein fehlendes Profil-Siegel wird beim Start **still erneuert**. Ein Banner erscheint nur bei echtem Handlungsbedarf, dann gelb und mit verständlichem Satz statt Rot mit „mathematische Fallen“.
 - **X:** **ID** im Kopf, Umschaltung Netto/Verfügbar, Suche/Sortierung/Filter (Wallet-Ansicht), Integritätsbericht.
 - **E:** Leere Zustände immer mit Aktion („Noch keine Gutscheine – [Erstellen] [Empfangen]“).

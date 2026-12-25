@@ -7,6 +7,7 @@ import { transferService } from '../../../services/transferService';
 import { contactService } from '../../../services/contactService';
 import { settingsService } from '../../../services/settingsService';
 import { AppConfigDto, TransactionRecord, Contact, WalletEvent } from '../../../types';
+import { APP_EVENTS } from '../../../utils/appEvents';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { save } from '@tauri-apps/plugin-dialog';
 import { writeFile } from '@tauri-apps/plugin-fs';
@@ -403,7 +404,7 @@ describe('TransactionHistoryView', () => {
         });
     });
 
-    it('does not show deprecated Activities button or event log disclosures in simple mode', async () => {
+    it('hides the Protokoll tab and per-transaction event log in simple mode while still detecting quarantined status from events', async () => {
         const mockEvents: WalletEvent[] = [
             {
                 eventId: 'ev-1',
@@ -419,6 +420,18 @@ describe('TransactionHistoryView', () => {
                     counterpartyName: 'Alice Wonder',
                 },
             },
+            {
+                eventId: 'ev-q-1',
+                localInstanceId: 'v-1',
+                voucherId: 'voucher-1',
+                timestamp: '2026-06-01T12:01:00.000Z',
+                eventType: 'voucherQuarantined',
+                bffData: {
+                    displayCurrency: 'Minuto',
+                    amount: '100.00',
+                    isTestVoucher: false,
+                },
+            },
         ];
         vi.mocked(transferService.getEventHistory).mockResolvedValue(mockEvents);
 
@@ -430,22 +443,25 @@ describe('TransactionHistoryView', () => {
 
         fireEvent.click(screen.getByTestId('page-header-more-actions'));
         expect(screen.getByText('history.exportCsv')).toBeInTheDocument();
-        expect(screen.queryByText('history.eventLogButton')).not.toBeInTheDocument();
-        expect(screen.queryByTestId('history-event-log-toggle')).not.toBeInTheDocument();
+        expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('history-tab-events')).not.toBeInTheDocument();
 
-        // Expand transaction row: per-tx event log remains expert-only
+        // Expand transaction row: per-tx event log remains expert-only,
+        // while quarantine detection still works in simple mode.
         const aliceToggle = screen
             .getByText('Alice Wonder')
             .closest('[data-testid="tx-row-layout"]')
             ?.querySelector('[data-testid="tx-row-toggle"]') as HTMLElement;
         fireEvent.click(aliceToggle);
         await waitFor(() => {
-            expect(screen.getByText('history.txStatus')).toBeInTheDocument();
+            expect(screen.getByTestId('tx-status-box')).toHaveTextContent(
+                'history.statusQuarantined',
+            );
         });
         expect(screen.queryByTestId('tx-event-log-toggle')).not.toBeInTheDocument();
     });
 
-    it('renders global and per-transaction event log disclosures in expert mode', async () => {
+    it('renders Protokoll as a separate expert tab defaulting to lifecycle events, hides filters and CSV export there, and keeps per-tx mini log on Zahlungen', async () => {
         const mockEvents: WalletEvent[] = [
             {
                 eventId: 'ev-1',
@@ -478,16 +494,14 @@ describe('TransactionHistoryView', () => {
 
         renderWithMode('expert');
 
-        const globalToggle = await screen.findByTestId('history-event-log-toggle');
-        expect(screen.queryByTestId('history-event-log-content')).not.toBeInTheDocument();
+        // Default tab is Zahlungen; badge reflects lifecycle event count (1, not 2)
+        const eventsTab = await screen.findByTestId('history-tab-events');
+        expect(screen.getByTestId('history-tab-payments')).toHaveAttribute('aria-selected', 'true');
+        expect(screen.getByTestId('history-events-badge')).toHaveTextContent('1');
+        expect(screen.getByTestId('page-header-more-actions')).toBeInTheDocument();
+        expect(screen.getByPlaceholderText('history.searchPlaceholder')).toBeInTheDocument();
 
-        fireEvent.click(globalToggle);
-        await waitFor(() => {
-            expect(screen.getByTestId('history-event-log-content')).toBeInTheDocument();
-            expect(screen.getByText('history.eventCreated')).toBeInTheDocument();
-        });
-
-        // Expand tx-1-rec and inspect per-transaction event log
+        // Mini-log inside expanded payment row remains intact on Zahlungen tab
         const aliceToggle = screen
             .getByText('Alice Wonder')
             .closest('[data-testid="tx-row-layout"]')
@@ -495,11 +509,41 @@ describe('TransactionHistoryView', () => {
         fireEvent.click(aliceToggle);
         const txToggle = await screen.findByTestId('tx-event-log-toggle');
         fireEvent.click(txToggle);
-
         await waitFor(() => {
-            expect(screen.getByTestId('tx-event-log-content')).toBeInTheDocument();
             expect(screen.getByTestId('tx-event-log-content')).toHaveTextContent('#v-1');
         });
+
+        // Switch to Protokoll tab: hides search/filter bar & header CSV menu action
+        fireEvent.click(eventsTab);
+        expect(await screen.findByTestId('history-event-log-panel')).toBeInTheDocument();
+        expect(screen.queryByPlaceholderText('history.searchPlaceholder')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('page-header-more-actions')).not.toBeInTheDocument();
+
+        // Default view shows only lifecycle events (no duplicate transferReceived)
+        const rowsDefault = screen.getAllByTestId('history-event-log-row');
+        expect(rowsDefault).toHaveLength(1);
+        expect(rowsDefault[0]).toHaveTextContent('history.eventCreated');
+        expect(rowsDefault[0]).toHaveTextContent(/50[.,]00 Minuto/);
+
+        // Clicking lifecycle event preserves events tab return path
+        fireEvent.click(rowsDefault[0]);
+        expect(mockNavigate).toHaveBeenCalledWith({
+            view: 'voucher_details',
+            voucherId: 'v-created-99',
+            previousView: {
+                view: 'transaction_history',
+                initialTab: 'events',
+            },
+        });
+
+        // Toggling "Zahlungen auch anzeigen" reveals transfer events as non-interactive rows
+        fireEvent.click(screen.getByTestId('history-event-log-show-transfers'));
+        const rowsAll = screen.getAllByTestId('history-event-log-row');
+        expect(rowsAll).toHaveLength(2);
+        expect(rowsAll[0]).toHaveTextContent('history.eventReceived');
+        expect(rowsAll[0].tagName).toBe('DIV');
+        expect(rowsAll[1]).toHaveTextContent('history.eventCreated');
+        expect(rowsAll[1].tagName).toBe('BUTTON');
     });
 
     it('triggers CSV export from the header more menu in expert mode', async () => {
@@ -968,5 +1012,148 @@ describe('TransactionHistoryView', () => {
         expect(statusBox).toHaveTextContent('history.statusReceivedVerified');
         expect(statusBox).not.toHaveTextContent('history.statusSentAcknowledged');
         expect(screen.queryByTestId('acknowledged-payment-detail')).not.toBeInTheDocument();
+    });
+
+    it('paginates older events, prevents duplicate parallel loads, deduplicates overlapping eventIds, and preserves older pages on inbox refresh', async () => {
+        const makeEvent = (index: number, overrides: Partial<WalletEvent> = {}): WalletEvent => {
+            const ts = new Date(Date.UTC(2026, 5, 1, 12, 0, 0) - index * 60_000).toISOString();
+            return {
+                eventId: `ev-${String(index).padStart(3, '0')}`,
+                localInstanceId: `inst-${index}`,
+                voucherId: `vid-${index}`,
+                timestamp: ts,
+                eventType: 'transferReceived',
+                bffData: {
+                    displayCurrency: 'Minuto',
+                    amount: '1.00',
+                    isTestVoucher: false,
+                    counterpartyName: 'Alice',
+                },
+                ...overrides,
+            };
+        };
+
+        const page0 = Array.from({ length: 100 }, (_, i) => makeEvent(i));
+        let resolvePage1!: (rows: WalletEvent[]) => void;
+        const page1Promise = new Promise<WalletEvent[]>((resolve) => {
+            resolvePage1 = resolve;
+        });
+
+        vi.mocked(transferService.getEventHistory)
+            .mockResolvedValueOnce(page0)
+            .mockReturnValueOnce(page1Promise);
+
+        render(
+            <UiModeProvider initialMode="expert">
+                <TransactionHistoryView initialTab="events" />
+            </UiModeProvider>,
+        );
+
+        // Initial page has 100 transfers -> shows honest emptyWithMore + load-more button, no exact badge
+        expect(await screen.findByTestId('history-event-log-empty')).toHaveTextContent(
+            'history.eventLogEmptyWithMore',
+        );
+        expect(screen.queryByTestId('history-events-badge')).not.toBeInTheDocument();
+        const loadMoreBtn = screen.getByTestId('history-event-log-load-more');
+
+        // Rapid double-click must fire only one offset=100 request
+        fireEvent.click(loadMoreBtn);
+        fireEvent.click(loadMoreBtn);
+        expect(transferService.getEventHistory).toHaveBeenCalledTimes(2);
+        expect(transferService.getEventHistory).toHaveBeenLastCalledWith(100, 100);
+
+        // Resolve page 1 with one overlapping ID (ev-099) + one older lifecycle event (ev-100)
+        resolvePage1([
+            makeEvent(99),
+            makeEvent(100, { eventType: 'voucherCreated' }),
+        ]);
+
+        await waitFor(() => {
+            const rows = screen.getAllByTestId('history-event-log-row');
+            expect(rows).toHaveLength(1);
+            expect(rows[0]).toHaveTextContent('history.eventCreated');
+        });
+        expect(screen.queryByTestId('history-event-log-load-more')).not.toBeInTheDocument();
+        expect(screen.getByTestId('history-events-badge')).toHaveTextContent('1');
+
+        // Background inbox refresh returning 100 events must NOT discard ev-100 or re-enable loadMore
+        const refreshPage = Array.from({ length: 100 }, (_, i) => makeEvent(i));
+        vi.mocked(transferService.getEventHistory).mockResolvedValueOnce(refreshPage);
+        window.dispatchEvent(new Event(APP_EVENTS.POST_INBOX_UPDATED));
+
+        await waitFor(() => {
+            expect(transferService.getEventHistory).toHaveBeenCalledTimes(3);
+        });
+        expect(screen.getAllByTestId('history-event-log-row')).toHaveLength(1);
+        expect(screen.queryByTestId('history-event-log-load-more')).not.toBeInTheDocument();
+
+        // Showing transfers verifies ev-099 was deduplicated (101 total, not 102)
+        fireEvent.click(screen.getByTestId('history-event-log-show-transfers'));
+        expect(screen.getAllByTestId('history-event-log-row')).toHaveLength(101);
+    });
+
+    it('isolates event log errors from payments, clears eventsError on successful refresh, and preserves loaded events if loadMore fails', async () => {
+        vi.mocked(transferService.getEventHistory).mockRejectedValueOnce(new Error('events boom'));
+
+        const { unmount } = render(
+            <UiModeProvider initialMode="expert">
+                <TransactionHistoryView />
+            </UiModeProvider>,
+        );
+
+        // Payments tab still renders normally despite event log failure
+        expect(await screen.findByText('Alice Wonder')).toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('history-tab-events'));
+        expect(await screen.findByTestId('history-event-log-error')).toHaveTextContent(
+            'history.eventLogLoadFailed:events boom',
+        );
+        expect(screen.queryByTestId('history-event-log-empty')).not.toBeInTheDocument();
+
+        // Subsequent successful inbox refresh clears eventsError and shows loaded lifecycle event
+        vi.mocked(transferService.getEventHistory).mockResolvedValueOnce([
+            {
+                eventId: 'ev-recovered',
+                localInstanceId: 'v-rec',
+                voucherId: 'vid-rec',
+                timestamp: '2026-06-02T10:00:00.000Z',
+                eventType: 'voucherActivated',
+                bffData: { displayCurrency: 'Minuto', amount: '20.00', isTestVoucher: false },
+            },
+        ]);
+        window.dispatchEvent(new Event(APP_EVENTS.POST_INBOX_UPDATED));
+        await waitFor(() => {
+            expect(screen.queryByTestId('history-event-log-error')).not.toBeInTheDocument();
+            expect(screen.getByText('history.eventActivated')).toBeInTheDocument();
+        });
+        unmount();
+
+        // loadMore failure keeps existing rows and button; getHistory failure still allows Protokoll tab
+        const hundredEvents: WalletEvent[] = Array.from({ length: 100 }, (_, i) => ({
+            eventId: `ev-p-${i}`,
+            localInstanceId: `inst-p-${i}`,
+            voucherId: `vid-p-${i}`,
+            timestamp: new Date(Date.UTC(2026, 5, 1, 12, 0, 0) - i * 60_000).toISOString(),
+            eventType: i === 0 ? 'voucherCreated' : 'transferReceived',
+            bffData: { displayCurrency: 'Minuto', amount: '10.00', isTestVoucher: false },
+        }));
+        vi.mocked(transferService.getHistory).mockRejectedValueOnce(new Error('tx boom'));
+        vi.mocked(transferService.getEventHistory)
+            .mockResolvedValueOnce(hundredEvents)
+            .mockRejectedValueOnce(new Error('page2 boom'));
+
+        render(
+            <UiModeProvider initialMode="expert">
+                <TransactionHistoryView initialTab="events" />
+            </UiModeProvider>,
+        );
+
+        expect(await screen.findByText('history.eventCreated')).toBeInTheDocument();
+        expect(screen.queryByText('history.loadFailed:tx boom')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('history-event-log-load-more'));
+        expect(await screen.findByTestId('history-event-log-load-more-error')).toHaveTextContent(
+            'history.eventLogLoadMoreFailed:page2 boom',
+        );
+        expect(screen.getByText('history.eventCreated')).toBeInTheDocument();
+        expect(screen.getByTestId('history-event-log-load-more')).toBeEnabled();
     });
 });

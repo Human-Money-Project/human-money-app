@@ -11,7 +11,6 @@ import { useDashboardData } from './dashboard/useDashboardData';
 import { DashboardActionsGrid } from './dashboard/DashboardActionsGrid';
 import { DashboardBanners } from './dashboard/DashboardBanners';
 import { BalanceSummaryCards } from './dashboard/BalanceSummaryCards';
-import { ActiveVouchersDisclosure } from './dashboard/ActiveVouchersDisclosure';
 import { RecentActivitySection } from './dashboard/RecentActivitySection';
 
 export function Dashboard() {
@@ -125,14 +124,6 @@ export function Dashboard() {
                     onProtectedNavigate={data.handleProtectedNavigate}
                     onNavigate={data.navigate}
                 />
-
-                {!data.isLoading && (
-                    <ActiveVouchersDisclosure
-                        activeVouchers={data.activeVouchers}
-                        resolveIdentity={resolveIdentity}
-                        onNavigate={data.navigate}
-                    />
-                )}
 
                 <RecentActivitySection
                     recentActivities={data.recentActivities}

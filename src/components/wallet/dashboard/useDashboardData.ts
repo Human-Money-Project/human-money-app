@@ -63,10 +63,8 @@ export function useDashboardData() {
 
     const [userId, setUserId] = useState('');
     const [balances, setBalances] = useState<AggregatedBalance[]>([]);
-    const [activeVouchers, setActiveVouchers] = useState<VoucherSummary[]>([]);
     const [recentActivities, setRecentActivities] = useState<DashboardActivityItem[]>([]);
     const [feedbackMsg, setFeedbackMsg] = useState('');
-    const [activeVouchersCount, setActiveVouchersCount] = useState(0);
     const [incompleteCount, setIncompleteCount] = useState(0);
     const [firstIncompleteVoucherId, setFirstIncompleteVoucherId] = useState<string | null>(null);
     const [quarantinedCount, setQuarantinedCount] = useState(0);
@@ -163,18 +161,9 @@ export function useDashboardData() {
             }
 
             const allSummaries = voucherSummaries || [];
-            const activeVoucherList = allSummaries
-                .filter((v: VoucherSummary) => v.status === 'active')
-                .sort((a: VoucherSummary, b: VoucherSummary) => {
-                    const aTime = a.validUntil
-                        ? new Date(a.validUntil).getTime()
-                        : Number.MAX_SAFE_INTEGER;
-                    const bTime = b.validUntil
-                        ? new Date(b.validUntil).getTime()
-                        : Number.MAX_SAFE_INTEGER;
-                    return aTime - bTime;
-                });
-            setActiveVouchers(activeVoucherList);
+            const activeVoucherList = allSummaries.filter(
+                (v: VoucherSummary) => v.status === 'active',
+            );
 
             const countsByStandard: Record<string, number> = {};
             activeVoucherList.forEach((v: VoucherSummary) => {
@@ -184,7 +173,6 @@ export function useDashboardData() {
                 }
             });
             setVoucherCountsByStandard(countsByStandard);
-            setActiveVouchersCount(activeVoucherList.length);
             setHasVoucher(deriveHasVoucher(allSummaries, balanceList || []));
             const incompleteList = allSummaries.filter(
                 (v: VoucherSummary) => v.status === 'incomplete',
@@ -660,10 +648,8 @@ export function useDashboardData() {
         integrityReport,
         userId,
         balances,
-        activeVouchers,
         recentActivities,
         feedbackMsg,
-        activeVouchersCount,
         incompleteCount,
         firstIncompleteVoucherId,
         quarantinedCount,

@@ -405,6 +405,7 @@ export function TransactionDetailsModal({
                                     'history',
                                     t,
                                     resolveIdentity,
+                                    formatUnit,
                                 );
                                 const Icon = HISTORY_EVENT_ICONS[pres.kind];
                                 return (

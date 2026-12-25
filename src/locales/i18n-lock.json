@@ -8454,16 +8454,6 @@
       "it": "ai-translated"
     }
   },
-  "dashboard.openFullVoucherList": {
-    "source_text": "Open full voucher list with filters",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "dashboard.openSyncSettings": {
     "source_text": "Sync Settings",
     "status": {
@@ -9036,16 +9026,6 @@
       "it": "ai-translated"
     }
   },
-  "dashboard.showMyVouchers": {
-    "source_text": "Show my vouchers ({{count}})",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "dashboard.soleDeprecatingSyncDesc": {
     "source_text": "Your only postbox will shut down on {{date}}. Connect another postbox in time.",
     "status": {
@@ -9291,16 +9271,6 @@
   },
   "dashboard.voucherExpiredShort": {
     "source_text": "expired",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "dashboard.voucherIssuedBy": {
-    "source_text": "by {{issuer}}",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -12995,16 +12965,6 @@
       "it": "ai-translated"
     },
     "ai_hint": "Activity log status event message."
-  },
-  "history.eventLogSectionTitle": {
-    "source_text": "Event Log ({{count}})",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
   },
   "history.eventQuarantine": {
     "source_text": "Voucher quarantined",

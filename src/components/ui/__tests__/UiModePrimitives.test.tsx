@@ -369,4 +369,46 @@ describe('UI Mode Primitives', () => {
         expect(screen.getByTestId('active-tab-disabled-test')).toHaveTextContent('enabledSecond');
         expect(screen.getByRole('tab', { name: 'Enabled Second' })).toHaveAttribute('aria-selected', 'true');
     });
+
+    it('SegmentedTabs hideWhenSingle hides tablist in simple mode while still normalizing activeTab when leaving expert mode', () => {
+        function HideSingleHarness() {
+            const [active, setActive] = useState<'payments' | 'events'>('payments');
+            return (
+                <>
+                    <UiModeToggle variant="compact" />
+                    <span data-testid="hide-single-active">{active}</span>
+                    <SegmentedTabs
+                        hideWhenSingle
+                        activeTab={active}
+                        onChange={setActive}
+                        tabs={[
+                            { id: 'payments', label: 'Payments' },
+                            { id: 'events', label: 'Event log', advancedOnly: true },
+                        ]}
+                    />
+                </>
+            );
+        }
+
+        render(
+            <UiModeProvider initialMode="simple">
+                <HideSingleHarness />
+            </UiModeProvider>
+        );
+
+        expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+        expect(screen.getByTestId('hide-single-active')).toHaveTextContent('payments');
+
+        fireEvent.click(screen.getByTestId('ui-mode-expert'));
+        expect(screen.getByRole('tablist')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('tab', { name: 'Event log' }));
+        expect(screen.getByTestId('hide-single-active')).toHaveTextContent('events');
+
+        fireEvent.click(screen.getByTestId('ui-mode-simple'));
+        expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+        expect(screen.getByTestId('hide-single-active')).toHaveTextContent('payments');
+
+        fireEvent.click(screen.getByTestId('ui-mode-expert'));
+        expect(screen.getByTestId('hide-single-active')).toHaveTextContent('payments');
+    });
 });
