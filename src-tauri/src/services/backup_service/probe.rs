@@ -79,19 +79,89 @@ fn parse_pasted_sync_input(trimmed: &str) -> PastedSyncInput {
     }
 }
 
+async fn expand_json_sync_list_inputs(
+    inputs: Vec<PastedSyncInput>,
+    probe_client: &reqwest::Client,
+) -> (Vec<PastedSyncInput>, Vec<String>) {
+    let mut expanded: Vec<PastedSyncInput> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+
+    for pasted in inputs {
+        let Some(raw_url) = pasted
+            .write_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            expanded.push(pasted);
+            continue;
+        };
+        if !crate::services::update_service::is_json_list_url(raw_url) {
+            expanded.push(pasted);
+            continue;
+        }
+        let normalized_list_url = if !raw_url.contains("://") {
+            format!("https://{}", raw_url)
+        } else {
+            raw_url.to_string()
+        };
+        if let Err(e) = crate::sync_client::validate_sync_url(&normalized_list_url) {
+            errors.push(format!("{}: {}", normalized_list_url, e));
+            continue;
+        }
+        let bytes =
+            match crate::sync_client::fetch_bounded_json_list_bytes(probe_client, &normalized_list_url)
+                .await
+            {
+                Ok(b) => b,
+                Err(e) => {
+                    errors.push(format!("{}: {}", normalized_list_url, e));
+                    continue;
+                }
+            };
+        let parsed = match crate::services::sync_engine::starter_sync::parse_sync_list_json_bytes(&bytes) {
+            Ok(p) => p,
+            Err(e) => {
+                errors.push(format!("{}: {}", normalized_list_url, e.message));
+                continue;
+            }
+        };
+        for server_url in parsed.servers {
+            if expanded.len() >= MAX_PROBE_SYNC_INPUTS {
+                break;
+            }
+            if expanded
+                .iter()
+                .any(|existing| existing.write_url.as_deref() == Some(server_url.as_str()))
+            {
+                continue;
+            }
+            expanded.push(PastedSyncInput {
+                write_url: Some(server_url),
+                ..Default::default()
+            });
+        }
+    }
+
+    (expanded, errors)
+}
+
 async fn collect_sync_probe_candidates(
     non_empty_inputs: Vec<PastedSyncInput>,
     my_ed_sk: &ed25519_dalek::SigningKey,
     master_seed: &[u8; 32],
 ) -> CollectedProbeCandidates {
     let probe_client = crate::sync_client::create_sync_probe_client();
+    let (expanded_inputs, mut list_errors) =
+        expand_json_sync_list_inputs(non_empty_inputs, &probe_client).await;
     let mut collected = CollectedProbeCandidates {
         resolved_sync_targets: Vec::new(),
         candidate_tasks: Vec::new(),
         errors: Vec::new(),
     };
+    collected.errors.append(&mut list_errors);
 
-    for pasted in non_empty_inputs {
+    for pasted in expanded_inputs {
         let Some(raw_url) = pasted
             .write_url
             .as_deref()
@@ -552,7 +622,7 @@ pub(crate) async fn probe_sync_backup_from_inputs(
         return Err(FrontendError::from(future_format_errors.join(" | ")));
     }
 
-    if !resolved_sync_targets.is_empty() {
+    if !resolved_sync_targets.is_empty() && errors.is_empty() {
         return Ok(SyncBackupProbeResultDto {
             status: "not_found".to_string(),
             staged_path: None,

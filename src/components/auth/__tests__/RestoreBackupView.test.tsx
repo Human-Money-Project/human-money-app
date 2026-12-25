@@ -2,7 +2,10 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { RestoreBackupView } from '../RestoreBackupView';
 import { PostRestoreSummary } from '../restore/PostRestoreSummary';
-import { resolveDefaultCollisionChoice } from '../restore/restoreBackupHelpers';
+import {
+    parseEffectiveSyncInputsDetailed,
+    resolveDefaultCollisionChoice,
+} from '../restore/restoreBackupHelpers';
 import { backupService } from '../../../services/backupService';
 import { recoveryService } from '../../../services/recoveryService';
 import { profileService } from '../../../services/profileService';
@@ -1112,5 +1115,131 @@ describe('RestoreBackupView', () => {
         expect(screen.getByTestId('selected-backup-source-label')).toHaveTextContent(
             '/home/user/Backups/my-backup.hmcbackup'
         );
+    });
+
+    it('extracts deduplicated sync URLs from contact and sync links and flags links without postbox address', () => {
+        const aliceDid = 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK';
+
+        // Single humoco://contact embedded in chat message with duplicate URL
+        const fromContact = parseEffectiveSyncInputsDetailed(
+            `Hier ist dein Link: humoco://contact?did=${aliceDid}&name=Alice&sync=postfach.verein.de&sync=https%3A%2F%2Fpostfach.verein.de%2Fsync.php&sync=backup2.verein.de, danke!`,
+            true,
+            null
+        );
+        expect(fromContact).toEqual({
+            inputs: [
+                'https://postfach.verein.de/sync.php',
+                'https://backup2.verein.de/sync.php',
+            ],
+            linkWithoutSync: false,
+        });
+
+        // Multiple mixed links: contact URI + .json sync list URI
+        const mixed = parseEffectiveSyncInputsDetailed(
+            `humoco://contact?did=${aliceDid}&sync=alpha.example.org\nhumoco://sync?url=https%3A%2F%2Fverein.example.org%2Fsync-list.json`,
+            true,
+            null
+        );
+        expect(mixed).toEqual({
+            inputs: [
+                'https://alpha.example.org/sync.php',
+                'https://verein.example.org/sync-list.json',
+            ],
+            linkWithoutSync: false,
+        });
+
+        // Contact link without sync= must NOT silently return empty without warning
+        const contactWithoutSync = parseEffectiveSyncInputsDetailed(
+            `Hier der Kontakt: humoco://contact?did=${aliceDid}&name=Alice`,
+            true,
+            null
+        );
+        expect(contactWithoutSync).toEqual({
+            inputs: [],
+            linkWithoutSync: true,
+        });
+
+        // Invalid javascript: sync link must also fail closed as missing address
+        const badScheme = parseEffectiveSyncInputsDetailed(
+            'humoco://sync?url=javascript:alert(1)',
+            true,
+            null
+        );
+        expect(badScheme).toEqual({
+            inputs: [],
+            linkWithoutSync: true,
+        });
+
+        // Plain URL list and raw JSON descriptor stay unchanged
+        expect(parseEffectiveSyncInputsDetailed('a.example.org, b.example.org', true, null)).toEqual({
+            inputs: ['a.example.org', 'b.example.org'],
+            linkWithoutSync: false,
+        });
+        expect(parseEffectiveSyncInputsDetailed('{"writeUrl":"https://x.example"}', true, null)).toEqual({
+            inputs: ['{"writeUrl":"https://x.example"}'],
+            linkWithoutSync: false,
+        });
+    });
+
+    it('blocks silent empty-profile fallback when a pasted contact link has no postbox address', async () => {
+        render(<RestoreBackupView onRestoreSuccess={onRestoreSuccess} onBack={onBack} />);
+
+        fireEvent.click(screen.getByTestId('choose-words-or-sheet-btn'));
+        fireEvent.change(screen.getByTestId('restore-words-word-0'), {
+            target: { value: VALID_12 },
+        });
+        fireEvent.change(screen.getByTestId('restore-sync-input'), {
+            target: {
+                value: 'humoco://contact?did=did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK&name=Alice',
+            },
+        });
+        await waitFor(() => {
+            expect(screen.getByTestId('words-continue-btn')).not.toBeDisabled();
+        });
+        fireEvent.click(screen.getByTestId('words-continue-btn'));
+
+        await waitFor(() => {
+            expect(screen.getByText(/did not contain a Postbox address/i)).toBeInTheDocument();
+        });
+        expect(backupService.previewMnemonicIdentity).not.toHaveBeenCalled();
+        expect(backupService.probeSyncBackup).not.toHaveBeenCalled();
+        expect(screen.queryByTestId('direct-open-profile-submit-btn')).toBeNull();
+    });
+
+    it('bridges from unreachable postbox card to recovery contacts', async () => {
+        vi.mocked(backupService.probeSyncBackup).mockResolvedValue({
+            status: 'unreachable',
+            stagedPath: null,
+            matchedKeyKind: null,
+            sourceUrl: null,
+            inspection: null,
+            userId: 'did:key:z6MkAlice',
+            localCollision: null,
+            resolvedSyncTargets: [],
+            error: 'timeout',
+        });
+
+        render(<RestoreBackupView onRestoreSuccess={onRestoreSuccess} onBack={onBack} />);
+
+        fireEvent.click(screen.getByTestId('choose-words-or-sheet-btn'));
+        fireEvent.change(screen.getByTestId('restore-words-word-0'), {
+            target: { value: VALID_12 },
+        });
+        fireEvent.change(screen.getByTestId('restore-sync-input'), {
+            target: { value: 'https://down.example.org' },
+        });
+        await waitFor(() => {
+            expect(screen.getByTestId('words-continue-btn')).not.toBeDisabled();
+        });
+        fireEvent.click(screen.getByTestId('words-continue-btn'));
+
+        await waitFor(() => {
+            expect(screen.getByTestId('switch-to-social-from-unreachable-btn')).toBeInTheDocument();
+        });
+        fireEvent.click(screen.getByTestId('switch-to-social-from-unreachable-btn'));
+
+        await waitFor(() => {
+            expect(screen.getByTestId('start-social-recovery-btn')).toBeInTheDocument();
+        });
     });
 });

@@ -1,14 +1,16 @@
 // src/components/contacts/ContactViewDialog.tsx
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     AlertCircle,
     Banknote,
     Building2,
+    Check,
     Edit3,
     IdCard,
     MessageSquare,
     Server,
+    Share2,
     ShieldCheck,
     Tag,
     Trash2,
@@ -16,6 +18,8 @@ import {
 } from 'lucide-react';
 import type { Contact, FrontendKnownCardSummary } from '../../types';
 import type { ResolvedCreatorBalance } from '../../hooks/useCreatorBalances';
+import { copyToClipboard } from '../../utils/clipboard';
+import { buildContactUri, normalizeSyncUrlInput } from '../../utils/humocoUri';
 import { hasContactPostSync } from '../../utils/syncCapability';
 import { CreatorBalanceBadge } from '../common/CreatorBalanceBadge';
 import { Advanced } from '../ui/Advanced';
@@ -40,6 +44,36 @@ export interface ContactViewDialogProps {
     onOpenCard?: (did: string) => void;
 }
 
+function buildPublicContactShareUri(contact: Contact): string {
+    const firstLast = `${contact.profile.firstName || ''} ${contact.profile.lastName || ''}`.trim();
+    const realName =
+        firstLast ||
+        contact.profile.organization?.trim() ||
+        contact.profile.community?.trim() ||
+        undefined;
+
+    const syncUrls: string[] = [];
+    const seen = new Set<string>();
+    for (const syncEp of contact.syncs ?? []) {
+        if (syncUrls.length >= 3) break;
+        const isRevoked = (syncEp.status ?? '').trim().toLowerCase() === 'revoked';
+        const rawUrl = isRevoked
+            ? syncEp.replacement?.writeUrl?.trim() || syncEp.replacement?.readUrl?.trim() || ''
+            : syncEp.writeUrl?.trim() || syncEp.readUrl?.trim() || '';
+        if (!rawUrl) continue;
+        const normKey = normalizeSyncUrlInput(rawUrl).toLowerCase();
+        if (!normKey || seen.has(normKey)) continue;
+        seen.add(normKey);
+        syncUrls.push(rawUrl);
+    }
+
+    return buildContactUri({
+        did: contact.did,
+        name: realName,
+        syncUrls: syncUrls.length > 0 ? syncUrls : undefined,
+    });
+}
+
 export const ContactViewDialog: React.FC<ContactViewDialogProps> = ({
     contact,
     isGuardian = false,
@@ -54,8 +88,44 @@ export const ContactViewDialog: React.FC<ContactViewDialogProps> = ({
     onOpenCard,
 }) => {
     const { t } = useTranslation();
+    const [shareCopied, setShareCopied] = useState(false);
+    const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const mountedRef = useRef(true);
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            if (copyResetTimerRef.current) {
+                clearTimeout(copyResetTimerRef.current);
+            }
+        };
+    }, []);
+
+    useEffect(() => {
+        setShareCopied(false);
+        if (copyResetTimerRef.current) {
+            clearTimeout(copyResetTimerRef.current);
+            copyResetTimerRef.current = null;
+        }
+    }, [contact?.did]);
 
     if (!contact) return null;
+
+    const handleShareContact = async () => {
+        const uri = buildPublicContactShareUri(contact);
+        const ok = await copyToClipboard(uri);
+        if (!mountedRef.current || !ok) return;
+        setShareCopied(true);
+        if (copyResetTimerRef.current) {
+            clearTimeout(copyResetTimerRef.current);
+        }
+        copyResetTimerRef.current = setTimeout(() => {
+            if (mountedRef.current) {
+                setShareCopied(false);
+            }
+        }, 2000);
+    };
 
     const displayName =
         contact.profile.firstName || contact.profile.lastName
@@ -147,6 +217,19 @@ export const ContactViewDialog: React.FC<ContactViewDialogProps> = ({
                                 <span>{t('contacts.payContact')}</span>
                             </Button>
                         )}
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid="contact-view-share-button"
+                            onClick={() => void handleShareContact()}
+                            className="gap-1.5 text-xs"
+                        >
+                            {shareCopied ? <Check size={14} /> : <Share2 size={14} />}
+                            <span>
+                                {shareCopied ? t('common.copied') : t('contacts.shareContactBtn')}
+                            </span>
+                        </Button>
                         {knownCard && onOpenCard && (
                             <Button
                                 type="button"

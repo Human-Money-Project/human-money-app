@@ -65,6 +65,79 @@ pub fn inspect_guardian_recovery_request_impl(
     })
 }
 
+fn is_valid_recovery_extra_descriptor(d: &humoco_market::DropDescriptor) -> bool {
+    const MAX_URL_BYTES: usize = 512;
+    let url_ok = |u: &str| {
+        !u.is_empty()
+            && u.len() <= MAX_URL_BYTES
+            && !u.chars().any(|c| c.is_control() || c.is_whitespace())
+            && (u.starts_with("https://") || humoco_market::sd_card::is_loopback_http(u))
+    };
+    let dp = d.drop_pub.trim();
+    let dp_ok = !dp.is_empty() && dp.len() <= 128 && !dp.chars().any(char::is_control);
+    let slot_ok = d
+        .slot_id
+        .as_deref()
+        .is_none_or(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control));
+    url_ok(&d.write_url) && url_ok(&d.read_url) && dp_ok && slot_ok
+}
+
+pub(super) fn collect_guardian_extra_sync_descriptors(
+    entry: &humoco_market::GuardianVaultEntry,
+    contacts: &[crate::models::FrontendContact],
+    own_hosted_descriptor: Option<&humoco_market::DropDescriptor>,
+) -> Vec<humoco_market::DropDescriptor> {
+    let mut seen: std::collections::HashSet<String> = entry
+        .backup_sync_descriptors
+        .iter()
+        .map(|d| crate::services::sync_endpoints::normalize_sync_url(&d.write_url))
+        .filter(|u| !u.is_empty())
+        .collect();
+    let mut extras = Vec::new();
+    let mut try_push = |candidate: humoco_market::DropDescriptor| {
+        if extras.len() >= humoco_market::MAX_RECOVERY_SYNC_DESCRIPTORS {
+            return;
+        }
+        if !is_valid_recovery_extra_descriptor(&candidate) {
+            return;
+        }
+        let norm = crate::services::sync_endpoints::normalize_sync_url(&candidate.write_url);
+        if norm.is_empty() || !seen.insert(norm) {
+            return;
+        }
+        extras.push(candidate);
+    };
+
+    if let Some(admin_desc) = own_hosted_descriptor {
+        try_push(admin_desc.clone());
+    }
+
+    for contact in contacts
+        .iter()
+        .filter(|c| is_same_account_id(&c.did, &entry.owner_did))
+    {
+        for sync in &contact.syncs {
+            if crate::services::sync_endpoints::is_endpoint_revoked(&sync.status) {
+                continue;
+            }
+            let clean_slot = sync
+                .slot_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            try_push(humoco_market::DropDescriptor {
+                write_url: sync.write_url.trim().to_string(),
+                read_url: sync.read_url.trim().to_string(),
+                drop_pub: sync.drop_pub.trim().to_string(),
+                slot_id: clean_slot,
+            });
+        }
+    }
+
+    extras
+}
+
 pub fn approve_guardian_recovery_request_impl(
     request_uri: String,
     owner_did: String,
@@ -92,15 +165,11 @@ pub fn approve_guardian_recovery_request_impl(
         let resolved_name =
             resolve_ward_display_name(&entry.owner_did, &entry.owner_display_name, &contacts);
 
-        // Collect extra known sync descriptors from own hosted sync
-        let mut extras = Vec::new();
-        if let Some(admin) =
+        let own_hosted =
             crate::services::sync_engine::admin::load_stored_sync_admin_opt(&mut service, password)?
-        {
-            if !admin.descriptor.write_url.is_empty() {
-                extras.push(admin.descriptor.clone());
-            }
-        }
+                .map(|admin| admin.descriptor);
+        let extras =
+            collect_guardian_extra_sync_descriptors(&entry, &contacts, own_hosted.as_ref());
 
         (entry, extras, resolved_name)
     };

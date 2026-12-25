@@ -2596,3 +2596,207 @@ fn plan10_recovery_protection_status_ignores_ghost_postbox_when_no_targets_remai
     );
     assert!(!status.has_voucher_backup);
 }
+
+#[tokio::test]
+async fn guardian_approval_merges_valid_contact_sync_and_skips_incomplete_or_revoked() {
+    let base_dir = TempDirGuard::new("guardian_contact_extras");
+    let pass = "TestPassword123!";
+    let (alice_state, alice_did) = create_wallet_state(&base_dir, "alice", ALICE_PHRASE, pass);
+    let (bob_state, bob_did) = create_wallet_state(&base_dir, "bob", BOB_PHRASE, pass);
+    let (_carol_state, carol_did) = create_wallet_state(&base_dir, "carol", CHARLIE_PHRASE, pass);
+    let (_dave_state, dave_did) = create_wallet_state(&base_dir, "dave", READER1_PHRASE, pass);
+
+    save_trusted_contacts(
+        &alice_state,
+        pass,
+        &[
+            (&bob_did, "Bob", 2),
+            (&carol_did, "Carol", 2),
+            (&dave_did, "Dave", 2),
+        ],
+    );
+
+    setup_social_recovery_guardians_with_params(
+        pass.to_string(),
+        vec![bob_did.clone(), carol_did, dave_did],
+        2,
+        [1, 2, 3],
+        default_answers(),
+        RecoveryKdfParams::new_fast_test(),
+        &alice_state,
+        None,
+    )
+    .await
+    .unwrap();
+    let owner_state = load_owner_state_unwrap(&alice_state, pass);
+    deliver_sealed_entry_to_guardian(&owner_state, &bob_state, &bob_did, pass);
+
+    // Populate Bob's address book for Alice with incomplete, revoked, and 1 valid descriptor.
+    // (`save_contact` stores at most MAX_CARD_DROPS = 3 entries.)
+    let alice_syncs = vec![
+        crate::models::FrontendSyncDescriptor {
+            write_url: "https://incomplete.example.org/sync.php".to_string(),
+            read_url: String::new(),
+            drop_pub: String::new(),
+            status: "active".to_string(),
+            ..Default::default()
+        },
+        crate::models::FrontendSyncDescriptor {
+            write_url: "https://revoked.example.org/sync.php".to_string(),
+            read_url: "https://revoked.example.org/data".to_string(),
+            drop_pub: hex::encode(
+                ed25519_dalek::SigningKey::from_bytes(&[0x50u8; 32])
+                    .verifying_key()
+                    .to_bytes(),
+            ),
+            status: "revoked".to_string(),
+            ..Default::default()
+        },
+        crate::models::FrontendSyncDescriptor {
+            write_url: "https://extra0.example.org/sync.php".to_string(),
+            read_url: "https://extra0.example.org/data".to_string(),
+            drop_pub: hex::encode(
+                ed25519_dalek::SigningKey::from_bytes(&[0x01u8; 32])
+                    .verifying_key()
+                    .to_bytes(),
+            ),
+            slot_id: Some(hex::encode(
+                ed25519_dalek::SigningKey::from_bytes(&[0x20u8; 32])
+                    .verifying_key()
+                    .to_bytes(),
+            )),
+            status: "active".to_string(),
+            ..Default::default()
+        },
+    ];
+
+    {
+        let mut s = bob_state.lock_service().unwrap();
+        bob_state
+            .save_contact(
+                &mut s,
+                crate::models::FrontendContact {
+                    did: alice_did.clone(),
+                    profile: crate::models::FrontendUserProfile {
+                        id: Some(alice_did.clone()),
+                        first_name: Some("Alice".to_string()),
+                        ..Default::default()
+                    },
+                    tags: vec![],
+                    added_at: "2026-01-01".to_string(),
+                    notes: None,
+                    trust_level: Some(2),
+                    desired_hops: None,
+                    has_peer_list: false,
+                    peer_list_updated_at: None,
+                    syncs: alice_syncs,
+                },
+                Some(pass),
+            )
+            .unwrap();
+    }
+
+    let sess_file = base_dir.join("active_recovery_session.json");
+    let sess = start_social_recovery_session_impl(None, None, None, &sess_file).unwrap();
+    let bob_reply =
+        approve_guardian_recovery_request_impl(sess.request_uri, alice_did, Some(pass), &bob_state)
+            .expect("guardian approval must succeed despite incomplete/revoked contact syncs");
+
+    let imported = import_guardian_recovery_reply_impl(bob_reply.reply_uri, &sess_file).unwrap();
+    assert_eq!(imported.collected_count, 1);
+    let sess_file_data: crate::models::ActiveRecoverySessionFile =
+        serde_json::from_str(&std::fs::read_to_string(&sess_file).unwrap()).unwrap();
+    let extras = &sess_file_data.replies[0].extra_sync_descriptors;
+    // `save_contact` caps stored contact syncs at MAX_CARD_DROPS (3): incomplete, revoked, extra0.
+    // Only `extra0` must survive into `extra_sync_descriptors`.
+    assert_eq!(extras.len(), 1);
+    let urls: Vec<&str> = extras.iter().map(|d| d.write_url.as_str()).collect();
+    assert_eq!(urls, vec!["https://extra0.example.org/sync.php"]);
+}
+
+#[test]
+fn collect_guardian_extra_sync_descriptors_filters_invalid_and_caps_at_8() {
+    let owner_did = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK".to_string();
+    let entry = humoco_market::GuardianVaultEntry {
+        owner_did: owner_did.clone(),
+        owner_display_name: "Alice".to_string(),
+        rotation_epoch: 1,
+        threshold_m: 2,
+        total_n: 3,
+        share: humoco_market::ShamirShare {
+            index: 1,
+            y: [0u8; 32],
+        },
+        share_commitments: vec![],
+        r_enc: vec![],
+        kdf_params: humoco_market::RecoveryKdfParams::new_fast_test(),
+        question_ids: [1, 2, 3],
+        owner_sig: [0u8; 64],
+        backup_sync_descriptors: vec![humoco_market::DropDescriptor {
+            write_url: "https://existing.example.org/sync.php".to_string(),
+            read_url: "https://existing.example.org/data".to_string(),
+            drop_pub: "dd".repeat(32),
+            slot_id: None,
+        }],
+        updated_at: 0,
+    };
+    let mut many_syncs = vec![
+        crate::models::FrontendSyncDescriptor {
+            write_url: "https://existing.example.org/sync.php/".to_string(),
+            read_url: "https://dup.example.org/data".to_string(),
+            drop_pub: "dd".repeat(32),
+            status: "active".to_string(),
+            ..Default::default()
+        },
+        crate::models::FrontendSyncDescriptor {
+            write_url: "https://incomplete.example.org/sync.php".to_string(),
+            read_url: String::new(),
+            drop_pub: String::new(),
+            status: "active".to_string(),
+            ..Default::default()
+        },
+        crate::models::FrontendSyncDescriptor {
+            write_url: "https://revoked.example.org/sync.php".to_string(),
+            read_url: "https://revoked.example.org/data".to_string(),
+            drop_pub: "aa".repeat(32),
+            status: "revoked".to_string(),
+            ..Default::default()
+        },
+        crate::models::FrontendSyncDescriptor {
+            write_url: "http://insecure.example.org/sync.php".to_string(),
+            read_url: "http://insecure.example.org/data".to_string(),
+            drop_pub: "bb".repeat(32),
+            status: "active".to_string(),
+            ..Default::default()
+        },
+    ];
+    for idx in 0..10 {
+        many_syncs.push(crate::models::FrontendSyncDescriptor {
+            write_url: format!("https://cap{}.example.org/sync.php", idx),
+            read_url: format!("https://cap{}.example.org/data", idx),
+            drop_pub: "cc".repeat(32),
+            status: "active".to_string(),
+            ..Default::default()
+        });
+    }
+    let capped_contact = crate::models::FrontendContact {
+        did: owner_did,
+        profile: crate::models::FrontendUserProfile::default(),
+        tags: vec![],
+        added_at: "2026-01-01".to_string(),
+        notes: None,
+        trust_level: Some(2),
+        desired_hops: None,
+        has_peer_list: false,
+        peer_list_updated_at: None,
+        syncs: many_syncs,
+    };
+    let capped = super::guardian_approval::collect_guardian_extra_sync_descriptors(
+        &entry,
+        &[capped_contact],
+        None,
+    );
+    assert_eq!(capped.len(), humoco_market::MAX_RECOVERY_SYNC_DESCRIPTORS);
+    assert_eq!(capped[0].write_url, "https://cap0.example.org/sync.php");
+    assert_eq!(capped[7].write_url, "https://cap7.example.org/sync.php");
+}

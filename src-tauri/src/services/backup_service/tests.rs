@@ -7456,3 +7456,169 @@ async fn spawn_mock_info_server_bound(
     });
     (write_url, read_url, srv)
 }
+
+#[tokio::test]
+async fn probe_sync_backup_returns_unreachable_on_partial_outage_instead_of_not_found() {
+    use crate::test_support::{
+        create_test_state, setup_test_app as setup_sync_test_app, MockSyncServer, ALICE_PHRASE,
+    };
+
+    let base_dir = temp_test_dir("probe_partial_outage");
+    let wallet_dir = base_dir.join("wallet");
+    let tmp_restore_dir = base_dir.join("tmp_restore");
+    let password = "TestPassword123!";
+    let service = setup_sync_test_app(&wallet_dir, "Alice", ALICE_PHRASE, password);
+    let state = create_test_state(service);
+
+    let (_admin_sk, admin_vk, _) = humoco_market::derive_drop_admin_keypair(&[0x44u8; 32], 0);
+    let drop_pub = hex::encode(admin_vk.to_bytes());
+    let empty_server = MockSyncServer::start("empty_srv".to_string(), drop_pub).await;
+    let empty_write_url = format!("{}/sync.php", empty_server.base_url);
+
+    // Reserve an unused loopback port by binding and dropping immediately.
+    let dead_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let dead_write_url = format!("http://127.0.0.1:{}/sync.php", dead_port);
+
+    // Positive control: single reachable empty server alone reports "not_found"
+    let single_res = super::probe_sync_backup_impl(
+        vec![empty_write_url.clone()],
+        ALICE_PHRASE.to_string(),
+        None,
+        Some(MnemonicLanguage::English),
+        &wallet_dir,
+        &tmp_restore_dir,
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(single_res.status, "not_found");
+
+    // Partial outage: one empty reachable + one unreachable must report "unreachable"
+    let partial_res = super::probe_sync_backup_impl(
+        vec![empty_write_url, dead_write_url.clone()],
+        ALICE_PHRASE.to_string(),
+        None,
+        Some(MnemonicLanguage::English),
+        &wallet_dir,
+        &tmp_restore_dir,
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(partial_res.status, "unreachable");
+    let err = partial_res
+        .error
+        .expect("unreachable partial outage must carry error details");
+    assert!(
+        err.contains(&dead_write_url),
+        "error must identify unreachable endpoint, got: {}",
+        err
+    );
+}
+
+#[tokio::test]
+async fn probe_sync_backup_expands_json_sync_list_and_finds_backup() {
+    use crate::test_support::{
+        create_test_state, setup_test_app as setup_sync_test_app, MockSyncServer, ALICE_PHRASE,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let base_dir = temp_test_dir("probe_json_list_expand");
+    let wallet_dir = base_dir.join("wallet");
+    let tmp_restore_dir = base_dir.join("tmp_restore");
+    let password = "TestPassword123!";
+    let service = setup_sync_test_app(&wallet_dir, "Alice", ALICE_PHRASE, password);
+    let state = create_test_state(service);
+
+    let (_admin_sk, admin_vk, _) = humoco_market::derive_drop_admin_keypair(&[0x66u8; 32], 0);
+    let drop_pub = hex::encode(admin_vk.to_bytes());
+    let server = MockSyncServer::start("alice_list_probe".to_string(), drop_pub.clone()).await;
+
+    let stealth_pk = {
+        let s = state.service.lock().unwrap();
+        let my_ed_sk = s
+            .with_wallet_and_identity(|_w, id| id.signing_key.clone())
+            .unwrap();
+        humoco_market::derive_member_stealth_pubkey(&my_ed_sk, &drop_pub).unwrap()
+    };
+    server.members.lock().unwrap().push(stealth_pk);
+
+    let write_url = format!("{}/sync.php", server.base_url);
+    let read_url = format!("{}/alice_list_probe", server.base_url);
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .mutate_security_policy(&mut s, Some(password), |policy| {
+                policy.sync_backup_enabled = true;
+                policy.market_selected_syncs = vec![crate::models::FrontendSyncDescriptor {
+                    write_url: write_url.clone(),
+                    read_url: read_url.clone(),
+                    drop_pub: drop_pub.clone(),
+                    ..Default::default()
+                }];
+            })
+            .unwrap();
+    }
+    let sync_res = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(sync_res.uploaded_to, 1);
+
+    // Serve a humoco-sync-list-v1 JSON file over loopback HTTP
+    let list_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let list_addr = list_listener.local_addr().unwrap();
+    let list_url = format!("http://{}/sync-list.json", list_addr);
+    let list_body = serde_json::json!({
+        "schema": "humoco-sync-list-v1",
+        "title": "Test Verein",
+        "servers": [write_url],
+    })
+    .to_string();
+    let list_srv = tokio::spawn(async move {
+        let (mut stream, _) = list_listener
+            .accept()
+            .await
+            .expect("accept mock sync list request");
+        let mut buf = [0u8; 2048];
+        let n = stream.read(&mut buf).await.expect("read mock sync list request");
+        assert!(n > 0, "mock sync list request must not be empty");
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+            list_body.len(),
+            list_body
+        );
+        stream
+            .write_all(resp.as_bytes())
+            .await
+            .expect("write mock sync list response");
+    });
+
+    let found_res = super::probe_sync_backup_impl(
+        vec![list_url],
+        ALICE_PHRASE.to_string(),
+        None,
+        Some(MnemonicLanguage::English),
+        &wallet_dir,
+        &tmp_restore_dir,
+        &state,
+    )
+    .await
+    .unwrap();
+    list_srv.await.expect("mock sync list server task must succeed");
+
+    assert_eq!(found_res.status, "found");
+    assert_eq!(found_res.matched_key_kind.as_deref(), Some("stealth"));
+    assert_eq!(
+        found_res.inspection.expect("inspection expected").profile_name,
+        "Alice"
+    );
+}

@@ -163,29 +163,6 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                         <button
                             type="button"
-                            onClick={() => flow.setMethod('social')}
-                            data-testid="choose-social-recovery-btn"
-                            className="p-6 bg-bg-surface hover:bg-theme-subtle/30 border-2 border-theme-subtle hover:border-theme-primary rounded-3xl text-left transition-all group shadow-sm flex flex-col justify-between cursor-pointer"
-                        >
-                            <div className="space-y-3">
-                                <div className="w-12 h-12 rounded-2xl bg-theme-primary/10 text-theme-primary flex items-center justify-center group-hover:scale-105 transition-transform">
-                                    <Users size={24} />
-                                </div>
-                                <h3 className="font-black text-base text-theme-secondary tracking-tight">
-                                    {t('backup.restorePrimaryContacts')}
-                                </h3>
-                                <p className="text-xs text-theme-light leading-relaxed">
-                                    {t('backup.restorePrimaryContactsDesc')}
-                                </p>
-                            </div>
-                            <div className="flex items-center gap-1.5 text-xs font-bold text-theme-primary pt-4">
-                                <span>{t('common.select')}</span>
-                                <ArrowRight size={14} />
-                            </div>
-                        </button>
-
-                        <button
-                            type="button"
                             onClick={() => {
                                 flow.setWordsPhase('input');
                                 flow.setMethod('words_or_sheet');
@@ -205,6 +182,29 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                                 </p>
                             </div>
                             <div className="flex items-center gap-1.5 text-xs font-bold text-amber-600 pt-4">
+                                <span>{t('common.select')}</span>
+                                <ArrowRight size={14} />
+                            </div>
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={() => flow.setMethod('social')}
+                            data-testid="choose-social-recovery-btn"
+                            className="p-6 bg-bg-surface hover:bg-theme-subtle/30 border-2 border-theme-subtle hover:border-theme-primary rounded-3xl text-left transition-all group shadow-sm flex flex-col justify-between cursor-pointer"
+                        >
+                            <div className="space-y-3">
+                                <div className="w-12 h-12 rounded-2xl bg-theme-primary/10 text-theme-primary flex items-center justify-center group-hover:scale-105 transition-transform">
+                                    <Users size={24} />
+                                </div>
+                                <h3 className="font-black text-base text-theme-secondary tracking-tight">
+                                    {t('backup.restorePrimaryContacts')}
+                                </h3>
+                                <p className="text-xs text-theme-light leading-relaxed">
+                                    {t('backup.restorePrimaryContactsDesc')}
+                                </p>
+                            </div>
+                            <div className="flex items-center gap-1.5 text-xs font-bold text-theme-primary pt-4">
                                 <span>{t('common.select')}</span>
                                 <ArrowRight size={14} />
                             </div>
@@ -325,6 +325,7 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                             isBusy={flow.isBusy}
                             onRetry={() => void flow.runSyncProbe(flow.lastSyncInputs)}
                             onEditAddress={() => flow.setWordsPhase('input')}
+                            onSwitchToSocial={() => flow.setMethod('social')}
                             onProceedWithoutBackup={() => {
                                 flow.setResolvedSyncTargets([]);
                                 flow.setWordsPhase('direct_setup');

@@ -30,7 +30,7 @@ import {
     TopMethod,
     WordsSubPhase,
     buildBackupCredentialArgs,
-    parseEffectiveSyncInputs,
+    parseEffectiveSyncInputsDetailed,
     resolveDefaultCollisionChoice,
     validateDevicePasswordPair,
 } from './restoreBackupHelpers';
@@ -323,11 +323,16 @@ export function useRestoreBackupFlow({
             resolvedSeed = validated;
             setSeedState(validated);
         }
-        const effectiveSyncInputs = parseEffectiveSyncInputs(
+        const parsedSyncInputs = parseEffectiveSyncInputsDetailed(
             syncInput,
             syncEdited,
             resolvedSeed.detectedKit
         );
+        if (parsedSyncInputs.linkWithoutSync) {
+            setFeedback({ type: 'error', message: t('backup.syncLinkMissingAddress') });
+            return;
+        }
+        const effectiveSyncInputs = parsedSyncInputs.inputs;
         if (effectiveSyncInputs.length === 0) {
             setIsBusy(true);
             try {

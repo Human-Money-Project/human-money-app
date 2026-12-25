@@ -100,18 +100,21 @@ export interface SyncUnreachableCardProps {
     isBusy: boolean;
     onRetry: () => void;
     onEditAddress: () => void;
+    onSwitchToSocial?: () => void;
     onProceedWithoutBackup: () => void;
 }
 
 /**
  * Hard-stop alert card shown when the configured sync service cannot be reached,
- * offering retry, address edit, or explicit bypass to open an empty local profile.
+ * offering retry, address edit, switch to recovery contacts, or explicit bypass
+ * to open an empty local profile.
  */
 export const SyncUnreachableCard: React.FC<SyncUnreachableCardProps> = ({
     errorMessage,
     isBusy,
     onRetry,
     onEditAddress,
+    onSwitchToSocial,
     onProceedWithoutBackup,
 }) => {
     const { t } = useTranslation();
@@ -154,6 +157,17 @@ export const SyncUnreachableCard: React.FC<SyncUnreachableCardProps> = ({
                 >
                     {t('backup.editSyncAddressBtn')}
                 </Button>
+                {onSwitchToSocial && (
+                    <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="switch-to-social-from-unreachable-btn"
+                        onClick={onSwitchToSocial}
+                    >
+                        {t('backup.restorePrimaryContacts')}
+                    </Button>
+                )}
                 <button
                     type="button"
                     data-testid="proceed-without-backup-btn"
