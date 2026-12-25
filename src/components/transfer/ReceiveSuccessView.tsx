@@ -19,6 +19,7 @@ import { TechId } from "../ui/TechId";
 import { formatAmount as formatNumberAmount } from "../../utils/format";
 import { isExactSameUserId } from "../../utils/userIdHelper";
 import { useContactResolver } from "../../hooks/useContactResolver";
+import { useStandardUnits } from "../../hooks/useStandardUnits";
 import { ToleranceConfirmationModal } from "./receive/ToleranceConfirmationModal";
 import {
     classifyToleranceError,
@@ -63,6 +64,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
     const { t } = useTranslation();
     const session = useOptionalSession();
     const { resolveIdentity } = useContactResolver();
+    const { formatUnit } = useStandardUnits();
     const [activePayload, setActivePayload] = useState<ReceiveSuccessPayload>(payload);
     const [trustStatus, setTrustStatus] = useState<TrustStatus>("clean");
     const [trustByLocalId, setTrustByLocalId] = useState<Record<string, VoucherTrustDto>>({});
@@ -121,7 +123,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
     }
 
     const summable = Object.entries(activePayload.transferSummary.summableAmounts)
-        .map(([unit, total]) => `${formatAmount(total)} ${unit}`);
+        .map(([unit, total]) => `${formatAmount(total)} ${formatUnit(unit, total)}`);
 
     const countable = Object.entries(activePayload.transferSummary.countableItems)
         .map(([unit, total]) => t('transfer.receiveSuccess.countableItem', { count: total, unit }));

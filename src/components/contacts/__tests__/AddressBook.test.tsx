@@ -969,26 +969,30 @@ describe('AddressBook Component', () => {
       return Promise.resolve(undefined);
     });
 
+    mockNavigate.mockClear();
     render(<AddressBook onBack={mockOnBack} />);
 
-    expect(await screen.findByTestId('wot-trust-circle-compact')).toBeInTheDocument();
+    const pill = await screen.findByTestId('wot-trust-circle-compact');
+    expect(pill).toBeInTheDocument();
     expect(screen.getByTestId('wot-trust-circle-total')).toHaveTextContent(/7/);
-    // Collapsed by default: breakdown pills & orbit SVG are hidden until toggled
+    expect(pill).not.toHaveAttribute('aria-expanded');
+    expect(pill).toHaveAttribute('title', expect.stringMatching(/2.*\+5/));
     expect(screen.queryByTestId('wot-mini-graphic')).not.toBeInTheDocument();
     expect(screen.queryByTestId('wot-trust-circle-direct')).not.toBeInTheDocument();
 
-    const toggle = screen.getByTestId('wot-trust-circle-compact');
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(toggle).toHaveAttribute('title', expect.stringMatching(/2.*\+5/));
-
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByTestId('wot-mini-graphic')).toBeInTheDocument();
-    expect(screen.getByTestId('wot-trust-circle-direct')).toHaveTextContent(/2/);
-    expect(screen.getByTestId('wot-trust-circle-extended')).toHaveTextContent(/\+5/);
+    fireEvent.click(pill);
+    expect(mockNavigate).toHaveBeenCalledWith({
+      view: 'network_atlas',
+      previousView: { view: 'address_book' },
+    });
+    expect(screen.queryByTestId('wot-trust-circle-details')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('wot-trust-circle-hop2')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('wot-trust-circle-hop3')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('wot-trust-circle-extended')).not.toBeInTheDocument();
   });
 
-  it('renders 3-tier breakdown (direct, friends-of-friends, 3rd+ degree) when split counts are provided', async () => {
+  it('shows total reachable count with 3-tier tooltip and navigates straight to Network Atlas', async () => {
+    mockNavigate.mockClear();
     (invoke as Mock).mockImplementation((cmd: string) => {
       if (cmd === 'get_contacts') return Promise.resolve(mockContacts);
       if (cmd === 'get_wot_summary') {
@@ -1013,14 +1017,19 @@ describe('AddressBook Component', () => {
 
     render(<AddressBook onBack={mockOnBack} />);
 
-    expect(await screen.findByTestId('wot-trust-circle-compact')).toBeInTheDocument();
+    const pill = await screen.findByTestId('wot-trust-circle-compact');
     expect(screen.getByTestId('wot-trust-circle-total')).toHaveTextContent(/14/);
+    expect(pill).toHaveAttribute('title', expect.stringMatching(/3.*\+7.*\+4/));
     expect(screen.queryByTestId('wot-trust-circle-direct')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId('wot-trust-circle-compact'));
-    expect(screen.getByTestId('wot-trust-circle-direct')).toHaveTextContent(/3/);
-    expect(screen.getByTestId('wot-trust-circle-hop2')).toHaveTextContent(/\+7/);
-    expect(screen.getByTestId('wot-trust-circle-hop3')).toHaveTextContent(/\+4/);
+    fireEvent.click(pill);
+    expect(mockNavigate).toHaveBeenCalledWith({
+      view: 'network_atlas',
+      previousView: { view: 'address_book' },
+    });
+    expect(screen.queryByTestId('wot-trust-circle-details')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('wot-trust-circle-hop2')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('wot-trust-circle-hop3')).not.toBeInTheDocument();
     expect(screen.queryByTestId('wot-trust-circle-extended')).not.toBeInTheDocument();
   });
 

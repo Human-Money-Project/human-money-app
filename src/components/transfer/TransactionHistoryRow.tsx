@@ -5,6 +5,7 @@ import { ArrowUpRight, ArrowDownLeft, Calendar, ChevronDown, ChevronUp } from 'l
 import { Advanced } from '../ui/Advanced';
 import { copyToClipboard } from '../../utils/clipboard';
 import { formatDateTime, formatSummary } from '../../utils/format';
+import { useStandardUnits } from '../../hooks/useStandardUnits';
 import { TransactionDetailsModal } from './TransactionDetailsModal';
 import type { TransactionRecord, WalletEvent } from '../../types';
 
@@ -48,6 +49,7 @@ export function TransactionHistoryRow({
     onOpenVoucher,
 }: TransactionHistoryRowProps) {
     const { t } = useTranslation();
+    const { formatUnit } = useStandardUnits();
     const [copiedShortId, setCopiedShortId] = useState(false);
     const copyTimerRef = useRef<number | null>(null);
 
@@ -194,7 +196,7 @@ export function TransactionHistoryRow({
                             }`}
                         >
                             {isSent ? '-' : '+'}
-                            {formatSummary(record.summableAmounts, record.countableItems)}
+                            {formatSummary(record.summableAmounts, record.countableItems, formatUnit)}
                         </p>
                         <span
                             className={`text-[10px] font-bold uppercase tracking-wider block ${

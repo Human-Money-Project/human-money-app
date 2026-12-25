@@ -124,7 +124,7 @@ export const ContactViewDialog: React.FC<ContactViewDialogProps> = ({
             if (mountedRef.current) {
                 setShareCopied(false);
             }
-        }, 2000);
+        }, 2500);
     };
 
     const displayName =
@@ -220,10 +220,14 @@ export const ContactViewDialog: React.FC<ContactViewDialogProps> = ({
                         <Button
                             type="button"
                             size="sm"
-                            variant="outline"
+                            variant={shareCopied ? 'secondary' : 'outline'}
                             data-testid="contact-view-share-button"
                             onClick={() => void handleShareContact()}
-                            className="gap-1.5 text-xs"
+                            className={`gap-1.5 text-xs ${
+                                shareCopied
+                                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 hover:border-emerald-400'
+                                    : ''
+                            }`}
                         >
                             {shareCopied ? <Check size={14} /> : <Share2 size={14} />}
                             <span>

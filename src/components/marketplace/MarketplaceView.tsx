@@ -19,7 +19,7 @@ import { ConfirmationModal } from '../ui/ConfirmationModal';
 import { PageLayout } from '../ui/PageLayout';
 import { PageLoadingState } from '../ui/PageState';
 import { SegmentedTabs } from '../ui/SegmentedTabs';
-import { WotNetworkPill, WotTrustCircleDetails } from '../wot/WotTrustCircleCard';
+import { WotNetworkPill } from '../wot/WotTrustCircleCard';
 import { BoardTab } from './BoardTab';
 import { MarketplaceModals } from './MarketplaceModals';
 import { MarketplaceOptionsPanel } from './MarketplaceOptionsPanel';
@@ -53,7 +53,6 @@ export function MarketplaceView({
     });
     const [muteTarget, setMuteTarget] = useState<{ did: string; name: string } | null>(null);
     const [isMuting, setIsMuting] = useState(false);
-    const [isNetworkOpen, setIsNetworkOpen] = useState(false);
 
     const requestMutePerson = (did: string, name: string) => {
         setMuteTarget({ did, name });
@@ -258,27 +257,15 @@ export function MarketplaceView({
                         <WotNetworkPill
                             wotSummary={view.wotSummary}
                             contactsCount={view.wotSummary?.ratedContactsCount ?? 0}
-                            isOpen={isNetworkOpen}
-                            onToggle={() => setIsNetworkOpen((prev) => !prev)}
+                            onOpen={() =>
+                                navigation?.navigate({
+                                    view: 'network_atlas',
+                                    previousView: { view: 'marketplace' },
+                                })
+                            }
                         />
                     </div>
                 </div>
-
-                {isNetworkOpen && (
-                    <WotTrustCircleDetails
-                        wotSummary={view.wotSummary}
-                        contactsCount={view.wotSummary?.ratedContactsCount ?? 0}
-                        onExploreNetwork={
-                            navigation
-                                ? () =>
-                                      navigation.navigate({
-                                          view: 'network_atlas',
-                                          previousView: { view: 'marketplace' },
-                                      })
-                                : undefined
-                        }
-                    />
-                )}
 
                 {/* Tab content */}
                 <div>

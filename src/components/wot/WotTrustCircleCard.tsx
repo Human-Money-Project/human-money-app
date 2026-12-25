@@ -13,8 +13,7 @@ export interface WotTrustCircleCardProps {
 export interface WotNetworkPillProps {
     wotSummary: WotSummaryDto | null;
     contactsCount: number;
-    isOpen: boolean;
-    onToggle: () => void;
+    onOpen: () => void;
 }
 
 export interface WotTrustCircleDetailsProps {
@@ -325,42 +324,34 @@ const TrustCircleBody: React.FC<{
 };
 
 /**
- * Ultra-compact inline pill for the Marketplace tab row.
+ * Ultra-compact inline pill that displays the reachable network count and opens the Network Atlas.
  */
 export const WotNetworkPill: React.FC<WotNetworkPillProps> = ({
     wotSummary,
     contactsCount,
-    isOpen,
-    onToggle,
+    onOpen,
 }) => {
     const { t } = useTranslation();
     const data = useTrustCircleData(wotSummary, contactsCount);
     if (data.isHidden) return null;
 
+    const openAtlasLabel = t('wotAtlas.exploreLink', 'Netzwerk erkunden →')
+        .replace(/\s*→\s*$/, '')
+        .trim();
+
     return (
         <button
             type="button"
-            onClick={onToggle}
-            aria-expanded={isOpen}
-            title={data.summaryTooltip}
+            onClick={onOpen}
+            title={`${data.summaryTooltip} · ${openAtlasLabel}`}
             aria-label={`${t('contacts.trustCircleCompactTitle', 'Dein Netzwerk')}: ${data.summaryTooltip}`}
             data-testid="wot-trust-circle-compact"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all cursor-pointer ${
-                isOpen
-                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800 shadow-xs'
-                    : 'bg-white/80 border-theme-subtle text-theme-secondary hover:border-emerald-300 hover:bg-emerald-50/50'
-            }`}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all cursor-pointer bg-white/80 border-theme-subtle text-theme-secondary hover:border-emerald-300 hover:bg-emerald-50/50"
         >
             <Users size={12} className="text-emerald-700 shrink-0" />
             <span data-testid="wot-trust-circle-total" className="tabular-nums">
                 {data.totalReachable}
             </span>
-            <ChevronDown
-                size={12}
-                className={`text-theme-light transition-transform duration-200 ${
-                    isOpen ? 'rotate-180' : ''
-                }`}
-            />
         </button>
     );
 };

@@ -2,6 +2,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { TransferSuccessView } from '../TransferSuccessView';
 import { postService } from '../../../services/postService';
+import { settingsService } from '../../../services/settingsService';
 import { transferService } from '../../../services/transferService';
 import { emitAppEvent, APP_EVENTS } from '../../../utils/appEvents';
 import { invoke } from '@tauri-apps/api/core';
@@ -150,6 +151,35 @@ describe('TransferSuccessView Component (Dual-Delivery & SST-V4 Retry)', () => {
     expect(screen.getByText(/Deposit Pending or Incomplete/i)).toBeInTheDocument();
     expect(screen.getByText("No active sync endpoints")).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Redeposit into Post/i })).toBeInTheDocument();
+  });
+
+  it('hides amber pending card when neither party has a postbox and error is only noRecipientAddress', async () => {
+    const baseCfg = await settingsService.getConfig();
+    vi.mocked(settingsService.getConfig).mockResolvedValueOnce({
+      ...baseCfg,
+      securityPolicy: {
+        ...baseCfg.securityPolicy,
+        marketSelectedSyncs: [],
+        publicSyncs: [],
+        disabledSyncUrls: [],
+      },
+    });
+
+    render(
+      <TransferSuccessView
+        bundleData={dummyBundleData}
+        recipientId={recipientId}
+        summary="25.00 TEST-Talente"
+        bundleId={bundleId}
+        initialDepositedTo={0}
+        depositError="No valid postbox address is available for this recipient."
+        onDone={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('post-deposit-retry-card')).not.toBeInTheDocument();
+    });
   });
 
   it('CRITICAL SST-V4 RETRY INVARIANT: clicking retry calls depositTransferToPost and NEVER create_transfer_bundle', async () => {

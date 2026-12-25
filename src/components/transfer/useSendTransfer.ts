@@ -11,6 +11,7 @@ import { useNavigation } from '../../context/NavigationContext';
 import { useVoucherSelection, parseStrictPositiveDecimal } from '../../hooks/useVoucherSelection';
 import { usePrivacyDetection } from '../../hooks/usePrivacyDetection';
 import { useRateLimitCooldown } from '../../hooks/useRateLimitCooldown';
+import { useStandardUnits } from '../../hooks/useStandardUnits';
 import { logger } from '../../utils/log';
 import { translateError, stringifyError } from '../../utils/errorHelper';
 import {
@@ -148,6 +149,7 @@ export function useSendTransfer({
     initialPaymentRequestMsgId,
 }: UseSendTransferParams = {}) {
     const { t } = useTranslation();
+    const { formatUnit } = useStandardUnits();
     const { protectAction, profileName } = useSession();
     const { navigate, goBack } = useNavigation();
     const { checkAndTriggerCooldown } = useRateLimitCooldown({ trackCountdown: false });
@@ -1066,7 +1068,7 @@ export function useSendTransfer({
                 .map(([currency, stat]) => {
                     const valStr = stat.totalExact;
                     const decimals = Math.min(18, Math.max(2, getDecimalFractionLength(valStr, true)));
-                    return `${formatAmount(valStr, decimals)} ${currency}`;
+                    return `${formatAmount(valStr, decimals)} ${formatUnit(currency, valStr)}`;
                 })
                 .join(', ');
             setConfirmedSnapshot(null);

@@ -1129,7 +1129,7 @@ export function DashboardBanners({
                                                 'Nur manuelle Sicherung aktiv',
                                             )}
                                         </p>
-                                        <p className="text-xs text-theme-light line-clamp-2">
+                                        <p className="text-xs text-theme-light leading-relaxed">
                                             {t(
                                                 'dashboard.manualBackupTipDesc',
                                                 'Ein Online-Postfach sichert automatisch und schützt dich davor, mit einer veralteten Sicherung aus Versehen doppelt auszugeben.',
@@ -1181,7 +1181,7 @@ export function DashboardBanners({
                                     <p className="font-bold text-sm text-theme-secondary truncate">
                                         {t('dashboard.protectionWarningTitle')}
                                     </p>
-                                    <p className="text-xs text-theme-light line-clamp-2">
+                                    <p className="text-xs text-theme-light leading-relaxed">
                                         {!hasIdentity && !hasEffectiveVoucherBackup
                                             ? t(
                                                   hasAnyVouchers

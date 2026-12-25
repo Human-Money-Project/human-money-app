@@ -36,4 +36,14 @@ describe('formatSummary', () => {
     expect(formatSummary(undefined, { Stunde: 3 })).toBe('3 Stunde');
     expect(formatSummary(undefined, { Gutschein: 1 })).toBe('1 Gutschein');
   });
+
+  it('delegates unit pluralization to optional formatUnit callback with exact amount', () => {
+    const mockFormatUnit = vi.fn((unit: string, amount: string | number) =>
+      Number(amount) === 1 ? unit : `${unit}e`,
+    );
+    expect(formatSummary({ 'TEST-Talent': '25.00' }, undefined, mockFormatUnit)).toMatch(
+      /25[.,]00 TEST-Talente/,
+    );
+    expect(mockFormatUnit).toHaveBeenCalledWith('TEST-Talent', '25.00');
+  });
 });

@@ -17,7 +17,7 @@ import { SearchFilterBar } from '../ui/SearchFilterBar';
 import { SegmentedTabs } from '../ui/SegmentedTabs';
 import { QuickContactModal } from '../profile/QuickContactModal';
 import { WotNetworkOptionsPanel } from '../wot/WotNetworkOptionsPanel';
-import { WotNetworkPill, WotTrustCircleDetails } from '../wot/WotTrustCircleCard';
+import { WotNetworkPill } from '../wot/WotTrustCircleCard';
 import { checkAndRecordReachableMilestone } from '../../utils/wotMilestones';
 import { ComposeMessageModal } from '../messages/ComposeMessageModal';
 import { localizeContactTag } from './contactTagUtils';
@@ -52,7 +52,6 @@ const AddressBook: React.FC<AddressBookProps> = ({
     const milestoneProfileKey = session?.folderName || session?.profileName || 'default';
     const { getActiveBalanceForDid } = useCreatorBalances();
     const [composeContact, setComposeContact] = useState<Contact | null>(null);
-    const [isNetworkOpen, setIsNetworkOpen] = useState(false);
     const [reachedMilestone, setReachedMilestone] = useState<number | null>(null);
     const mountedRef = useRef(true);
     const messageOpenSeqRef = useRef(0);
@@ -136,22 +135,6 @@ const AddressBook: React.FC<AddressBookProps> = ({
 
     const contactsSection = (
         <>
-            {isNetworkOpen && (
-                <WotTrustCircleDetails
-                    wotSummary={state.wotSummary}
-                    contactsCount={state.contacts.length}
-                    onExploreNetwork={
-                        navigation
-                            ? () =>
-                                  navigation.navigate({
-                                      view: 'network_atlas',
-                                      previousView: { view: 'address_book' },
-                                  })
-                            : undefined
-                    }
-                />
-            )}
-
             <SearchFilterBar
                 value={state.searchQuery}
                 onChange={state.setSearchQuery}
@@ -274,8 +257,12 @@ const AddressBook: React.FC<AddressBookProps> = ({
                     <WotNetworkPill
                         wotSummary={state.wotSummary}
                         contactsCount={state.contacts.length}
-                        isOpen={isNetworkOpen}
-                        onToggle={() => setIsNetworkOpen((prev) => !prev)}
+                        onOpen={() =>
+                            navigation?.navigate({
+                                view: 'network_atlas',
+                                previousView: { view: 'address_book' },
+                            })
+                        }
                     />
                     <Button
                         size="sm"

@@ -4,6 +4,7 @@ import { Calendar, Filter } from 'lucide-react';
 import { SearchFilterBar } from '../ui/SearchFilterBar';
 import { AdvancedDisclosure } from '../ui/AdvancedDisclosure';
 import { formatAmount } from '../../utils/format';
+import { useStandardUnits } from '../../hooks/useStandardUnits';
 import type { TransactionHistorySummary } from '../../utils/walletEvents';
 
 export type DirectionFilter = 'all' | 'received' | 'sent';
@@ -35,6 +36,7 @@ export function HistoryFilterBar({
     summaryData,
 }: HistoryFilterBarProps) {
     const { t } = useTranslation();
+    const { formatUnit } = useStandardUnits();
 
     return (
         <>
@@ -139,12 +141,12 @@ export function HistoryFilterBar({
                         <>
                             <span className="text-emerald-600 font-bold">
                                 +{formatAmount(summaryData.inboundSums[currencyFilter] || 0)}{' '}
-                                {currencyFilter}
+                                {formatUnit(currencyFilter, summaryData.inboundSums[currencyFilter] || 0)}
                             </span>
                             <span className="text-theme-light opacity-40">|</span>
                             <span className="text-slate-700 font-bold">
                                 -{formatAmount(summaryData.outboundSums[currencyFilter] || 0)}{' '}
-                                {currencyFilter}
+                                {formatUnit(currencyFilter, summaryData.outboundSums[currencyFilter] || 0)}
                             </span>
                         </>
                     ) : summaryData.summaryUnits.length > 0 ? (
@@ -152,6 +154,7 @@ export function HistoryFilterBar({
                             {summaryData.summaryUnits.map((unit) => {
                                 const inVal = summaryData.inboundSums[unit] || 0;
                                 const outVal = summaryData.outboundSums[unit] || 0;
+                                const unitAmount = Math.abs(inVal) + Math.abs(outVal);
                                 return (
                                     <span
                                         key={unit}
@@ -164,7 +167,7 @@ export function HistoryFilterBar({
                                         <span className="text-slate-700 font-bold">
                                             -{formatAmount(outVal)}
                                         </span>{' '}
-                                        {unit}
+                                        {formatUnit(unit, unitAmount)}
                                     </span>
                                 );
                             })}

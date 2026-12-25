@@ -193,8 +193,16 @@ export function TransferSuccessView({
     const isSafeToLeave =
         isAcknowledged || effectiveRecipientDelivered > 0 || hasExportedFile || Boolean(savedFilePath);
     const showAddressBookLink = Boolean(recipientContact && onOpenContact && isSafeToLeave);
+    const isNoRecipientAddressOnly =
+        Boolean(redepositError) &&
+        (redepositError === t('error.sync.noRecipientAddress') ||
+            redepositError === 'error.sync.noRecipientAddress');
     const showPendingSyncCard = Boolean(
-        !isAcknowledged && bundleId && (canUseSync || Boolean(redepositError) || depositedTo > 0),
+        !isAcknowledged &&
+            bundleId &&
+            (canUseSync ||
+                (Boolean(redepositError) && !isNoRecipientAddressOnly) ||
+                depositedTo > 0),
     );
 
     const l2Count = l2Dispatch?.length ?? 0;

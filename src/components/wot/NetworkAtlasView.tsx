@@ -675,7 +675,7 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
                                 setSearchQuery(e.target.value);
                                 setIsSearchOpen(true);
                             }}
-                            placeholder={t('wotAtlas.searchPlaceholder', 'Kontakt oder ID-Stummel suchen…')}
+                            placeholder={t('wotAtlas.searchPlaceholder', 'Name oder ID suchen…')}
                             className="w-full h-9 pl-8 pr-8 rounded-full border border-theme-subtle bg-white text-xs text-theme-primary outline-none focus:border-emerald-500"
                         />
                         {(searchQuery || selectedKey) && (
@@ -1117,7 +1117,7 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
                                         type="button"
                                         onClick={() => setZoom((z) => Math.max(0.55, z * 0.8))}
                                         className="w-7 h-7 rounded-full grid place-items-center text-theme-secondary hover:bg-stone-100 cursor-pointer"
-                                        aria-label="Zoom out"
+                                        aria-label={t('profile.geo.zoomOut', 'Herauszoomen')}
                                     >
                                         <Minus size={14} />
                                     </button>
@@ -1125,7 +1125,7 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
                                         type="button"
                                         onClick={() => setZoom((z) => Math.min(4.2, z * 1.25))}
                                         className="w-7 h-7 rounded-full grid place-items-center text-theme-secondary hover:bg-stone-100 cursor-pointer"
-                                        aria-label="Zoom in"
+                                        aria-label={t('profile.geo.zoomIn', 'Hineinzoomen')}
                                     >
                                         <Plus size={14} />
                                     </button>
@@ -1136,7 +1136,7 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
                                             setPan({ x: 0, y: 0 });
                                         }}
                                         className="w-7 h-7 rounded-full grid place-items-center text-theme-secondary hover:bg-stone-100 cursor-pointer"
-                                        aria-label="Reset view"
+                                        aria-label={t('profile.geo.zoomReset', 'Ansicht zurücksetzen')}
                                     >
                                         <RotateCcw size={13} />
                                     </button>

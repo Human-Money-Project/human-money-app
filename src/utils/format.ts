@@ -79,13 +79,16 @@ export function formatDateTime(isoString: string): string {
  */
 export function formatSummary(
     summable: Record<string, string> | undefined,
-    countable: Record<string, number> | undefined
+    countable: Record<string, number> | undefined,
+    formatUnit?: (unit: string, amount: string | number) => string
 ): string {
     const s = Object.entries(summable || {}).map(([unit, amount]) => {
-        return `${formatAmount(amount)} ${unit}`;
+        const resolvedUnit = formatUnit ? formatUnit(unit, amount) : unit;
+        return `${formatAmount(amount)} ${resolvedUnit}`;
     });
     const c = Object.entries(countable || {}).map(([unit, total]) => {
-        return `${total} ${unit}`;
+        const resolvedUnit = formatUnit ? formatUnit(unit, total) : unit;
+        return `${total} ${resolvedUnit}`;
     });
     const all = [...s, ...c];
     return all.length > 0 ? all.join(', ') : '0.00';

@@ -99,6 +99,7 @@ export function RecentActivitySection({
                             const amountText = `${isSent ? '-' : '+'}${formatSummary(
                                 record.summableAmounts,
                                 record.countableItems,
+                                formatUnit,
                             )}`;
 
                             return (

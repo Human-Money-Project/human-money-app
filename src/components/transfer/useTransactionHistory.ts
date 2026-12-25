@@ -9,6 +9,7 @@ import { APP_EVENTS } from '../../utils/appEvents';
 import { useNavigation } from '../../context/NavigationContext';
 import { useOptionalSession } from '../../context/SessionContext';
 import { useContactResolver } from '../../hooks/useContactResolver';
+import { useStandardUnits } from '../../hooks/useStandardUnits';
 import { canNativeShareFile, saveBytesToFile, shareOrSaveBytes } from '../../utils/fileIo';
 import { buildStatementCsv } from '../../utils/csvExport';
 import { formatSummary } from '../../utils/format';
@@ -55,6 +56,7 @@ export function useTransactionHistory(
         session?.protectAction ??
         (<T,>(action: (password: string | null) => Promise<T>): Promise<T | void> => action(null));
     const { resolveIdentity, isKnownContact, contacts, refresh: refreshContacts } = useContactResolver();
+    const { formatUnit } = useStandardUnits();
 
     const [history, setHistory] = useState<TransactionRecord[]>([]);
     const [events, setEvents] = useState<WalletEvent[]>([]);
@@ -269,6 +271,11 @@ export function useTransactionHistory(
                     record.summableAmounts,
                     record.countableItems,
                 ).toLowerCase();
+                const localizedSummaryText = formatSummary(
+                    record.summableAmounts,
+                    record.countableItems,
+                    formatUnit,
+                ).toLowerCase();
 
                 const matches = [
                     resolvedName,
@@ -279,6 +286,7 @@ export function useTransactionHistory(
                     record.senderId || '',
                     record.senderProfileName || '',
                     summaryText,
+                    localizedSummaryText,
                 ].some((field) => field.toLowerCase().includes(query));
 
                 if (!matches) return false;
@@ -286,7 +294,7 @@ export function useTransactionHistory(
 
             return true;
         });
-    }, [history, directionFilter, periodFilter, currencyFilter, searchQuery, resolveIdentity]);
+    }, [history, directionFilter, periodFilter, currencyFilter, searchQuery, resolveIdentity, formatUnit]);
 
     const summaryData = useMemo(
         () => summarizeTransactionHistory(filteredHistory),
