@@ -2714,7 +2714,7 @@
   "transfer.l2StatusPending": "ausstehend",
   "transfer.l2StatusPendingCount": "{{count}} ausstehend",
   "transfer.l2TransportDisclaimer": "Hinweis: Diese Übermittlungs-Rückmeldung zeigt nur, dass die Anfrage angekommen ist – sie ersetzt keine vollständige Online-Bestätigung beim Empfänger.",
-  "transfer.l2UnknownServer": "Server noch nicht bekannt",
+  "transfer.l2UnknownServer": "Online-Postfach noch nicht bekannt",
   "transfer.localPeer.addressBookBtn": "WLAN-Abgleich",
   "transfer.localPeer.connectUriLabel": "Verbindungslink",
   "transfer.localPeer.copyLinkBtn": "Verbindungslink kopieren",

@@ -376,6 +376,7 @@ describe('UX Glossary Linting (docs/UX_GLOSSARY.md)', () => {
                 'transfer.l2.statusOffline',
                 'voucher.card.offlineCompact',
                 'voucher.mode.test',
+                'voucher.signRequest.channelFile',
                 'voucher.standardLabel',
             ]),
         };
