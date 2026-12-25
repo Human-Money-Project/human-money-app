@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Building2, Search, UserPlus, Users, X } from 'lucide-react';
 import { useOptionalNavigation } from '../../context/NavigationContext';
+import { useOptionalSession } from '../../context/SessionContext';
 import { postService } from '../../services/postService';
 import type { Contact } from '../../types';
 import { getEligibleContactPostSyncs, hasContactPostSync } from '../../utils/syncCapability';
@@ -16,7 +17,8 @@ import { SearchFilterBar } from '../ui/SearchFilterBar';
 import { SegmentedTabs } from '../ui/SegmentedTabs';
 import { QuickContactModal } from '../profile/QuickContactModal';
 import { WotNetworkOptionsPanel } from '../wot/WotNetworkOptionsPanel';
-import { WotTrustCircleCard } from '../wot/WotTrustCircleCard';
+import { WotNetworkPill, WotTrustCircleDetails } from '../wot/WotTrustCircleCard';
+import { checkAndRecordReachableMilestone } from '../../utils/wotMilestones';
 import { ComposeMessageModal } from '../messages/ComposeMessageModal';
 import { localizeContactTag } from './contactTagUtils';
 import ContactDialog from './ContactDialog';
@@ -46,8 +48,12 @@ const AddressBook: React.FC<AddressBookProps> = ({
 }) => {
     const { t } = useTranslation();
     const navigation = useOptionalNavigation();
+    const session = useOptionalSession();
+    const milestoneProfileKey = session?.folderName || session?.profileName || 'default';
     const { getActiveBalanceForDid } = useCreatorBalances();
     const [composeContact, setComposeContact] = useState<Contact | null>(null);
+    const [isNetworkOpen, setIsNetworkOpen] = useState(false);
+    const [reachedMilestone, setReachedMilestone] = useState<number | null>(null);
     const mountedRef = useRef(true);
     const messageOpenSeqRef = useRef(0);
     const state = useAddressBook({
@@ -63,6 +69,15 @@ const AddressBook: React.FC<AddressBookProps> = ({
             mountedRef.current = false;
         };
     }, []);
+
+    useEffect(() => {
+        const reachable = state.wotSummary?.reachableNetworkCount ?? 0;
+        if (reachable < 10) return;
+        const milestone = checkAndRecordReachableMilestone(milestoneProfileKey, reachable);
+        if (milestone !== null) {
+            setReachedMilestone(milestone);
+        }
+    }, [milestoneProfileKey, state.wotSummary?.reachableNetworkCount]);
 
     const handleMessageContact = async (contact: Contact) => {
         const seq = ++messageOpenSeqRef.current;
@@ -121,10 +136,21 @@ const AddressBook: React.FC<AddressBookProps> = ({
 
     const contactsSection = (
         <>
-            <WotTrustCircleCard
-                wotSummary={state.wotSummary}
-                contactsCount={state.contacts.length}
-            />
+            {isNetworkOpen && (
+                <WotTrustCircleDetails
+                    wotSummary={state.wotSummary}
+                    contactsCount={state.contacts.length}
+                    onExploreNetwork={
+                        navigation
+                            ? () =>
+                                  navigation.navigate({
+                                      view: 'network_atlas',
+                                      previousView: { view: 'address_book' },
+                                  })
+                            : undefined
+                    }
+                />
+            )}
 
             <SearchFilterBar
                 value={state.searchQuery}
@@ -244,15 +270,23 @@ const AddressBook: React.FC<AddressBookProps> = ({
                 ) : null
             }
             actions={
-                <Button
-                    size="sm"
-                    onClick={state.openEmptyAddModal}
-                    className="gap-1.5"
-                    title={t('contacts.addContact')}
-                >
-                    <UserPlus size={16} />
-                    <span>{t('contacts.addContact')}</span>
-                </Button>
+                <div className="flex items-center gap-2">
+                    <WotNetworkPill
+                        wotSummary={state.wotSummary}
+                        contactsCount={state.contacts.length}
+                        isOpen={isNetworkOpen}
+                        onToggle={() => setIsNetworkOpen((prev) => !prev)}
+                    />
+                    <Button
+                        size="sm"
+                        onClick={state.openEmptyAddModal}
+                        className="gap-1.5"
+                        title={t('contacts.addContact')}
+                    >
+                        <UserPlus size={16} />
+                        <span>{t('contacts.addContact')}</span>
+                    </Button>
+                </div>
             }
             menuActions={
                 <WotSyncActionsBar
@@ -268,6 +302,36 @@ const AddressBook: React.FC<AddressBookProps> = ({
             menuActive={state.isNetworkOptionsOpen}
         >
             <div className="space-y-8">
+                {reachedMilestone !== null && (
+                    <AlertBanner
+                        variant="success"
+                        onDismiss={() => setReachedMilestone(null)}
+                        action={
+                            navigation ? (
+                                <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="secondary"
+                                    onClick={() => {
+                                        setReachedMilestone(null);
+                                        navigation.navigate({
+                                            view: 'network_atlas',
+                                            previousView: { view: 'address_book' },
+                                        });
+                                    }}
+                                >
+                                    {t('wotAtlas.milestoneView', 'Ansehen')}
+                                </Button>
+                            ) : undefined
+                        }
+                    >
+                        {t('wotAtlas.milestoneReached', {
+                            count: reachedMilestone,
+                            defaultValue: `Dein Vertrauensnetz erreicht jetzt ${reachedMilestone} Menschen.`,
+                        })}
+                    </AlertBanner>
+                )}
+
                 {state.feedbackMsg && (
                     <AlertBanner
                         variant={state.feedbackMsg.type}

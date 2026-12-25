@@ -21,6 +21,7 @@ export interface WotTrustCircleDetailsProps {
     wotSummary: WotSummaryDto | null;
     contactsCount: number;
     className?: string;
+    onExploreNetwork?: () => void;
 }
 
 interface OrbitNode {
@@ -81,8 +82,8 @@ function useTrustCircleData(wotSummary: WotSummaryDto | null, contactsCount: num
             }
         };
         pushTier(closeCount, '#059669');
-        pushTier(friendsCount, '#0d9488');
-        pushTier(acquaintancesCount, '#0284c7');
+        pushTier(friendsCount, '#2563eb');
+        pushTier(acquaintancesCount, '#d97706');
         return list;
     }, [closeCount, friendsCount, acquaintancesCount]);
 
@@ -371,6 +372,7 @@ export const WotTrustCircleDetails: React.FC<WotTrustCircleDetailsProps> = ({
     wotSummary,
     contactsCount,
     className = '',
+    onExploreNetwork,
 }) => {
     const { t } = useTranslation();
     const data = useTrustCircleData(wotSummary, contactsCount);
@@ -381,13 +383,25 @@ export const WotTrustCircleDetails: React.FC<WotTrustCircleDetailsProps> = ({
             data-testid="wot-trust-circle-details"
             className={`px-4 py-3 rounded-2xl bg-white/80 border border-theme-subtle shadow-xs space-y-2 ${className}`}
         >
-            <div className="flex flex-wrap items-baseline gap-2">
-                <span className="text-[11px] font-black uppercase tracking-wider text-theme-light">
-                    {t('contacts.trustCircleCompactTitle', 'Dein Netzwerk')}
-                </span>
-                <span className="text-xs font-extrabold text-theme-secondary">
-                    {data.totalLabel}
-                </span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-baseline gap-2">
+                    <span className="text-[11px] font-black uppercase tracking-wider text-theme-light">
+                        {t('contacts.trustCircleCompactTitle', 'Dein Netzwerk')}
+                    </span>
+                    <span className="text-xs font-extrabold text-theme-secondary">
+                        {data.totalLabel}
+                    </span>
+                </div>
+                {onExploreNetwork && (
+                    <button
+                        type="button"
+                        onClick={onExploreNetwork}
+                        data-testid="wot-explore-network-link"
+                        className="text-xs font-bold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer"
+                    >
+                        {t('wotAtlas.exploreLink', 'Netzwerk erkunden →')}
+                    </button>
+                )}
             </div>
             <TrustCircleBody data={data} />
         </div>

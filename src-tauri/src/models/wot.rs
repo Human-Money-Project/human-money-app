@@ -75,3 +75,80 @@ pub struct FrontendWotImportResultDto {
     pub provider_description: Option<String>,
     pub provider_info_url: Option<String>,
 }
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendWotNetworkNodeDto {
+    pub node_key: String,
+    pub short_id: String,
+    pub display_name: Option<String>,
+    pub is_known_contact: bool,
+    pub distance: u8,
+    pub trust_level: u8,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendWotNetworkEdgeDto {
+    pub from_idx: usize,
+    pub to_idx: usize,
+    pub level: u8,
+    pub is_tree: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendWotNetworkGraphDto {
+    pub nodes: Vec<FrontendWotNetworkNodeDto>,
+    pub edges: Vec<FrontendWotNetworkEdgeDto>,
+    pub total_reachable: usize,
+    pub total_in_depth: usize,
+    pub truncated: bool,
+    pub applied_max_depth: u8,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendWotPathStepDto {
+    pub node_key: String,
+    pub short_id: String,
+    pub display_name: Option<String>,
+    pub is_known_contact: bool,
+    pub distance: u8,
+    pub edge_level: u8,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendWotMutualContactDto {
+    pub node_key: String,
+    pub short_id: String,
+    pub display_name: String,
+    pub own_level: u8,
+    pub target_level: u8,
+    pub on_shortest_path: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendWotNodeDetailsDto {
+    pub node_key: String,
+    pub short_id: String,
+    pub display_name: Option<String>,
+    pub is_known_contact: bool,
+    pub distance: u8,
+    pub trust_level: u8,
+    pub path: Vec<FrontendWotPathStepDto>,
+    pub mutual_contacts: Vec<FrontendWotMutualContactDto>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendWotPathMatchDto {
+    pub node_key: String,
+    pub short_id: String,
+    pub display_name: Option<String>,
+    pub is_known_contact: bool,
+    pub distance: u8,
+    pub trust_level: u8,
+}

@@ -913,6 +913,9 @@ pub fn run() {
             dismiss_wallet_sync_alert,
             // Web of Trust (WoT)
             get_wot_summary,
+            get_wot_network_graph,
+            get_wot_node_details,
+            find_wot_path,
             set_wot_max_hops,
             export_wot_package,
             import_wot_package,

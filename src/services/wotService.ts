@@ -1,6 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { afterWalletMutation } from "../sync/syncBridge";
-import { WotSummaryDto, WotImportResultDto, VoucherTrustDto, WotProviderDto } from "../types";
+import {
+    WotSummaryDto,
+    WotImportResultDto,
+    VoucherTrustDto,
+    WotProviderDto,
+    WotNetworkGraphDto,
+    WotNodeDetailsDto,
+    WotPathMatchDto,
+} from "../types";
 
 export interface ExportWotPackageArgs {
     recipientDid?: string | null;
@@ -97,6 +105,36 @@ export const wotService = {
         return await invoke<VoucherTrustDto>("evaluate_voucher_trust_preview", {
             creatorId,
             guarantorIds,
+        });
+    },
+
+    getNetworkGraph: async (
+        maxDepth: number,
+        unlimited?: boolean
+    ): Promise<WotNetworkGraphDto> => {
+        return await invoke<WotNetworkGraphDto>("get_wot_network_graph", {
+            maxDepth,
+            unlimited: unlimited ?? false,
+        });
+    },
+
+    getNodeDetails: async (
+        nodeKey: string,
+        maxDepth: number
+    ): Promise<WotNodeDetailsDto | null> => {
+        return await invoke<WotNodeDetailsDto | null>("get_wot_node_details", {
+            nodeKey,
+            maxDepth,
+        });
+    },
+
+    findPath: async (
+        query: string,
+        maxDepth?: number
+    ): Promise<WotPathMatchDto[]> => {
+        return await invoke<WotPathMatchDto[]>("find_wot_path", {
+            query,
+            maxDepth: maxDepth ?? null,
         });
     },
 };

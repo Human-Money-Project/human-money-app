@@ -62,3 +62,66 @@ export interface WotProviderDto {
     importedAt: number;
     isStale: boolean;
 }
+
+export interface WotNetworkNodeDto {
+    nodeKey: string;
+    shortId: string;
+    displayName?: string | null;
+    isKnownContact: boolean;
+    distance: number;
+    trustLevel: number;
+}
+
+export interface WotNetworkEdgeDto {
+    fromIdx: number;
+    toIdx: number;
+    level: number;
+    isTree: boolean;
+}
+
+export interface WotNetworkGraphDto {
+    nodes: WotNetworkNodeDto[];
+    edges: WotNetworkEdgeDto[];
+    totalReachable: number;
+    totalInDepth: number;
+    truncated: boolean;
+    appliedMaxDepth: number;
+}
+
+export interface WotPathStepDto {
+    nodeKey: string;
+    shortId: string;
+    displayName?: string | null;
+    isKnownContact: boolean;
+    distance: number;
+    edgeLevel: number;
+}
+
+export interface WotMutualContactDto {
+    nodeKey: string;
+    shortId: string;
+    displayName: string;
+    ownLevel: number;
+    targetLevel: number;
+    onShortestPath: boolean;
+}
+
+export interface WotNodeDetailsDto {
+    nodeKey: string;
+    shortId: string;
+    displayName?: string | null;
+    isKnownContact: boolean;
+    distance: number;
+    trustLevel: number;
+    path: WotPathStepDto[];
+    mutualContacts: WotMutualContactDto[];
+}
+
+export interface WotPathMatchDto {
+    nodeKey: string;
+    shortId: string;
+    displayName?: string | null;
+    isKnownContact: boolean;
+    distance: number;
+    trustLevel: number;
+}

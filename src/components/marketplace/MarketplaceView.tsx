@@ -11,6 +11,7 @@ import {
     User,
     Users,
 } from 'lucide-react';
+import { useOptionalNavigation } from '../../context/NavigationContext';
 import { formatLastSyncLabel } from '../../utils/appNotices';
 import { isExactSameUserId } from '../../utils/userIdHelper';
 import { Button } from '../ui/Button';
@@ -43,6 +44,7 @@ export function MarketplaceView({
     initialOpenEditor = false,
 }: MarketplaceViewProps) {
     const { t } = useTranslation();
+    const navigation = useOptionalNavigation();
     const view = useMarketplaceView({
         onBack,
         initialSelectedDid,
@@ -266,6 +268,15 @@ export function MarketplaceView({
                     <WotTrustCircleDetails
                         wotSummary={view.wotSummary}
                         contactsCount={view.wotSummary?.ratedContactsCount ?? 0}
+                        onExploreNetwork={
+                            navigation
+                                ? () =>
+                                      navigation.navigate({
+                                          view: 'network_atlas',
+                                          previousView: { view: 'marketplace' },
+                                      })
+                                : undefined
+                        }
                     />
                 )}
 

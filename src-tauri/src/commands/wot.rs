@@ -1,9 +1,11 @@
 use crate::models::{
-    FrontendError, FrontendVoucherTrustDto, FrontendWotImportResultDto, FrontendWotProviderDto,
-    FrontendWotSummaryDto,
+    FrontendError, FrontendVoucherTrustDto, FrontendWotImportResultDto,
+    FrontendWotNetworkGraphDto, FrontendWotNodeDetailsDto, FrontendWotPathMatchDto,
+    FrontendWotProviderDto, FrontendWotSummaryDto,
 };
 use crate::services::wot_service::{
-    evaluate_voucher_trust_preview_impl, export_wot_package_impl, get_wot_providers_impl,
+    evaluate_voucher_trust_preview_impl, export_wot_package_impl, find_wot_path_impl,
+    get_wot_network_graph_impl, get_wot_node_details_impl, get_wot_providers_impl,
     get_wot_summary_impl, import_wot_package_impl, refresh_wot_provider_url_impl,
     remove_wot_provider_impl, set_wot_max_hops_impl, set_wot_provider_trust_impl,
 };
@@ -94,4 +96,31 @@ pub fn evaluate_voucher_trust_preview(
     state: tauri::State<AppState>,
 ) -> Result<FrontendVoucherTrustDto, FrontendError> {
     evaluate_voucher_trust_preview_impl(creator_id, guarantor_ids, &state)
+}
+
+#[tauri::command]
+pub fn get_wot_network_graph(
+    max_depth: u8,
+    unlimited: Option<bool>,
+    state: tauri::State<AppState>,
+) -> Result<FrontendWotNetworkGraphDto, FrontendError> {
+    get_wot_network_graph_impl(max_depth, unlimited, &state)
+}
+
+#[tauri::command]
+pub fn get_wot_node_details(
+    node_key: String,
+    max_depth: u8,
+    state: tauri::State<AppState>,
+) -> Result<Option<FrontendWotNodeDetailsDto>, FrontendError> {
+    get_wot_node_details_impl(node_key, max_depth, &state)
+}
+
+#[tauri::command]
+pub fn find_wot_path(
+    query: String,
+    max_depth: Option<u8>,
+    state: tauri::State<AppState>,
+) -> Result<Vec<FrontendWotPathMatchDto>, FrontendError> {
+    find_wot_path_impl(query, max_depth, &state)
 }

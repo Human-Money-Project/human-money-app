@@ -25,6 +25,7 @@ import { SupportView } from '../support/SupportView';
 import { BugReportView } from '../support/BugReportView';
 import { HelpCenterView } from '../support/HelpCenterView';
 import { MarketplaceView } from '../marketplace/MarketplaceView';
+import { NetworkAtlasView } from '../wot/NetworkAtlasView';
 import { MessagesView } from '../messages/MessagesView';
 import { useTranslation } from 'react-i18next';
 
@@ -233,6 +234,13 @@ export const AppRouter: React.FC<AppRouterProps> = ({ onFinishLaunchItem }) => {
                     initialSelectedDid={appState.selectedDid}
                     initialTab={appState.initialTab}
                     initialOpenEditor={appState.initialOpenEditor}
+                />
+            );
+        case "network_atlas":
+            return (
+                <NetworkAtlasView
+                    onBack={goBack}
+                    initialTargetKey={appState.initialTargetKey}
                 />
             );
         case "messages":

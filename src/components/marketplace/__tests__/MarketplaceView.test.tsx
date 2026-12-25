@@ -31,6 +31,12 @@ vi.mock('../../../context/NavigationContext', () => ({
     navigateToSettingsSection: mockNavigateToSettingsSection,
     appState: { view: 'marketplace' },
   }),
+  useOptionalNavigation: () => ({
+    navigate: mockNavigate,
+    goBack: mockGoBack,
+    navigateToSettingsSection: mockNavigateToSettingsSection,
+    appState: { view: 'marketplace' },
+  }),
 }));
 
 vi.mock('../../../context/SessionContext', () => ({

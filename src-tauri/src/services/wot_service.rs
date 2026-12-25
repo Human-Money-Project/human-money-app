@@ -736,6 +736,337 @@ pub fn evaluate_voucher_trust_preview_impl(
     Ok(trust)
 }
 
+const DEFAULT_ATLAS_MAX_NODES: usize = 250;
+const DEFAULT_ATLAS_MAX_EDGES: usize = 6_000;
+const UNLIMITED_ATLAS_MAX_EDGES: usize = 25_000;
+const MAX_ATLAS_MUTUAL_RESULTS: usize = 40;
+const MAX_ATLAS_SEARCH_RESULTS: usize = 12;
+
+fn atlas_node_key(self_did: &str, did: &str) -> String {
+    if did == self_did {
+        return "self".to_string();
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"humoco-atlas-v1\0");
+    hasher.update(self_did.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(did.as_bytes());
+    let hex = hasher.finalize().to_hex();
+    hex[..16].to_string()
+}
+
+fn atlas_short_id(node_key: &str) -> String {
+    if node_key == "self" {
+        return "self".to_string();
+    }
+    let suffix = if node_key.len() >= 4 {
+        &node_key[node_key.len() - 4..]
+    } else {
+        node_key
+    };
+    format!("…{}", suffix)
+}
+
+fn contact_display_name(profile: &crate::models::FrontendUserProfile) -> Option<String> {
+    let first = profile.first_name.as_deref().unwrap_or("").trim();
+    let last = profile.last_name.as_deref().unwrap_or("").trim();
+    let full = format!("{} {}", first, last).trim().to_string();
+    if !full.is_empty() {
+        return Some(full);
+    }
+    profile
+        .organization
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn load_canonical_contact_names(
+    state: &AppState,
+    service: &mut human_money_core::app_service::AppService,
+) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    let book_opt = state.cache_contacts().or_else(|| {
+        crate::state::load_store_or_default(service, crate::state::STORE_ADDRESS_BOOK, None).ok()
+    });
+    if let Some(book) = book_opt {
+        for (raw_did, contact) in book.contacts {
+            let Some(name) = contact_display_name(&contact.profile) else {
+                continue;
+            };
+            if let Ok(can) = crate::state::canonicalize_did(&raw_did) {
+                map.insert(can, name);
+            } else {
+                map.insert(raw_did, name);
+            }
+        }
+    }
+    map
+}
+
+fn resolve_did_for_node_key(
+    reg: &humoco_wot::TrustRegister,
+    node_key: &str,
+) -> Option<String> {
+    if node_key == "self" {
+        return Some(reg.self_did.clone());
+    }
+    let graph = reg.get_or_build_graph_cache();
+    graph
+        .id_to_did
+        .iter()
+        .find(|did| atlas_node_key(&reg.self_did, did) == node_key)
+        .cloned()
+}
+
+pub fn get_wot_network_graph_impl(
+    max_depth: u8,
+    unlimited: Option<bool>,
+    state: &AppState,
+) -> Result<crate::models::FrontendWotNetworkGraphDto, FrontendError> {
+    let mut service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
+    let reg = state
+        .get_or_load_wot_register(&mut service, None)
+        .map_err(FrontendError::from)?;
+    let contact_names = load_canonical_contact_names(state, &mut service);
+
+    let applied_max_depth = max_depth.clamp(1, reg.policy.max_eval_depth.max(3));
+    let is_unlimited = unlimited.unwrap_or(false);
+    let max_nodes = if is_unlimited {
+        None
+    } else {
+        Some(DEFAULT_ATLAS_MAX_NODES)
+    };
+    let max_edges = if is_unlimited {
+        UNLIMITED_ATLAS_MAX_EDGES
+    } else {
+        DEFAULT_ATLAS_MAX_EDGES
+    };
+
+    let snap = reg.build_neighborhood_snapshot(applied_max_depth, max_nodes, max_edges);
+    let nodes = snap
+        .nodes
+        .into_iter()
+        .map(|n| {
+            let node_key = atlas_node_key(&reg.self_did, &n.did);
+            let short_id = atlas_short_id(&node_key);
+            let is_self = n.distance == 0;
+            let display_name = if is_self {
+                None
+            } else {
+                contact_names.get(&n.did).cloned()
+            };
+            let is_known_contact = is_self || display_name.is_some();
+            let trust_level = if is_self {
+                3
+            } else if n.distance == 1 {
+                reg.own_contacts
+                    .get(&n.did)
+                    .map(|e| e.level)
+                    .unwrap_or(n.best_incoming_level)
+            } else {
+                n.best_incoming_level
+            };
+            crate::models::FrontendWotNetworkNodeDto {
+                node_key,
+                short_id,
+                display_name,
+                is_known_contact,
+                distance: n.distance,
+                trust_level,
+            }
+        })
+        .collect();
+
+    let edges = snap
+        .edges
+        .into_iter()
+        .map(|e| crate::models::FrontendWotNetworkEdgeDto {
+            from_idx: e.from_idx,
+            to_idx: e.to_idx,
+            level: e.level,
+            is_tree: e.is_tree,
+        })
+        .collect();
+
+    Ok(crate::models::FrontendWotNetworkGraphDto {
+        nodes,
+        edges,
+        total_reachable: snap.total_reachable,
+        total_in_depth: snap.total_in_depth,
+        truncated: snap.truncated,
+        applied_max_depth,
+    })
+}
+
+pub fn get_wot_node_details_impl(
+    node_key: String,
+    max_depth: u8,
+    state: &AppState,
+) -> Result<Option<crate::models::FrontendWotNodeDetailsDto>, FrontendError> {
+    let mut service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
+    let reg = state
+        .get_or_load_wot_register(&mut service, None)
+        .map_err(FrontendError::from)?;
+    let Some(target_did) = resolve_did_for_node_key(&reg, node_key.trim()) else {
+        return Ok(None);
+    };
+    if target_did == reg.self_did {
+        return Ok(None);
+    }
+
+    let applied_max_depth = max_depth.clamp(1, reg.policy.max_eval_depth.max(3));
+    let Some(steps) = reg.shortest_path_to_did(&target_did, applied_max_depth) else {
+        return Ok(None);
+    };
+    let contact_names = load_canonical_contact_names(state, &mut service);
+
+    let mut path_keys = std::collections::HashSet::new();
+    let path: Vec<crate::models::FrontendWotPathStepDto> = steps
+        .iter()
+        .enumerate()
+        .map(|(idx, step)| {
+            let key = atlas_node_key(&reg.self_did, &step.did);
+            path_keys.insert(key.clone());
+            let short_id = atlas_short_id(&key);
+            let display_name = contact_names.get(&step.did).cloned();
+            let is_known_contact = display_name.is_some();
+            crate::models::FrontendWotPathStepDto {
+                node_key: key,
+                short_id,
+                display_name,
+                is_known_contact,
+                distance: (idx + 1) as u8,
+                edge_level: step.level,
+            }
+        })
+        .collect();
+
+    let distance = path.len() as u8;
+    let target_key = atlas_node_key(&reg.self_did, &target_did);
+    let target_short_id = atlas_short_id(&target_key);
+    let target_display_name = contact_names.get(&target_did).cloned();
+    let target_known = target_display_name.is_some();
+    let trust_level = if distance == 1 {
+        reg.own_contacts
+            .get(&target_did)
+            .map(|e| e.level)
+            .unwrap_or(1)
+    } else {
+        path.last().map(|s| s.edge_level).unwrap_or(1)
+    };
+
+    let mutual_contacts = if distance <= 2 {
+        reg.mutual_direct_contacts(&target_did, MAX_ATLAS_MUTUAL_RESULTS)
+            .into_iter()
+            .filter_map(|m| {
+                let m_key = atlas_node_key(&reg.self_did, &m.did);
+                let m_short = atlas_short_id(&m_key);
+                let name = contact_names
+                    .get(&m.did)
+                    .cloned()
+                    .unwrap_or_else(|| m_short.clone());
+                let on_shortest_path = path_keys.contains(&m_key);
+                Some(crate::models::FrontendWotMutualContactDto {
+                    node_key: m_key,
+                    short_id: m_short,
+                    display_name: name,
+                    own_level: m.own_level,
+                    target_level: m.target_level,
+                    on_shortest_path,
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    Ok(Some(crate::models::FrontendWotNodeDetailsDto {
+        node_key: target_key,
+        short_id: target_short_id,
+        display_name: target_display_name,
+        is_known_contact: target_known,
+        distance,
+        trust_level,
+        path,
+        mutual_contacts,
+    }))
+}
+
+pub fn find_wot_path_impl(
+    query: String,
+    max_depth: Option<u8>,
+    state: &AppState,
+) -> Result<Vec<crate::models::FrontendWotPathMatchDto>, FrontendError> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
+    let reg = state
+        .get_or_load_wot_register(&mut service, None)
+        .map_err(FrontendError::from)?;
+    let contact_names = load_canonical_contact_names(state, &mut service);
+
+    let applied_max_depth = max_depth
+        .unwrap_or(reg.policy.max_eval_depth.max(3))
+        .clamp(1, reg.policy.max_eval_depth.max(3));
+    let q_lower = trimmed.to_lowercase();
+    let q_clean = q_lower.trim_start_matches('…');
+
+    let graph = reg.get_or_build_graph_cache();
+    let distances = graph.shortest_distances_from_self();
+    let mut matches: Vec<crate::models::FrontendWotPathMatchDto> = Vec::new();
+
+    for (&node_id, &dist) in &distances {
+        if node_id == 0 || dist == 0 || dist > applied_max_depth {
+            continue;
+        }
+        let did = &graph.id_to_did[node_id as usize];
+        let node_key = atlas_node_key(&reg.self_did, did);
+        let short_id = atlas_short_id(&node_key);
+        let display_name = contact_names.get(did).cloned();
+
+        let name_hit = display_name
+            .as_deref()
+            .is_some_and(|name| name.to_lowercase().contains(&q_lower));
+        let id_hit = !q_clean.is_empty()
+            && (short_id.to_lowercase().contains(q_clean)
+                || node_key.to_lowercase().contains(q_clean));
+
+        if name_hit || id_hit {
+            let trust_level = if dist == 1 {
+                reg.own_contacts.get(did).map(|e| e.level).unwrap_or(1)
+            } else {
+                1
+            };
+            matches.push(crate::models::FrontendWotPathMatchDto {
+                node_key,
+                short_id,
+                display_name,
+                is_known_contact: contact_names.contains_key(did),
+                distance: dist,
+                trust_level,
+            });
+        }
+    }
+
+    matches.sort_by(|a, b| {
+        a.distance
+            .cmp(&b.distance)
+            .then_with(|| b.is_known_contact.cmp(&a.is_known_contact))
+            .then_with(|| {
+                a.display_name
+                    .as_deref()
+                    .unwrap_or(&a.short_id)
+                    .cmp(b.display_name.as_deref().unwrap_or(&b.short_id))
+            })
+    });
+    matches.truncate(MAX_ATLAS_SEARCH_RESULTS);
+    Ok(matches)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2470,5 +2801,143 @@ mod tests {
         assert_eq!(providers.len(), 1);
         assert_eq!(providers[0].description.as_deref(), Some(desc));
         assert_eq!(providers[0].info_url.as_deref(), Some(info));
+    }
+
+    #[test]
+    fn test_network_atlas_masks_stranger_dids_and_resolves_mutual_contacts() {
+        // Invariant: get_wot_network_graph_impl and get_wot_node_details_impl must never expose full stranger DIDs,
+        // resolve displayName only for local contacts, and return mutual direct contacts for Ring 1/2 (empty for Ring 3).
+        let dir = TempDirGuard::new("wot_network_atlas");
+        let pw = "pw-atlas-test";
+        let mut alice_svc = crate::test_support::setup_test_app(
+            &dir.path().join("alice"),
+            "Alice",
+            ALICE_PHRASE,
+            pw,
+        );
+        alice_svc.unlock_session(pw, 3600).unwrap();
+        let alice_state = create_test_state(alice_svc);
+        let alice_did = {
+            let s = alice_state.lock_service().unwrap();
+            s.with_wallet(|w| w.get_user_id().to_string()).unwrap()
+        };
+        let alice_can = crate::state::canonicalize_did(&alice_did).unwrap();
+
+        let bob_sk = ed25519_dalek::SigningKey::from_bytes(&[41u8; 32]);
+        let clara_sk = ed25519_dalek::SigningKey::from_bytes(&[42u8; 32]);
+        let stranger_sk = ed25519_dalek::SigningKey::from_bytes(&[43u8; 32]);
+        let r3_sk = ed25519_dalek::SigningKey::from_bytes(&[44u8; 32]);
+
+        let bob_did = humoco_wot::did_from_verifying_key(&bob_sk.verifying_key()).unwrap();
+        let clara_did = humoco_wot::did_from_verifying_key(&clara_sk.verifying_key()).unwrap();
+        let stranger_did =
+            humoco_wot::did_from_verifying_key(&stranger_sk.verifying_key()).unwrap();
+        let r3_did = humoco_wot::did_from_verifying_key(&r3_sk.verifying_key()).unwrap();
+
+        let now = 1_760_000_000u64;
+        {
+            let mut service = alice_state.lock_service().unwrap();
+            let mut book = crate::state::load_store_or_default::<
+                crate::models::FrontendAddressBook,
+            >(&mut service, crate::state::STORE_ADDRESS_BOOK, Some(pw))
+            .unwrap();
+            book.contacts
+                .insert(bob_did.clone(), make_contact(&bob_did, "Bob", 3, 2));
+            book.contacts
+                .insert(clara_did.clone(), make_contact(&clara_did, "Clara", 2, 2));
+            crate::state::save_store(
+                &mut service,
+                crate::state::STORE_ADDRESS_BOOK,
+                &book,
+                Some(pw),
+            )
+            .unwrap();
+            alice_state
+                .write_cache_slot_for_service(&mut service, |c| &mut c.contacts, Some(book));
+
+            let mut reg =
+                humoco_wot::TrustRegister::new(&alice_can, humoco_wot::WotPolicy::default())
+                    .unwrap();
+            reg.set_contact_trust(&bob_did, 3, 2, now).unwrap();
+            reg.set_contact_trust(&clara_did, 2, 2, now).unwrap();
+
+            let bob_signer = humoco_wot::Ed25519WotSigner::new(bob_sk).unwrap();
+            let clara_signer = humoco_wot::Ed25519WotSigner::new(clara_sk).unwrap();
+            let stranger_signer = humoco_wot::Ed25519WotSigner::new(stranger_sk).unwrap();
+
+            let (_, bob_stored) = humoco_wot::create_and_sign_sd_jwt(
+                &bob_signer,
+                1,
+                now,
+                2,
+                &[
+                    (clara_did.clone(), 2, 2),
+                    (stranger_did.clone(), 3, 2),
+                ],
+            )
+            .unwrap();
+            let (_, clara_stored) = humoco_wot::create_and_sign_sd_jwt(
+                &clara_signer,
+                1,
+                now,
+                2,
+                &[(stranger_did.clone(), 2, 2)],
+            )
+            .unwrap();
+            let (_, stranger_stored) = humoco_wot::create_and_sign_sd_jwt(
+                &stranger_signer,
+                1,
+                now,
+                2,
+                &[(r3_did.clone(), 2, 2)],
+            )
+            .unwrap();
+
+            reg.raw_list_store.insert(bob_did.clone(), bob_stored);
+            reg.raw_list_store.insert(clara_did.clone(), clara_stored);
+            reg.raw_list_store
+                .insert(stranger_did.clone(), stranger_stored);
+            reg.invalidate_graph_cache();
+            alice_state
+                .save_wot_register(&mut service, &reg, Some(pw))
+                .unwrap();
+        }
+
+        let graph = get_wot_network_graph_impl(3, Some(false), &alice_state).unwrap();
+        assert_eq!(graph.total_reachable, 4);
+        assert!(!graph.truncated);
+        assert_eq!(graph.nodes.len(), 5);
+        for n in &graph.nodes {
+            assert!(!n.node_key.contains("did:key:"));
+            assert!(!n.short_id.contains("did:key:"));
+        }
+
+        let stranger_node = graph.nodes.iter().find(|n| n.distance == 2).unwrap();
+        assert!(!stranger_node.is_known_contact);
+        assert!(stranger_node.display_name.is_none());
+
+        let r2_details = get_wot_node_details_impl(stranger_node.node_key.clone(), 3, &alice_state)
+            .unwrap()
+            .unwrap();
+        assert_eq!(r2_details.distance, 2);
+        assert_eq!(r2_details.mutual_contacts.len(), 2);
+        assert_eq!(r2_details.mutual_contacts[0].display_name, "Bob");
+        assert_eq!(r2_details.mutual_contacts[1].display_name, "Clara");
+
+        let r3_node = graph.nodes.iter().find(|n| n.distance == 3).unwrap();
+        let r3_details = get_wot_node_details_impl(r3_node.node_key.clone(), 3, &alice_state)
+            .unwrap()
+            .unwrap();
+        assert_eq!(r3_details.distance, 3);
+        assert!(r3_details.mutual_contacts.is_empty());
+
+        let found_by_name = find_wot_path_impl("bob".to_string(), Some(3), &alice_state).unwrap();
+        assert_eq!(found_by_name.len(), 1);
+        assert_eq!(found_by_name[0].display_name.as_deref(), Some("Bob"));
+
+        let found_by_stub =
+            find_wot_path_impl(stranger_node.short_id.clone(), Some(3), &alice_state).unwrap();
+        assert_eq!(found_by_stub.len(), 1);
+        assert_eq!(found_by_stub[0].node_key, stranger_node.node_key);
     }
 }
