@@ -231,7 +231,6 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: "1"
           HUMOCO_DIST_CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.use_dev_channel && 'dev' || matrix.dist_channel }}
           AWS_LC_SYS_PREBUILT_NASM: ${{ matrix.platform == 'windows-latest' && '1' || '' }}
-          RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/"
           _APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           _APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           _APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -248,6 +247,7 @@ jobs:
               export "${var}=${!src}"
             fi
           done
+          export RUSTFLAGS="--remap-path-prefix=${{ github.workspace }}=/ --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup"
           npx tauri build --bundles ${{ matrix.bundles }} ${{ matrix.args }} -- --locked
 
       - name: Stage normalized desktop artifact
@@ -400,13 +400,13 @@ jobs:
           NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
           ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
           HUMOCO_DIST_CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.use_dev_channel && 'dev' || matrix.dist_channel }}
-          RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/"
           ANDROID_KEYSTORE_BASE64: ${{ matrix.allow_ci_signing && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
           HUMOCO_ANDROID_KEYSTORE_PASSWORD: ${{ matrix.allow_ci_signing && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
           HUMOCO_ANDROID_KEY_ALIAS: ${{ matrix.allow_ci_signing && secrets.ANDROID_KEY_ALIAS || '' }}
           HUMOCO_ANDROID_KEY_PASSWORD: ${{ matrix.allow_ci_signing && secrets.ANDROID_KEY_PASSWORD || '' }}
         run: |
           set -euo pipefail
+          export RUSTFLAGS="--remap-path-prefix=${{ github.workspace }}=/ --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             if [ -z "$HUMOCO_ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$HUMOCO_ANDROID_KEY_ALIAS" ] || [ -z "$HUMOCO_ANDROID_KEY_PASSWORD" ]; then
               echo "ERROR: ANDROID_KEYSTORE_BASE64 is set, but one or more signing secrets (ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) are missing." >&2

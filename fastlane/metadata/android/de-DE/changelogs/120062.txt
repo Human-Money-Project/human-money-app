@@ -1,0 +1,4 @@
+- Neuer Netzwerk-Atlas in den Kontakten mit erreichbarem Vertrauenskreis und Meilensteinen.
+- Verbessertes Teilen von Kontakten, Postfach-Link-Erkennung und Backup-Suche bei der Wiederherstellung.
+- Aufgeräumteres Dashboard: Ereignisprotokoll liegt jetzt im eigenen Protokoll-Tab.
+- Verbesserte Einheiten-Schreibweisen, Offline-Hinweise und Übersetzungen in allen 5 Sprachen.

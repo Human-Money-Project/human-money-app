@@ -1,0 +1,4 @@
+- New Network Atlas view in Contacts showing your reachable trust circle and milestones.
+- Improved contact sharing, postbox link parsing, and backup discovery during recovery.
+- Cleaner dashboard: moved the event log into its own History tab.
+- Better unit pluralization, offline hints, and translations across all 5 languages.

@@ -10,12 +10,12 @@ An open-source **desktop and mobile app** — offline-capable, self-determined, 
 
 [![Build Status](https://github.com/Human-Money-Project/human-money-app/actions/workflows/release.yml/badge.svg)](https://github.com/Human-Money-Project/human-money-app/actions)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.12.1-blue)](https://github.com/Human-Money-Project/human-money-app/releases)
+[![Version](https://img.shields.io/badge/version-0.12.6-blue)](https://github.com/Human-Money-Project/human-money-app/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-lightgrey)](https://github.com/Human-Money-Project/human-money-app/releases)
 [![Languages](https://img.shields.io/badge/languages-EN%20%7C%20DE%20%7C%20ES%20%7C%20FR%20%7C%20IT-green)](#-localization)
 [![Status: Beta](https://img.shields.io/badge/status-Pre--Launch%20Beta-orange)](#%EF%B8%8F-status--disclaimer)
 
-> **Pre-Launch Beta (`v0.12.1`):** Start 100% offline in seconds with built-in test vouchers (**FreeTaler**), explore local trust circles and the marketplace, or host your own lightweight community postbox. Not recommended for high-value production use until v1.0 launch.
+> **Pre-Launch Beta (`v0.12.6`):** Start 100% offline in seconds with built-in test vouchers (**FreeTaler**), explore local trust circles and the marketplace, or host your own lightweight community postbox. Not recommended for high-value production use until v1.0 launch.
 
 </div>
 
@@ -207,6 +207,15 @@ npm run tauri dev
 
 Pre-built Desktop installers (Windows, macOS, Linux) and Android APKs are published on the [**Releases page**](https://github.com/Human-Money-Project/human-money-app/releases).
 
+#### Android via Obtainium (instant GitHub updates)
+
+To get automatic Android updates directly from GitHub Releases without waiting for store queues, add this repository in [Obtainium](https://obtainium.imranr.dev/):
+
+- **Source URL:** `https://github.com/Human-Money-Project/human-money-app`
+- **APK filter regex (optional):** `android-fdroid-.*2\.apk$` for `arm64-v8a` (most phones, smaller), `android-fdroid-.*1\.apk$` for 32-bit `armeabi-v7a`, or `android-universal\.apk$` for the combined package.
+
+The `android-fdroid-*.apk` builds use the same release signing key as our planned official F-Droid listing, so switching later works seamlessly as a regular update.
+
 ---
 
 ## 🧪 Testing & Localization
@@ -237,7 +246,7 @@ The **Menschlich Miteinander** association supports this project. Their mission:
 
 ## ⚠️ Status & Disclaimer
 
-This software is in **Pre-Launch Beta (`v0.12.1`)**. Core voucher, Web of Trust, marketplace, backup, and `human-money-postbox` workflows are thoroughly tested and ready for community pilots, experimentation, and developer evaluation — not yet for high-value production use. This is **not** a cryptocurrency, investment instrument, or financial product.
+This software is in **Pre-Launch Beta (`v0.12.6`)**. Core voucher, Web of Trust, marketplace, backup, and `human-money-postbox` workflows are thoroughly tested and ready for community pilots, experimentation, and developer evaluation — not yet for high-value production use. This is **not** a cryptocurrency, investment instrument, or financial product.
 
 ## 📄 License
 

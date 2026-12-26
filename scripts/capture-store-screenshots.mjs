@@ -29,6 +29,11 @@ const OUT_BASE = outIdx >= 0
     ? path.resolve(args[outIdx + 1])
     : path.join(APP_ROOT, 'fastlane', 'metadata', 'android');
 
+const onlyIdx = args.indexOf('--only');
+const ONLY_LOCALE = onlyIdx >= 0 ? args[onlyIdx + 1] : '';
+if (ONLY_LOCALE && ONLY_LOCALE !== 'de-DE' && ONLY_LOCALE !== 'en-US') {
+    throw new Error(`Invalid --only value '${ONLY_LOCALE}' (expected 'de-DE' or 'en-US')`);
+}
 const BASE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'humoco-store-shots-'));
 const PASSWORD = 'StoreShotPassword123!';
 const VIEWPORT_W = 400;
@@ -363,8 +368,8 @@ async function main() {
         await clickByPattern('alice', /button "Gutschein erstellen"/);
         await waitForText('alice', /# H2: Gutschein erstellen\?/, 10000);
         await clickByPattern('alice', /button "Gutschein erstellen"/);
-        await waitForText('alice', /30,00/, 15000);
-        console.log('  ✅ Alice issued 30,00 FreeTaler.');
+        await waitForText('alice', /30[.,]00/, 15000);
+        console.log('  ✅ Alice issued 30.00 FreeTaler.');
 
         console.log('[3/5] Sending 12 FreeTaler from Alice to Bob (real offline .transfer)...');
         // Get Bob's receive URI via Quick Contact ("Teilen") modal
@@ -448,13 +453,16 @@ async function main() {
             console.log('  ℹ️ Transfer file not written yet; capturing screenshots with current state.');
         }
 
-        console.log(`[4/5] Resizing Alice to ${VIEWPORT_W}x${VIEWPORT_H} and capturing DE & EN screenshots...`);
+        console.log(`[4/5] Resizing Alice to ${VIEWPORT_W}x${VIEWPORT_H} and capturing screenshots (${ONLY_LOCALE || 'de-DE, en-US'})...`);
         pilot('resize', 'alice', String(VIEWPORT_W), String(VIEWPORT_H));
         await settle('alice', 600);
-        await captureSet('alice', 'de-DE', false);
-
-        await setLanguageAndReload('alice', 'en');
-        await captureSet('alice', 'en-US', true);
+        if (!ONLY_LOCALE || ONLY_LOCALE === 'de-DE') {
+            await captureSet('alice', 'de-DE', false);
+        }
+        if (!ONLY_LOCALE || ONLY_LOCALE === 'en-US') {
+            await setLanguageAndReload('alice', 'en');
+            await captureSet('alice', 'en-US', true);
+        }
 
         console.log('[5/5] Verifying zero runtime JS errors...');
         const errs = JSON.parse(pilot('errors', 'alice'));
