@@ -13,6 +13,8 @@ export const PHYSICS_MAX_DURATION_MS = 2000;
 export const PHYSICS_MAX_STEPS = 120;
 export const PHYSICS_MIN_ALPHA = 0.025;
 export const ATLAS_DIM_OPACITY = 0.12;
+export const ATLAS_MIN_ZOOM = 0.55;
+export const ATLAS_MAX_ZOOM = 4.2;
 
 export const TRUST_LEVEL_COLORS: Readonly<Record<number, string>> = {
     3: '#059669', // Eng vertraut (emerald)
@@ -31,9 +33,78 @@ export const MUTUAL_BRIDGE_COLOR = '#7c3aed';
 
 export function ringRadiusFor(distance: number): number {
     if (distance <= 0) return 0;
-    if (distance === 1) return 96;
-    if (distance === 2) return 182;
-    return 262;
+    if (distance === 1) return 92;
+    if (distance === 2) return 202;
+    return 286;
+}
+
+/**
+ * Square world span tailored to the currently visible ring depth so portrait
+ * mobile viewports fill the screen instead of reserving empty space for ring 3.
+ */
+export function atlasFitSize(maxDepth: number): number {
+    const clampedDepth = Math.max(1, Math.min(3, Math.round(maxDepth)));
+    const outerR = ringRadiusFor(clampedDepth);
+    const pad = clampedDepth === 1 ? 68 : clampedDepth === 2 ? 52 : 44;
+    return Math.round(2 * (outerR + pad));
+}
+
+export function computeAtlasViewportTransform(
+    width: number,
+    height: number,
+    fitSize: number,
+): { fitScale: number; offsetX: number; offsetY: number } {
+    const safeW = Math.max(1, width);
+    const safeH = Math.max(1, height);
+    const safeFit = Math.max(1, fitSize);
+    const fitScale = Math.min(safeW / safeFit, safeH / safeFit);
+    return {
+        fitScale,
+        offsetX: (safeW - safeFit * fitScale) / 2,
+        offsetY: (safeH - safeFit * fitScale) / 2,
+    };
+}
+
+export function computePinchTransform(params: {
+    startZoom: number;
+    startPan: { x: number; y: number };
+    startDist: number;
+    startMid: { x: number; y: number };
+    currDist: number;
+    currMid: { x: number; y: number };
+    viewportCenter: { x: number; y: number };
+    fitScale: number;
+}): { zoom: number; pan: { x: number; y: number } } {
+    const {
+        startZoom,
+        startPan,
+        startDist,
+        startMid,
+        currDist,
+        currMid,
+        viewportCenter,
+        fitScale,
+    } = params;
+    if (startDist < 8 || currDist < 1 || fitScale <= 0 || startZoom <= 0) {
+        return { zoom: startZoom, pan: startPan };
+    }
+    const nextZoom = Math.max(
+        ATLAS_MIN_ZOOM,
+        Math.min(ATLAS_MAX_ZOOM, startZoom * (currDist / startDist)),
+    );
+    const startRelX = (startMid.x - viewportCenter.x) / fitScale;
+    const startRelY = (startMid.y - viewportCenter.y) / fitScale;
+    const currRelX = (currMid.x - viewportCenter.x) / fitScale;
+    const currRelY = (currMid.y - viewportCenter.y) / fitScale;
+    const worldAtStartX = (startRelX - startPan.x) / startZoom;
+    const worldAtStartY = (startRelY - startPan.y) / startZoom;
+    return {
+        zoom: nextZoom,
+        pan: {
+            x: currRelX - worldAtStartX * nextZoom,
+            y: currRelY - worldAtStartY * nextZoom,
+        },
+    };
 }
 
 export function nodeColorFor(distance: number, trustLevel: number): string {
@@ -288,4 +359,285 @@ export function shouldStopPhysics(
         step >= PHYSICS_MAX_STEPS ||
         alpha <= PHYSICS_MIN_ALPHA
     );
+}
+
+export type AtlasLabelAnchor = 'start' | 'end' | 'middle';
+
+export interface AtlasLabelInput {
+    idx: number;
+    x: number;
+    y: number;
+    r: number;
+    angle: number;
+    distance: number;
+    rawLabel: string;
+    fontSize: number;
+    isPriority: boolean;
+}
+
+export interface AtlasLabelObstacle {
+    idx: number;
+    x: number;
+    y: number;
+    r: number;
+}
+
+export interface PositionedAtlasLabel {
+    idx: number;
+    x: number;
+    y: number;
+    text: string;
+    textAnchor: AtlasLabelAnchor;
+    fontSize: number;
+    isPriority: boolean;
+}
+
+interface LabelBox {
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+}
+
+/**
+ * Gently shortens passive ring-1 labels when outer rings are visible and zoom is low.
+ * Active, path, mutual, ring-1-only, and zoomed-in labels always show the full name.
+ */
+export function formatAtlasLabel(
+    rawLabel: string,
+    options: { isPriority: boolean; distance: number; zoom: number; maxDepth: number },
+): string {
+    const label = rawLabel.trim();
+    if (!label) return rawLabel;
+    if (
+        options.isPriority ||
+        options.distance !== 1 ||
+        options.maxDepth <= 1 ||
+        options.zoom >= 1.55
+    ) {
+        return label;
+    }
+
+    const maxChars = 11;
+    if (label.length <= maxChars) return label;
+
+    const parts = label.split(/\s+/);
+    if (parts.length >= 2) {
+        const abbreviated = `${parts[0]} ${parts[1].charAt(0)}.`;
+        if (abbreviated.length <= 13) return abbreviated;
+    }
+    return `${label.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+function estimateLabelWidth(text: string, fontSize: number): number {
+    return text.length * fontSize * 0.58 + 4;
+}
+
+function boxForLabel(x: number, y: number, w: number, h: number, anchor: AtlasLabelAnchor): LabelBox {
+    const left = anchor === 'middle' ? x - w / 2 : anchor === 'end' ? x - w : x;
+    return {
+        left,
+        right: left + w,
+        top: y - h / 2,
+        bottom: y + h / 2,
+    };
+}
+
+function boxesOverlapArea(a: LabelBox, b: LabelBox): number {
+    const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+    const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+    return ox > 0 && oy > 0 ? ox * oy : 0;
+}
+
+function rectCircleOverlapCost(box: LabelBox, obs: AtlasLabelObstacle, pad: number): number {
+    const cx = Math.max(box.left, Math.min(obs.x, box.right));
+    const cy = Math.max(box.top, Math.min(obs.y, box.bottom));
+    const d = Math.hypot(obs.x - cx, obs.y - cy);
+    const threshold = obs.r + pad;
+    if (d >= threshold) return 0;
+    const pen = threshold - d;
+    return pen * pen * 6;
+}
+
+/**
+ * Places visible node labels with smart candidate selection (avoiding ring-2 dots)
+ * followed by bounded, damped label-to-label and label-to-node repulsion.
+ * Nodes themselves are never moved; priority labels stay anchored on top.
+ */
+export function layoutAtlasLabels(
+    inputs: AtlasLabelInput[],
+    obstacles: AtlasLabelObstacle[],
+    options: { maxDepth: number; zoom: number },
+): PositionedAtlasLabel[] {
+    if (inputs.length === 0) return [];
+
+    interface WorkingLabel {
+        input: AtlasLabelInput;
+        text: string;
+        w: number;
+        h: number;
+        anchorX: number;
+        anchorY: number;
+        x: number;
+        y: number;
+        textAnchor: AtlasLabelAnchor;
+    }
+
+    const working: WorkingLabel[] = inputs.map((input) => {
+        const text = formatAtlasLabel(input.rawLabel, {
+            isPriority: input.isPriority,
+            distance: input.distance,
+            zoom: options.zoom,
+            maxDepth: options.maxDepth,
+        });
+        const w = estimateLabelWidth(text, input.fontSize);
+        const h = input.fontSize * 1.25;
+        const dx = Math.cos(input.angle);
+        const dy = Math.sin(input.angle);
+        const outDist = input.r + 10;
+        const outAnchor: AtlasLabelAnchor = Math.abs(dx) < 0.28 ? 'middle' : dx > 0 ? 'start' : 'end';
+
+        const candidates: Array<{ x: number; y: number; anchor: AtlasLabelAnchor; bias: number }> = [
+            // Default outward placement
+            { x: input.x + dx * outDist, y: input.y + dy * outDist, anchor: outAnchor, bias: 0 },
+        ];
+
+        // Non-priority ring-1 labels can dodge above/below or inward when ring 2 sits right behind them
+        if (input.distance === 1 && !input.isPriority && options.maxDepth >= 2) {
+            candidates.push(
+                { x: input.x, y: input.y - input.r - h * 0.65, anchor: 'middle', bias: 26 },
+                { x: input.x, y: input.y + input.r + h * 0.65, anchor: 'middle', bias: 26 },
+                {
+                    x: input.x - dx * outDist,
+                    y: input.y - dy * outDist,
+                    anchor: outAnchor === 'middle' ? 'middle' : outAnchor === 'start' ? 'end' : 'start',
+                    bias: 48,
+                },
+            );
+        }
+
+        let best = candidates[0];
+        let bestCost = Infinity;
+        for (const cand of candidates) {
+            const box = boxForLabel(cand.x, cand.y, w, h, cand.anchor);
+            let cost = cand.bias;
+            for (const obs of obstacles) {
+                if (obs.idx === input.idx) continue;
+                cost += rectCircleOverlapCost(box, obs, 5);
+            }
+            if (cost < bestCost) {
+                bestCost = cost;
+                best = cand;
+            }
+        }
+
+        return {
+            input,
+            text,
+            w,
+            h,
+            anchorX: best.x,
+            anchorY: best.y,
+            x: best.x,
+            y: best.y,
+            textAnchor: best.anchor,
+        };
+    });
+
+    // Bounded damped repulsion on label boxes only (priority labels stay pinned as anchors)
+    const maxDrift = 28;
+    for (let iter = 0; iter < 4; iter++) {
+        for (let i = 0; i < working.length; i++) {
+            const a = working[i];
+            const boxA = boxForLabel(a.x, a.y, a.w, a.h, a.textAnchor);
+            const centerAX = (boxA.left + boxA.right) / 2;
+            const centerAY = (boxA.top + boxA.bottom) / 2;
+
+            for (let j = i + 1; j < working.length; j++) {
+                const b = working[j];
+                const boxB = boxForLabel(b.x, b.y, b.w, b.h, b.textAnchor);
+                if (boxesOverlapArea(boxA, boxB) <= 0) continue;
+
+                const ox = Math.min(boxA.right, boxB.right) - Math.max(boxA.left, boxB.left);
+                const oy = Math.min(boxA.bottom, boxB.bottom) - Math.max(boxA.top, boxB.top);
+                const centerBX = (boxB.left + boxB.right) / 2;
+                const centerBY = (boxB.top + boxB.bottom) / 2;
+                const dirY = centerAY === centerBY ? (a.input.idx < b.input.idx ? -1 : 1) : (centerAY < centerBY ? -1 : 1);
+                const dirX = centerAX === centerBX ? 0 : (centerAX < centerBX ? -1 : 1);
+                const pushY = Math.min(10, oy * 0.55 + 1.5);
+                const pushX = ox > 12 ? 0 : Math.min(4, ox * 0.25);
+
+                if (a.input.isPriority && !b.input.isPriority) {
+                    b.y -= dirY * pushY * 1.4;
+                    b.x -= dirX * pushX;
+                } else if (b.input.isPriority && !a.input.isPriority) {
+                    a.y += dirY * pushY * 1.4;
+                    a.x += dirX * pushX;
+                } else if (!a.input.isPriority && !b.input.isPriority) {
+                    a.y += dirY * pushY * 0.7;
+                    b.y -= dirY * pushY * 0.7;
+                    a.x += dirX * pushX * 0.5;
+                    b.x -= dirX * pushX * 0.5;
+                }
+            }
+
+            if (a.input.isPriority) continue;
+
+            // Refresh boxA after pairwise label repulsion so obstacle avoidance uses current position
+            const updatedBoxA = boxForLabel(a.x, a.y, a.w, a.h, a.textAnchor);
+            const updatedCenterAX = (updatedBoxA.left + updatedBoxA.right) / 2;
+            const updatedCenterAY = (updatedBoxA.top + updatedBoxA.bottom) / 2;
+
+            // Gentle push away from nearby obstacle dots (e.g. ring 2 or center self)
+            for (const obs of obstacles) {
+                if (obs.idx === a.input.idx) continue;
+                const closestX = Math.max(updatedBoxA.left, Math.min(obs.x, updatedBoxA.right));
+                const closestY = Math.max(updatedBoxA.top, Math.min(obs.y, updatedBoxA.bottom));
+                const dx = updatedCenterAX - obs.x;
+                const dy = updatedCenterAY - obs.y;
+                const d = Math.hypot(obs.x - closestX, obs.y - closestY);
+                const pad = obs.r + 4;
+                if (d < pad) {
+                    const len = Math.hypot(dx, dy) || 1;
+                    const push = Math.min(6, (pad - d) * 0.65);
+                    a.x += (dx / len) * push;
+                    a.y += (dy / len) * push;
+                }
+            }
+
+            const driftX = a.x - a.anchorX;
+            const driftY = a.y - a.anchorY;
+            const drift = Math.hypot(driftX, driftY);
+            if (drift > maxDrift) {
+                a.x = a.anchorX + (driftX / drift) * maxDrift;
+                a.y = a.anchorY + (driftY / drift) * maxDrift;
+            }
+        }
+
+        // Clamp every non-priority label (including ones pushed as `b`) after each iteration
+        for (let i = 0; i < working.length; i++) {
+            const item = working[i];
+            if (item.input.isPriority) continue;
+            const dx = item.x - item.anchorX;
+            const dy = item.y - item.anchorY;
+            const d = Math.hypot(dx, dy);
+            if (d > maxDrift) {
+                item.x = item.anchorX + (dx / d) * maxDrift;
+                item.y = item.anchorY + (dy / d) * maxDrift;
+            }
+        }
+    }
+
+    // Draw priority labels last so they always sit cleanly on top
+    working.sort((a, b) => Number(a.input.isPriority) - Number(b.input.isPriority));
+
+    return working.map((item) => ({
+        idx: item.input.idx,
+        x: item.x,
+        y: item.y,
+        text: item.text,
+        textAnchor: item.textAnchor,
+        fontSize: item.input.fontSize,
+        isPriority: item.input.isPriority,
+    }));
 }

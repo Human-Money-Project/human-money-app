@@ -1111,6 +1111,15 @@ describe('MarketplaceView Component', () => {
     expect(pill).toHaveAttribute('title', expect.stringMatching(/4.*\+9.*\+6/));
     expect(screen.queryByTestId('wot-trust-circle-details')).not.toBeInTheDocument();
 
+    // Pill sits in the PageHeader actions next to the "Post ad" / "Inserat aufgeben" button (like Contacts)
+    const header = pill.closest('header');
+    expect(header).not.toBeNull();
+    expect(within(header!).getByRole('button', { name: /Post ad|Inserat aufgeben/i })).toBeInTheDocument();
+
+    // Pill remains visible in the header when switching to the "Mine" / "Meins" tab
+    fireEvent.click(screen.getByRole('tab', { name: /Mine|Meins/i }));
+    expect(within(header!).getByTestId('wot-trust-circle-compact')).toBeInTheDocument();
+
     mockNavigate.mockClear();
     fireEvent.click(pill);
     expect(mockNavigate).toHaveBeenCalledWith({

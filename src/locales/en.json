@@ -3444,7 +3444,9 @@
   "wotAtlas.emptyDesc": "Rate your first contacts to see your local trust network here.",
   "wotAtlas.emptyTitle": "No trust network yet",
   "wotAtlas.errorTitle": "Failed to load",
+  "wotAtlas.exitFullscreen": "Exit fullscreen",
   "wotAtlas.exploreLink": "Explore network →",
+  "wotAtlas.fullscreen": "Fullscreen",
   "wotAtlas.loading": "Loading trust network…",
   "wotAtlas.milestoneReached": "Your trust network now reaches {{count}} people.",
   "wotAtlas.milestoneSettingLabel": "Show quiet milestone hints",
@@ -3466,5 +3468,6 @@
   "wotAtlas.stepsCount_one": "{{count}} step",
   "wotAtlas.stepsCount_other": "{{count}} steps",
   "wotAtlas.title": "Network Atlas",
-  "wotAtlas.truncatedNotice": "Excerpt: {{shown}} of {{total}} on this level"
+  "wotAtlas.truncatedNotice": "Excerpt: {{shown}} of {{total}} on this level",
+  "wotAtlas.twoFingerHint": "Use two fingers to move & zoom"
 }

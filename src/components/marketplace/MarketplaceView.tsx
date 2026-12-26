@@ -144,16 +144,28 @@ export function MarketplaceView({
                 ) : null
             }
             actions={
-                view.activeTab !== 'mine' ? (
-                    <Button
-                        size="sm"
-                        onClick={view.handleCreateAdClick}
-                        className="gap-1.5"
-                    >
-                        <Plus size={16} />
-                        <span>{t('marketplace.createAdBtn', 'Inserat aufgeben')}</span>
-                    </Button>
-                ) : undefined
+                <div className="flex items-center gap-2">
+                    <WotNetworkPill
+                        wotSummary={view.wotSummary}
+                        contactsCount={view.wotSummary?.ratedContactsCount ?? 0}
+                        onOpen={() =>
+                            navigation?.navigate({
+                                view: 'network_atlas',
+                                previousView: { view: 'marketplace' },
+                            })
+                        }
+                    />
+                    {view.activeTab !== 'mine' && (
+                        <Button
+                            size="sm"
+                            onClick={view.handleCreateAdClick}
+                            className="gap-1.5"
+                        >
+                            <Plus size={16} />
+                            <span>{t('marketplace.createAdBtn', 'Inserat aufgeben')}</span>
+                        </Button>
+                    )}
+                </div>
             }
             menuActions={
                 <>
@@ -244,8 +256,8 @@ export function MarketplaceView({
                             },
                         ]}
                     />
-                    <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2.5">
-                        {view.lastSyncAt && (
+                    {view.lastSyncAt && (
+                        <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2.5">
                             <span
                                 className="text-[11px] text-theme-light"
                                 data-testid="marketplace-last-sync"
@@ -253,18 +265,8 @@ export function MarketplaceView({
                                 {t('common.lastUpdatedPrefix', 'Zuletzt aktualisiert:')}{' '}
                                 {formatLastSyncLabel(view.lastSyncAt, t)}
                             </span>
-                        )}
-                        <WotNetworkPill
-                            wotSummary={view.wotSummary}
-                            contactsCount={view.wotSummary?.ratedContactsCount ?? 0}
-                            onOpen={() =>
-                                navigation?.navigate({
-                                    view: 'network_atlas',
-                                    previousView: { view: 'marketplace' },
-                                })
-                            }
-                        />
-                    </div>
+                        </div>
+                    )}
                 </div>
 
                 {/* Tab content */}

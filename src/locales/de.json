@@ -3444,7 +3444,9 @@
   "wotAtlas.emptyDesc": "Bewerte deine ersten Kontakte ab Bekannt, damit dein Netzwerk hier sichtbar wird.",
   "wotAtlas.emptyTitle": "Noch kein Vertrauensnetz",
   "wotAtlas.errorTitle": "Fehler beim Laden",
+  "wotAtlas.exitFullscreen": "Vollbild beenden",
   "wotAtlas.exploreLink": "Netzwerk erkunden →",
+  "wotAtlas.fullscreen": "Vollbild",
   "wotAtlas.loading": "Lade Vertrauensnetz…",
   "wotAtlas.milestoneReached": "Dein Vertrauensnetz erreicht jetzt {{count}} Menschen.",
   "wotAtlas.milestoneSettingLabel": "Kleine Meilenstein-Hinweise anzeigen",
@@ -3466,5 +3468,6 @@
   "wotAtlas.stepsCount_one": "{{count}} Schritt",
   "wotAtlas.stepsCount_other": "{{count}} Schritte",
   "wotAtlas.title": "Netzwerk-Atlas",
-  "wotAtlas.truncatedNotice": "Ausschnitt: {{shown}} von {{total}} in dieser Ebene"
+  "wotAtlas.truncatedNotice": "Ausschnitt: {{shown}} von {{total}} in dieser Ebene",
+  "wotAtlas.twoFingerHint": "Mit zwei Fingern verschieben & zoomen"
 }

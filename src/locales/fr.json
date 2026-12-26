@@ -3444,7 +3444,9 @@
   "wotAtlas.emptyDesc": "Évalue tes premiers contacts pour voir ton réseau ici.",
   "wotAtlas.emptyTitle": "Aucun réseau de confiance",
   "wotAtlas.errorTitle": "Échec du chargement",
+  "wotAtlas.exitFullscreen": "Quitter le plein écran",
   "wotAtlas.exploreLink": "Explorer le réseau →",
+  "wotAtlas.fullscreen": "Plein écran",
   "wotAtlas.loading": "Chargement du réseau de confiance…",
   "wotAtlas.milestoneReached": "Ton réseau de confiance atteint désormais {{count}} personnes.",
   "wotAtlas.milestoneSettingLabel": "Afficher les repères discrets",
@@ -3466,5 +3468,6 @@
   "wotAtlas.stepsCount_one": "{{count}} étape",
   "wotAtlas.stepsCount_other": "{{count}} étapes",
   "wotAtlas.title": "Atlas du réseau",
-  "wotAtlas.truncatedNotice": "Aperçu : {{shown}} sur {{total}} à ce niveau"
+  "wotAtlas.truncatedNotice": "Aperçu : {{shown}} sur {{total}} à ce niveau",
+  "wotAtlas.twoFingerHint": "Utilise deux doigts pour déplacer et zoomer"
 }
