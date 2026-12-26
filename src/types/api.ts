@@ -100,10 +100,7 @@ export interface UiPreferences {
     maxStoredCards: number;
     marketSendCardOnPayment: boolean;
     marketSyncEnabled: boolean;
-    shareMinLevel: number;
     marketPollWifiOnly: boolean;
-    wotShareViaSync: boolean;
-    postAcceptFromContacts: boolean;
     mediaAutoLoadMaxHops: number;
     postPaymentIntakePolicy?: 'standard' | 'strict' | string;
     mutedMarketDids?: string[];
@@ -118,6 +115,7 @@ export interface SecurityPolicy {
     autoLogoutOnHide?: boolean;
     privacyDefault: PrivacyDefault;
     devModeUnlocked: boolean;
+    autoSyncEnabled: boolean;
     autoBackupEnabled: boolean;
     syncBackupEnabled: boolean;
     backupSyncFolder?: string | null;
@@ -168,10 +166,7 @@ export interface UiPreferencesPatch {
     maxStoredCards?: number;
     marketSendCardOnPayment?: boolean;
     marketSyncEnabled?: boolean;
-    shareMinLevel?: number;
     marketPollWifiOnly?: boolean;
-    wotShareViaSync?: boolean;
-    postAcceptFromContacts?: boolean;
     mediaAutoLoadMaxHops?: number;
     postPaymentIntakePolicy?: 'standard' | 'strict' | string;
     mutedMarketDids?: string[];
@@ -186,6 +181,7 @@ export interface SecurityPolicyPatch {
     autoLogoutOnHide?: boolean;
     privacyDefault?: PrivacyDefault;
     devModeUnlocked?: boolean;
+    autoSyncEnabled?: boolean;
     autoBackupEnabled?: boolean;
     syncBackupEnabled?: boolean;
     backupSyncFolder?: string | null;
@@ -198,9 +194,6 @@ export interface ReachPresetDto {
     ownListMaxHops: number;
     cardMaxHops: number;
     cardPublished?: boolean;
-    shareMinLevel: number;
-    mediaAutoLoadMaxHops: number;
-    wotShareViaSync: boolean;
 }
 
 export interface StorageUsageDto {

@@ -19,11 +19,9 @@ import { translateError } from '../../utils/errorHelper';
 import { formatUtcCalendarDate } from '../../utils/format';
 import { formatSyncHostLabel } from '../../utils/syncUrl';
 import { collectRevokedNotices, isSafeExternalSyncUrl, normalizeEndpointUrl } from './sync/syncHelpers';
-import { StarterSyncConfirmModal } from './sync/StarterSyncConfirmModal';
 import { Card } from '../ui/Card';
 import { Button } from '../ui/Button';
 import { AlertBanner } from '../ui/AlertBanner';
-import { Advanced } from '../ui/Advanced';
 
 function extractHostname(rawUrl?: string | null): string | null {
     if (!rawUrl) return null;
@@ -34,26 +32,22 @@ function extractHostname(rawUrl?: string | null): string | null {
 export interface AutoSyncSummaryCardProps {
     config: AppConfigDto | null;
     onConfigUpdated?: (newConfig: AppConfigDto) => void;
-    showQuickConnect?: boolean;
 }
 
 export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
     config,
     onConfigUpdated,
-    showQuickConnect = true,
 }) => {
     const { t } = useTranslation();
     const session = useOptionalSession();
     const [discoveredSyncs, setDiscoveredSyncs] = useState<FrontendDiscoveredSync[]>([]);
     const [syncOverview, setSyncOverview] = useState<FrontendSyncOverviewStatus | null>(null);
-    const [isStarterModalOpen, setIsStarterModalOpen] = useState(false);
     const [isConnecting, setIsConnecting] = useState(false);
     const [isTogglingMaster, setIsTogglingMaster] = useState(false);
     const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
     const isMountedRef = useRef(true);
     const isTogglingMasterRef = useRef(false);
     const selfNotifyingRef = useRef(false);
-    const masterCheckboxRef = useRef<HTMLInputElement | null>(null);
 
     const emitOwnSyncStatusUpdated = useCallback(() => {
         selfNotifyingRef.current = true;
@@ -179,20 +173,7 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
         return { connectedHosts: connected, unreachableHosts: unreachable };
     }, [config?.securityPolicy.disabledSyncUrls, config?.securityPolicy.publicSyncs, discoveredSyncs]);
 
-    const postEnabled = config?.uiPreferences.postAcceptFromContacts ?? true;
-    const marketEnabled = config?.uiPreferences.marketSyncEnabled ?? true;
-    const wotEnabled = config?.uiPreferences.wotShareViaSync ?? true;
-    const backupEnabled = config?.securityPolicy.syncBackupEnabled ?? true;
-
-    const allChannelsOn = postEnabled && marketEnabled && wotEnabled && backupEnabled;
-    const anyChannelOn = postEnabled || marketEnabled || wotEnabled || backupEnabled;
-    const isPartiallyActive = anyChannelOn && !allChannelsOn;
-
-    useEffect(() => {
-        if (masterCheckboxRef.current) {
-            masterCheckboxRef.current.indeterminate = isPartiallyActive;
-        }
-    }, [isPartiallyActive]);
+    const autoSyncEnabled = config?.securityPolicy.autoSyncEnabled ?? true;
 
     const handleMasterToggle = async (enabled: boolean) => {
         if (isTogglingMasterRef.current) return;
@@ -200,34 +181,23 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
         setIsTogglingMaster(true);
         setFeedback(null);
         try {
-            const runToggle = async (pwd?: string | null) => {
-                const updatedSec = await settingsService.patchSecurityPolicy(
-                    { syncBackupEnabled: enabled },
+            const runToggle = async (pwd?: string | null) =>
+                settingsService.patchSecurityPolicy(
+                    { autoSyncEnabled: enabled },
                     pwd || undefined,
                 );
-                const updatedUi = await settingsService.patchUiPreferences(
-                    {
-                        postAcceptFromContacts: enabled,
-                        marketSyncEnabled: enabled,
-                        wotShareViaSync: enabled,
-                    },
-                    pwd || undefined,
-                );
-                return { updatedSec, updatedUi };
-            };
-            const result = session?.protectAction
+            const updatedSec = session?.protectAction
                 ? await session.protectAction(
                       (pwd) => runToggle(pwd),
                       protectCommandOptions('patch_security_policy'),
                   )
                 : await runToggle();
             if (!isMountedRef.current) return;
-            if (result && onConfigUpdated) {
+            if (updatedSec && onConfigUpdated) {
                 if (config) {
                     onConfigUpdated({
                         ...config,
-                        securityPolicy: result.updatedSec,
-                        uiPreferences: result.updatedUi,
+                        securityPolicy: updatedSec,
                     });
                 } else {
                     const fresh = await settingsService.getConfig().catch(() => null);
@@ -382,24 +352,6 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
         }
     };
 
-    const handleQuickConnectCommunity = () => {
-        setFeedback(null);
-        setIsStarterModalOpen(true);
-    };
-
-    const handleStarterConnected = async () => {
-        const fresh = await settingsService.getConfig().catch(() => null);
-        if (fresh) {
-            onConfigUpdated?.(fresh);
-        }
-        await loadDiscovered();
-        emitOwnSyncStatusUpdated();
-        setFeedback({
-            type: 'success',
-            message: t('settings.syncProbeSuccess'),
-        });
-    };
-
     const hasOutageOnly = connectedHosts.length === 0 && unreachableHosts.length > 0;
     const statusText =
         connectedHosts.length === 1
@@ -439,36 +391,6 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
             }
         >
             <div className="space-y-4">
-                {showQuickConnect && connectedHosts.length === 0 && !hasOutageOnly && (
-                    <Advanced
-                        fallback={
-                            <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-amber-50/70 border border-amber-200/70">
-                                <p className="text-xs text-amber-900 font-medium">
-                                    {t('settings.autoSyncDisconnected')}
-                                </p>
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="secondary"
-                                    disabled={isConnecting}
-                                    onClick={handleQuickConnectCommunity}
-                                    data-testid="auto-sync-quick-connect-btn"
-                                    className="gap-1.5 text-xs shrink-0"
-                                >
-                                    {isConnecting ? (
-                                        <RefreshCw size={13} className="animate-spin" />
-                                    ) : (
-                                        <Cloud size={13} />
-                                    )}
-                                    <span>{t('settings.autoSyncConnectCommunityBtn')}</span>
-                                </Button>
-                            </div>
-                        }
-                    >
-                        {null}
-                    </Advanced>
-                )}
-
                 {syncOverview?.isStarterOnly && (
                     <AlertBanner
                         variant="warning"
@@ -479,7 +401,7 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
                             {t('settings.starterOnlyNotice', {
                                 days: syncOverview.starterBackupTtlDays ?? 90,
                                 defaultValue:
-                                    'Nur öffentlicher Starthilfe-Sync aktiv – Backups werden nach {{days}} Tagen ohne Nutzung gelöscht. Bitte besorge dir bald einen Gemeinschaftsserver über Freunde oder eine lokale Gruppe.',
+                                    'Nur öffentliches Starthilfe-Postfach aktiv – Sicherungen werden nach {{days}} Tagen ohne Nutzung gelöscht. Bitte verbinde bald ein Gemeinschafts-Postfach über Freunde oder eine lokale Gruppe.',
                             })}
                         </span>
                     </AlertBanner>
@@ -628,41 +550,34 @@ export const AutoSyncSummaryCard: React.FC<AutoSyncSummaryCardProps> = ({
                 {/* Master toggle for background sync */}
                 <label className={`flex items-start gap-3 p-3.5 rounded-xl border border-theme-subtle bg-white hover:border-theme-primary/40 transition-colors ${isTogglingMaster ? 'opacity-60 cursor-wait' : 'cursor-pointer'}`}>
                     <input
-                        ref={masterCheckboxRef}
                         type="checkbox"
                         data-testid="auto-sync-master-toggle"
-                        checked={allChannelsOn}
-                        aria-checked={isPartiallyActive ? 'mixed' : allChannelsOn}
+                        checked={autoSyncEnabled}
                         disabled={isTogglingMaster}
                         onChange={(e) => void handleMasterToggle(e.target.checked)}
                         className="mt-0.5 rounded border-theme-subtle text-theme-primary focus:ring-theme-primary cursor-pointer disabled:cursor-wait"
                     />
                     <div className="flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-xs font-bold text-theme-secondary">
-                                {t('settings.autoSyncLabel')}
-                            </span>
-                            {isPartiallyActive && (
-                                <span
-                                    data-testid="auto-sync-custom-badge"
-                                    className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200"
-                                >
-                                    {t('settings.autoSyncCustomBadge')}
-                                </span>
-                            )}
-                        </div>
+                        <span className="text-xs font-bold text-theme-secondary block">
+                            {t('settings.autoSyncLabel')}
+                        </span>
                         <p className="text-[11px] text-theme-light leading-relaxed">
                             {t('settings.autoSyncDesc')}
                         </p>
+                        {autoSyncEnabled && connectedHosts.length === 0 && !hasOutageOnly && (
+                            <p
+                                data-testid="auto-sync-waiting-hint"
+                                className="text-[11px] text-theme-secondary/80 leading-relaxed"
+                            >
+                                {t(
+                                    'settings.autoSyncDescWaiting',
+                                    'Aktiv, sobald ein Postfach verbunden oder über Kontakte gefunden wird.',
+                                )}
+                            </p>
+                        )}
                     </div>
                 </label>
             </div>
-
-            <StarterSyncConfirmModal
-                isOpen={isStarterModalOpen}
-                onClose={() => setIsStarterModalOpen(false)}
-                onConnected={handleStarterConnected}
-            />
         </Card>
     );
 };

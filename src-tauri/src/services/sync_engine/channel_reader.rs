@@ -939,7 +939,7 @@ type PollTargetSets = (Vec<DirectPollTarget>, Vec<String>);
 pub(super) fn collect_poll_targets(
     state: &AppState,
     service: &mut human_money_core::app_service::AppService,
-    ui_prefs: &UiPreferences,
+    _ui_prefs: &UiPreferences,
     security_policy: &SecurityPolicy,
     password: Option<&str>,
 ) -> PollTargetSets {
@@ -996,7 +996,7 @@ pub(super) fn collect_poll_targets(
                     0
                 }
             });
-            if lvl >= ui_prefs.share_min_level {
+            if lvl >= crate::settings::MIN_TRUST_LEVEL_FOR_SYNC_SHARING {
                 for d in c.syncs {
                     if !is_endpoint_revoked(&d.status)
                         && !crate::services::sync_endpoints::is_url_in_disabled_set(
@@ -1046,7 +1046,7 @@ pub(super) fn collect_poll_targets(
             } else {
                 0
             };
-            if lvl >= ui_prefs.share_min_level {
+            if lvl >= crate::settings::MIN_TRUST_LEVEL_FOR_SYNC_SHARING {
                 for d in sanitize_untrusted_sync_descriptors(
                     &sc.card.payload.drops,
                     humoco_market::MAX_CARD_DROPS,
@@ -2343,6 +2343,7 @@ pub async fn save_public_sync_with_metadata_for_generation_impl(
         ));
     }
 
+    let mut auto_sync_re_enabled = false;
     let (final_enabled, final_is_starter, detected_reg_mode, final_backup_ttl_days) = {
         // Serialize SecurityPolicy + OwnMarketProfile RMW under market_op_lock, and drop it before
         // enqueue_guardian_locator_updates_if_configured (which acquires recovery_op_lock -> post_op_lock).
@@ -2491,6 +2492,10 @@ pub async fn save_public_sync_with_metadata_for_generation_impl(
                     {
                         policy.disabled_sync_urls.insert(canonical_url.clone());
                     }
+                    if stealth_enabled && !policy.auto_sync_enabled {
+                        policy.auto_sync_enabled = true;
+                        auto_sync_re_enabled = true;
+                    }
                     policy
                         .market_selected_syncs
                         .iter()
@@ -2576,7 +2581,7 @@ pub async fn save_public_sync_with_metadata_for_generation_impl(
                         policy.public_syncs.push(stored);
                     }
 
-                    policy
+                    let (en, is_starter, reg_mode, ttl_days, is_revoked) = policy
                         .public_syncs
                         .iter()
                         .find(|d| normalize_sync_url(&d.write_url) == canonical_url)
@@ -2586,9 +2591,15 @@ pub async fn save_public_sync_with_metadata_for_generation_impl(
                                 d.is_starter_sync,
                                 d.registration_mode.clone(),
                                 d.backup_ttl_days,
+                                is_endpoint_revoked(&d.status),
                             )
                         })
-                        .unwrap_or((false, false, None, None))
+                        .unwrap_or((false, false, None, None, false));
+                    if !is_revoked && (enabled || existing_public_pos.is_none()) && !policy.auto_sync_enabled {
+                        policy.auto_sync_enabled = true;
+                        auto_sync_re_enabled = true;
+                    }
+                    (en, is_starter, reg_mode, ttl_days)
                 };
 
                 let updated_profile = super::admin::build_resigned_own_card_profile_for_policy(
@@ -2650,9 +2661,13 @@ pub async fn save_public_sync_with_metadata_for_generation_impl(
         }
     }
 
-    if final_enabled && state.is_generation_current(auth.generation()) {
+    if (final_enabled || auto_sync_re_enabled) && state.is_generation_current(auth.generation()) {
         state.wake_sync_coordinator(crate::state::SyncWakeRequest {
-            lock_refresh: true,
+            lock_refresh: final_enabled || auto_sync_re_enabled,
+            seal: auto_sync_re_enabled,
+            post: auto_sync_re_enabled,
+            market: auto_sync_re_enabled,
+            sync_backup: auto_sync_re_enabled,
             ..Default::default()
         });
     }

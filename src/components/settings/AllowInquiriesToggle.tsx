@@ -225,7 +225,7 @@ export const AllowInquiriesToggle: React.FC<AllowInquiriesToggleProps> = ({
                     <span className="block text-[11px] text-theme-light font-normal leading-snug mt-0.5">
                         {t(
                             'marketplace.allowInquiriesGeneralDesc',
-                            'Wenn ausgeschaltet, können dir nur Personen aus deinem eigenen Adressbuch schreiben – auch auf deine Inserate.',
+                            'Wenn ausgeschaltet, können dir nur Personen aus deinem eigenen Adressbuch schreiben – auch auf deine Inserate. Zahlungen sind davon nicht betroffen.',
                         )}
                     </span>
                 </div>

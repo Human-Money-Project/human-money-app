@@ -435,9 +435,7 @@ describe('WoT Contacts & Trust Ratings', () => {
           return Promise.resolve({
             ownListMaxHops: 2,
             cardMaxHops: 2,
-            shareMinLevel: 1,
             mediaAutoLoadMaxHops: 2,
-            wotShareViaSync: true,
           });
         }
         if (cmd === 'set_wot_max_hops') {
@@ -483,9 +481,7 @@ describe('WoT Contacts & Trust Ratings', () => {
           return Promise.resolve({
             ownListMaxHops: 3,
             cardMaxHops: 3,
-            shareMinLevel: 1,
             mediaAutoLoadMaxHops: 2,
-            wotShareViaSync: true,
           });
         }
         if (cmd === 'set_wot_max_hops') return Promise.resolve({ ...mockSummary, ownListMaxHops: 2 });
@@ -529,9 +525,7 @@ describe('WoT Contacts & Trust Ratings', () => {
           return Promise.resolve({
             ownListMaxHops: ownHops,
             cardMaxHops: 3,
-            shareMinLevel: 1,
             mediaAutoLoadMaxHops: 2,
-            wotShareViaSync: true,
           });
         }
         if (cmd === 'set_wot_max_hops') {

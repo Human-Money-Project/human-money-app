@@ -816,6 +816,9 @@ pub(crate) async fn probe_contact_syncs_with_session(
             let s = state
                 .get_or_load_security_policy(service, password)
                 .map_err(FrontendError::from)?;
+            if !force && !s.auto_sync_enabled {
+                return Ok((id_ctx, s, None, Vec::new()));
+            }
             let own_sync_fe =
                 crate::services::common::load_active_own_sync_descriptor(state, service, password);
             let ab = load_store_or_default(service, STORE_ADDRESS_BOOK, password)
@@ -1555,7 +1558,9 @@ fn prepare_own_farewell_card_blob(
     let reg = state.get_or_load_wot_register(service, password).ok()?;
     let mut readers_by_pk: HashMap<[u8; 32], (u8, ed25519_dalek::VerifyingKey)> = HashMap::new();
     for (did, entry) in &reg.own_contacts {
-        if entry.level >= ui_prefs.share_min_level && !is_known_offender(service, did) {
+        if entry.level >= crate::settings::MIN_TRUST_LEVEL_FOR_SYNC_SHARING
+            && !is_known_offender(service, did)
+        {
             if let Ok(pk) = human_money_core::crypto::get_pubkey_from_user_id(did) {
                 readers_by_pk
                     .entry(*pk.as_bytes())
@@ -2017,7 +2022,9 @@ fn load_card_upload_context(
                     trust_by_did.insert(can, entry.level);
                     if let Ok(pk) = human_money_core::crypto::get_pubkey_from_user_id(did) {
                         let offender = is_known_offender(service, did);
-                        if entry.level >= ui_prefs.share_min_level && !offender {
+                        if entry.level >= crate::settings::MIN_TRUST_LEVEL_FOR_SYNC_SHARING
+                            && !offender
+                        {
                             let bytes = *pk.as_bytes();
                             readers_by_pk
                                 .entry(bytes)

@@ -13,6 +13,7 @@ import {
 import { AppConfigDto } from '../../types';
 import { normalizeSyncUrlInput } from '../../utils/humocoUri';
 import { Card } from '../ui/Card';
+import { HelpIcon } from '../ui/HelpIcon';
 import { SegmentedTabs } from '../ui/SegmentedTabs';
 import { Advanced } from '../ui/Advanced';
 import {
@@ -61,8 +62,6 @@ export const SyncServiceSettingsCard: React.FC<SyncServiceSettingsCardProps> = (
             probeResult={admin.probeResult}
             cooldownSeconds={admin.cooldownSeconds}
             isCoolingDown={admin.isCoolingDown}
-            channelSettings={admin.channelSettings}
-            onChannelSettingChange={admin.updateChannelSetting}
             onProbeAndAdd={admin.handleProbeAndAdd}
             onProbeContactSyncs={admin.handleProbeContactSyncs}
             onToggleDiscoveredDrop={admin.handleToggleDiscoveredDrop}
@@ -98,6 +97,7 @@ export const SyncServiceSettingsCard: React.FC<SyncServiceSettingsCardProps> = (
                         <span className="font-black text-xs uppercase tracking-widest">
                             {t('settings.syncServiceCardTitle')}
                         </span>
+                        <HelpIcon topic="connection" size={14} />
                     </div>
                     {admin.isLoading && <RefreshCw size={14} className="animate-spin text-theme-light" />}
                 </div>

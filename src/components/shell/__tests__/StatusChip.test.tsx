@@ -767,16 +767,14 @@ describe('StatusChip Component', () => {
                 maxStoredCards: 2000,
                 marketSendCardOnPayment: false,
                 marketSyncEnabled: true,
-                shareMinLevel: 1,
                 marketPollWifiOnly: false,
-                wotShareViaSync: true,
-                postAcceptFromContacts: true,
                 mediaAutoLoadMaxHops: 2,
             },
             securityPolicy: {
                 sessionTimeoutSeconds: 900,
                 privacyDefault: 'ask',
                 devModeUnlocked: false,
+                autoSyncEnabled: true,
                 autoBackupEnabled: true,
                 syncBackupEnabled: true,
                 backupSyncFolder: null,
@@ -1225,5 +1223,90 @@ describe('StatusChip Component', () => {
         expect(syncRowFailed).toHaveTextContent(/hmsync\.example\.org/);
         expect(within(syncRowFailed).getByRole('button', { name: 'Einrichten' })).toBeInTheDocument();
         expect(screen.getByTestId('status-chip-button')).toHaveTextContent('1 Empfehlung');
+    });
+
+    it('shows neutral paused state, skips automatic daily sync, and still allows manual pull when autoSyncEnabled is false', async () => {
+        const configSpy = vi.spyOn(settingsService, 'getConfig').mockResolvedValue({
+            uiPreferences: {
+                uiMode: 'simple',
+                lastUsedDirectory: null,
+                balanceViewMode: 'spendable',
+                marketShowUnknown: true,
+                maxStoredCards: 2000,
+                marketSendCardOnPayment: false,
+                marketSyncEnabled: true,
+                marketPollWifiOnly: false,
+                mediaAutoLoadMaxHops: 2,
+            },
+            securityPolicy: {
+                sessionTimeoutSeconds: 300,
+                privacyDefault: 'public',
+                devModeUnlocked: false,
+                autoSyncEnabled: false,
+                autoBackupEnabled: false,
+                syncBackupEnabled: false,
+                backupSyncFolder: null,
+                backupProtectionMode: 'mnemonic_only',
+                marketSelectedSyncs: [],
+                publicSyncs: [],
+            },
+            lifecycle: {
+                pendingRestoreL2Reconciliation: false,
+                backupDirty: false,
+                lastBackupAt: null,
+                lastSyncBackupAt: null,
+            },
+        });
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue(healthyBackup);
+        vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValue({
+            connectedCount: 1,
+            pendingCount: 0,
+            friendSyncs: 1,
+            publicSyncs: 0,
+            hasOwnSync: true,
+            lastSyncAt: null,
+        });
+        vi.mocked(marketService.syncMarketChannels).mockResolvedValue({
+            status: 'completed',
+            uploadedTo: 0,
+            polledSyncs: 1,
+            decryptedSlots: 0,
+            importedCards: 0,
+            importedWotLists: 0,
+            errors: [],
+        });
+        vi.mocked(postService.syncPostChannels).mockResolvedValue(emptyPostSync);
+
+        try {
+            render(<StatusChip />);
+
+            await waitFor(() => {
+                expect(configSpy).toHaveBeenCalled();
+            });
+            fireEvent.click(screen.getByTestId('status-chip-button'));
+
+            const syncRow = screen.getByTestId('status-chip-row-sync');
+            await waitFor(() => {
+                expect(syncRow).toHaveTextContent(
+                    'Automatischer Abgleich pausiert – manueller Abruf jederzeit möglich.',
+                );
+            });
+            expect(syncRow.querySelector('.bg-slate-400')).toBeInTheDocument();
+            expect(syncRow.querySelector('.bg-emerald-500')).not.toBeInTheDocument();
+
+            // Wait for any microtask-scheduled daily sync to confirm it stayed blocked
+            await Promise.resolve();
+            expect(marketService.syncMarketChannels).not.toHaveBeenCalled();
+            expect(postService.syncPostChannels).not.toHaveBeenCalled();
+
+            // Manual pull-sync must still execute explicitly
+            fireEvent.click(screen.getByTestId('status-chip-sync-now-btn'));
+            await waitFor(() => {
+                expect(marketService.syncMarketChannels).toHaveBeenCalledTimes(1);
+                expect(postService.syncPostChannels).toHaveBeenCalledTimes(1);
+            });
+        } finally {
+            configSpy.mockRestore();
+        }
     });
 });

@@ -45,6 +45,8 @@ export function MarketplaceOptionsPanel({
 
     const [marketShowUnknown, setMarketShowUnknown] = useState<boolean>(true);
     const [maxStoredCards, setMaxStoredCards] = useState<number>(2000);
+    const [marketSyncEnabled, setMarketSyncEnabled] = useState<boolean>(true);
+    const [mediaAutoLoadMaxHops, setMediaAutoLoadMaxHops] = useState<number>(2);
     const [isSaving, setIsSaving] = useState(false);
     const [isUpdatingProfile, setIsUpdatingProfile] = useState(false);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -57,6 +59,8 @@ export function MarketplaceOptionsPanel({
                 if (isMounted && cfg?.uiPreferences) {
                     setMarketShowUnknown(cfg.uiPreferences.marketShowUnknown ?? true);
                     setMaxStoredCards(cfg.uiPreferences.maxStoredCards ?? 2000);
+                    setMarketSyncEnabled(cfg.uiPreferences.marketSyncEnabled ?? true);
+                    setMediaAutoLoadMaxHops(cfg.uiPreferences.mediaAutoLoadMaxHops ?? 2);
                 }
             })
             .catch((err) => {
@@ -81,44 +85,28 @@ export function MarketplaceOptionsPanel({
         }
     };
 
-    const handleToggleShowUnknown = async (value: boolean) => {
-        const prev = marketShowUnknown;
-        setMarketShowUnknown(value);
+    const patchMarketUiPref = async (
+        patch: {
+            marketShowUnknown?: boolean;
+            maxStoredCards?: number;
+            marketSyncEnabled?: boolean;
+            mediaAutoLoadMaxHops?: number;
+        },
+        applyLocal: () => void,
+        rollbackLocal: () => void,
+        logLabel: string,
+    ) => {
+        applyLocal();
         try {
             setIsSaving(true);
             setErrorMsg(null);
             await protectAction(async (pwd) => {
-                await settingsService.patchUiPreferences(
-                    { marketShowUnknown: value },
-                    pwd || undefined,
-                );
+                await settingsService.patchUiPreferences(patch, pwd || undefined);
             });
             onSettingsChanged?.();
         } catch (err) {
-            setMarketShowUnknown(prev);
-            logger.error('Failed to save marketShowUnknown: ' + stringifyError(err));
-            setErrorMsg(translateError(err, t));
-        } finally {
-            setIsSaving(false);
-        }
-    };
-
-    const handleSelectMaxStoredCards = async (count: number) => {
-        const prev = maxStoredCards;
-        setMaxStoredCards(count);
-        try {
-            setIsSaving(true);
-            setErrorMsg(null);
-            await protectAction(async (pwd) => {
-                await settingsService.patchUiPreferences(
-                    { maxStoredCards: count },
-                    pwd || undefined,
-                );
-            });
-            onSettingsChanged?.();
-        } catch (err) {
-            setMaxStoredCards(prev);
-            logger.error('Failed to save maxStoredCards: ' + stringifyError(err));
+            rollbackLocal();
+            logger.error(`Failed to save ${logLabel}: ` + stringifyError(err));
             setErrorMsg(translateError(err, t));
         } finally {
             setIsSaving(false);
@@ -163,7 +151,6 @@ export function MarketplaceOptionsPanel({
                                 initialCardMaxHops={myProfile.maxHops || 2}
                                 disabled={isSaving || isUpdatingProfile}
                                 protectAction={protectAction}
-                                onNavigateToSyncSettings={onNavigateToSyncSettings}
                                 onChanged={() => onSettingsChanged?.()}
                             />
                         ) : (
@@ -210,7 +197,7 @@ export function MarketplaceOptionsPanel({
                     </div>
                 )}
 
-                {/* Section 2: Marketplace Visibility & Muted People (Simple & Expert Mode) */}
+                {/* Section 2: Marketplace Visibility, Sync & Muted People (Simple & Expert Mode) */}
                 <div className="space-y-3 pb-3 border-b border-theme-subtle/40" data-testid="marketplace-options-visibility-section">
                     <div className="flex items-start gap-3 p-3 bg-white/70 border border-theme-subtle rounded-xl hover:border-theme-primary/30 transition-colors">
                         <input
@@ -218,7 +205,16 @@ export function MarketplaceOptionsPanel({
                             id="panelMarketShowUnknown"
                             checked={marketShowUnknown}
                             disabled={isSaving || isUpdatingProfile}
-                            onChange={(e) => handleToggleShowUnknown(e.target.checked)}
+                            onChange={(e) => {
+                                const next = e.target.checked;
+                                const prev = marketShowUnknown;
+                                void patchMarketUiPref(
+                                    { marketShowUnknown: next },
+                                    () => setMarketShowUnknown(next),
+                                    () => setMarketShowUnknown(prev),
+                                    'marketShowUnknown',
+                                );
+                            }}
                             className="mt-0.5 accent-theme-primary cursor-pointer"
                         />
                         <div className="flex-1">
@@ -233,6 +229,41 @@ export function MarketplaceOptionsPanel({
                                 className="block text-xs text-theme-light font-normal cursor-pointer mt-0.5"
                             >
                                 {t('settings.marketShowUnknownDesc')}
+                            </label>
+                        </div>
+                    </div>
+
+                    <div className="flex items-start gap-3 p-3 bg-white/70 border border-theme-subtle rounded-xl hover:border-theme-primary/30 transition-colors">
+                        <input
+                            type="checkbox"
+                            id="panelMarketSyncEnabled"
+                            data-testid="market-sync-enabled-toggle"
+                            checked={marketSyncEnabled}
+                            disabled={isSaving || isUpdatingProfile}
+                            onChange={(e) => {
+                                const next = e.target.checked;
+                                const prev = marketSyncEnabled;
+                                void patchMarketUiPref(
+                                    { marketSyncEnabled: next },
+                                    () => setMarketSyncEnabled(next),
+                                    () => setMarketSyncEnabled(prev),
+                                    'marketSyncEnabled',
+                                );
+                            }}
+                            className="mt-0.5 accent-theme-primary cursor-pointer"
+                        />
+                        <div className="flex-1">
+                            <label
+                                htmlFor="panelMarketSyncEnabled"
+                                className="text-xs font-bold text-theme-secondary leading-relaxed cursor-pointer"
+                            >
+                                {t('settings.syncChannelMarketLabel')}
+                            </label>
+                            <label
+                                htmlFor="panelMarketSyncEnabled"
+                                className="block text-xs text-theme-light font-normal cursor-pointer mt-0.5"
+                            >
+                                {t('settings.syncChannelMarketDesc')}
                             </label>
                         </div>
                     </div>
@@ -284,12 +315,12 @@ export function MarketplaceOptionsPanel({
                     )}
                 </div>
 
-                {/* Section 3: Marketplace Storage & Cleanup (Inbound, Expert only) */}
+                {/* Section 3: Marketplace Storage & Images (Inbound, Expert only) */}
                 <Advanced>
                     <div className="space-y-3" data-testid="marketplace-options-inbound-section">
                         <div className="flex items-center justify-between">
                             <h5 className="text-xs font-black uppercase tracking-wider text-theme-secondary">
-                                {t('marketplace.optionsInboundSection', 'Kartenspeicher & Bereinigung')}
+                                {t('marketplace.optionsInboundSection', 'Kartenspeicher & Bilder')}
                             </h5>
                             {storedCardCount !== undefined && (
                                 <span
@@ -316,12 +347,55 @@ export function MarketplaceOptionsPanel({
                                 data-testid="max-stored-cards-select"
                                 disabled={isSaving || isUpdatingProfile}
                                 value={maxStoredCards}
-                                onChange={(e) => handleSelectMaxStoredCards(Number(e.target.value))}
+                                onChange={(e) => {
+                                    const next = Number(e.target.value);
+                                    const prev = maxStoredCards;
+                                    void patchMarketUiPref(
+                                        { maxStoredCards: next },
+                                        () => setMaxStoredCards(next),
+                                        () => setMaxStoredCards(prev),
+                                        'maxStoredCards',
+                                    );
+                                }}
                                 className="px-3 py-1.5 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary shrink-0 focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer"
                             >
                                 <option value={500}>{t('settings.maxStoredCards500', 'Sparsam (max. 500 Karten)')}</option>
                                 <option value={2000}>{t('settings.maxStoredCards2000', 'Standard (max. 2.000 Karten)')}</option>
                                 <option value={5000}>{t('settings.maxStoredCards5000', 'Groß (max. 5.000 Karten)')}</option>
+                            </select>
+                        </div>
+
+                        {/* Foreign listing images auto-load */}
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-theme-subtle/40">
+                            <div className="flex-1 min-w-0 pr-2">
+                                <label htmlFor="reachMediaAutoLoadSelect" className="text-xs font-bold text-theme-secondary block">
+                                    {t('settings.reachCustomMediaLabel', 'Fremde Inserats-Bilder automatisch laden')}
+                                </label>
+                                <p className="text-xs text-theme-light leading-relaxed">
+                                    {t('settings.reachCustomMediaDesc', 'Lädt Fotos auf der Pinnwand bis zu dieser Nähe automatisch. Bilder weiter entfernter Personen werden erst geladen, wenn du sie anklickst.')}
+                                </p>
+                            </div>
+                            <select
+                                id="reachMediaAutoLoadSelect"
+                                data-testid="media-auto-load-select"
+                                disabled={isSaving || isUpdatingProfile}
+                                value={mediaAutoLoadMaxHops}
+                                onChange={(e) => {
+                                    const next = Number(e.target.value);
+                                    const prev = mediaAutoLoadMaxHops;
+                                    void patchMarketUiPref(
+                                        { mediaAutoLoadMaxHops: next },
+                                        () => setMediaAutoLoadMaxHops(next),
+                                        () => setMediaAutoLoadMaxHops(prev),
+                                        'mediaAutoLoadMaxHops',
+                                    );
+                                }}
+                                className="px-3 py-1.5 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary shrink-0 focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer"
+                            >
+                                <option value={0}>{t('settings.mediaAutoLoad0')}</option>
+                                <option value={1}>{t('settings.mediaAutoLoad1')}</option>
+                                <option value={2}>{t('settings.mediaAutoLoad2')}</option>
+                                <option value={3}>{t('settings.mediaAutoLoad3')}</option>
                             </select>
                         </div>
                     </div>

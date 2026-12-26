@@ -85,9 +85,7 @@ vi.mock('../../../services/settingsService', () => ({
     getReachPreset: vi.fn().mockResolvedValue({
       ownListMaxHops: 2,
       cardMaxHops: 2,
-      shareMinLevel: 1,
       mediaAutoLoadMaxHops: 2,
-      wotShareViaSync: true,
     }),
     getStorageUsageSummary: vi.fn().mockResolvedValue({
       sealedBytes: 2048,
@@ -229,16 +227,14 @@ describe('SettingsView Component', () => {
       maxStoredCards: 2000,
       marketSendCardOnPayment: false,
       marketSyncEnabled: true,
-      shareMinLevel: 1,
       marketPollWifiOnly: false,
-      wotShareViaSync: true,
-      postAcceptFromContacts: true,
       mediaAutoLoadMaxHops: 2,
     },
     securityPolicy: {
       sessionTimeoutSeconds: 600,
       privacyDefault: 'ask',
       devModeUnlocked: false,
+      autoSyncEnabled: true,
       autoBackupEnabled: true,
       syncBackupEnabled: true,
       backupSyncFolder: null,
@@ -362,7 +358,8 @@ describe('SettingsView Component', () => {
     await user.click(syncTab);
     expect(document.getElementById('settings-sync-section')).toBeInTheDocument();
     expect(document.getElementById('settings-reach-section')).toBeInTheDocument();
-    expect(screen.getByText('Add Postbox')).toBeInTheDocument();
+    expect(screen.getByTestId('starter-postbox-onboarding-box')).toBeInTheDocument();
+    expect(screen.getByTestId('connect-starter-sync-btn')).toBeInTheDocument();
     expect(screen.getByText(/Own Postbox|Eigenes Postfach/i)).toBeInTheDocument();
 
     // 3. Advanced tab (Network Protection, Standards, Storage & Cache; no host duplicate)
@@ -651,17 +648,10 @@ describe('SettingsView Component', () => {
 
     await waitFor(() => {
       expect(settingsService.patchSecurityPolicy).toHaveBeenCalledWith(
-        { syncBackupEnabled: false },
+        { autoSyncEnabled: false },
         'test-password'
       );
-      expect(settingsService.patchUiPreferences).toHaveBeenCalledWith(
-        {
-          postAcceptFromContacts: false,
-          marketSyncEnabled: false,
-          wotShareViaSync: false,
-        },
-        'test-password'
-      );
+      expect(settingsService.patchUiPreferences).not.toHaveBeenCalled();
       expect(mockProtectAction).toHaveBeenCalledWith(expect.any(Function), {
         requireFullAccess: true,
       });
@@ -671,17 +661,10 @@ describe('SettingsView Component', () => {
 
     await waitFor(() => {
       expect(settingsService.patchSecurityPolicy).toHaveBeenCalledWith(
-        { syncBackupEnabled: true },
+        { autoSyncEnabled: true },
         'test-password'
       );
-      expect(settingsService.patchUiPreferences).toHaveBeenCalledWith(
-        {
-          postAcceptFromContacts: true,
-          marketSyncEnabled: true,
-          wotShareViaSync: true,
-        },
-        'test-password'
-      );
+      expect(settingsService.patchUiPreferences).not.toHaveBeenCalled();
     });
   });
 
@@ -841,9 +824,6 @@ describe('SettingsView Component', () => {
       .mockResolvedValue({
         ownListMaxHops: 1,
         cardMaxHops: 3,
-        shareMinLevel: 1,
-        mediaAutoLoadMaxHops: 2,
-        wotShareViaSync: true,
       });
     const { wotService } = await import('../../../services/wotService');
     const setWotSpy = vi
@@ -873,9 +853,6 @@ describe('SettingsView Component', () => {
       getReachSpy.mockResolvedValue({
         ownListMaxHops: 2,
         cardMaxHops: 3,
-        shareMinLevel: 1,
-        mediaAutoLoadMaxHops: 2,
-        wotShareViaSync: true,
       });
       fireEvent.click(within(wotSelector).getByTestId('preset-option-medium'));
 
@@ -937,9 +914,6 @@ describe('SettingsView Component', () => {
         ownListMaxHops: 1,
         cardMaxHops: 3,
         cardPublished: false,
-        shareMinLevel: 1,
-        mediaAutoLoadMaxHops: 2,
-        wotShareViaSync: true,
       });
 
     try {
@@ -986,24 +960,14 @@ describe('SettingsView Component', () => {
     }
   });
 
-  it('displays inline error banner in ReachSyncExpertControls when patchUiPreferences rejects', async () => {
-    const patchUiSpy = vi
-      .spyOn(settingsService, 'patchUiPreferences')
-      .mockRejectedValueOnce(new Error('Sync preference write failed'));
+  it('does not render duplicate help icons or removed ReachSyncExpertControls in Visibility & Reach card', async () => {
+    const user = userEvent.setup();
+    renderSettingsView('expert');
 
-    try {
-      const user = userEvent.setup();
-      renderSettingsView('expert');
-
-      await user.click(await screen.findByText('Sync & Visibility'));
-      const shareMinSelect = await screen.findByTestId('reach-share-min-level-select');
-      fireEvent.change(shareMinSelect, { target: { value: '2' } });
-
-      const errBanner = await screen.findByTestId('reach-sync-expert-error');
-      expect(errBanner).toHaveTextContent(/Sync preference write failed/i);
-    } finally {
-      patchUiSpy.mockRestore();
-    }
+    await user.click(await screen.findByText('Sync & Visibility'));
+    expect(screen.queryByTestId('reach-sync-expert-controls')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('reach-share-min-level-select')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('media-auto-load-select')).not.toBeInTheDocument();
   });
 
   it('commits autoLogoutSeconds and autoLogoutOnHide via AppAccessCard and refreshes session context immediately', async () => {

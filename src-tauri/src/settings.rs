@@ -92,6 +92,8 @@ pub const MAX_EXPIRY_WARNING_DAYS: u16 = 3650;
 pub const DEFAULT_EXPIRY_WARNING_SNOOZE_DAYS: u16 = 30;
 pub const MIN_EXPIRY_WARNING_SNOOZE_DAYS: u16 = 1;
 pub const MAX_EXPIRY_WARNING_SNOOZE_DAYS: u16 = 365;
+/// Fixed minimum trust level ("Bekannt") required for automatic sync sharing.
+pub const MIN_TRUST_LEVEL_FOR_SYNC_SHARING: u8 = 1;
 
 /// UI and market/sync usability preferences editable under `DailyPay`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -111,14 +113,8 @@ pub struct UiPreferences {
     pub market_send_card_on_payment: bool,
     #[serde(default = "default_true")]
     pub market_sync_enabled: bool,
-    #[serde(default = "default_share_min_level")]
-    pub share_min_level: u8,
     #[serde(default)]
     pub market_poll_wifi_only: bool,
-    #[serde(default = "default_true")]
-    pub wot_share_via_sync: bool,
-    #[serde(default = "default_true")]
-    pub post_accept_from_contacts: bool,
     #[serde(default = "default_media_auto_load_max_hops")]
     pub media_auto_load_max_hops: u8,
     #[serde(default = "default_post_payment_intake_policy")]
@@ -143,10 +139,7 @@ impl Default for UiPreferences {
             max_stored_cards: default_max_stored_cards(),
             market_send_card_on_payment: false,
             market_sync_enabled: true,
-            share_min_level: default_share_min_level(),
             market_poll_wifi_only: false,
-            wot_share_via_sync: true,
-            post_accept_from_contacts: true,
             media_auto_load_max_hops: default_media_auto_load_max_hops(),
             post_payment_intake_policy: default_post_payment_intake_policy(),
             muted_market_dids: Vec::new(),
@@ -171,6 +164,8 @@ pub struct SecurityPolicy {
     pub privacy_default: String,
     #[serde(default)]
     pub dev_mode_unlocked: bool,
+    #[serde(default = "default_true")]
+    pub auto_sync_enabled: bool,
     #[serde(default = "default_true")]
     pub auto_backup_enabled: bool,
     #[serde(default = "default_true")]
@@ -199,6 +194,7 @@ impl Default for SecurityPolicy {
             auto_logout_on_hide: false,
             privacy_default: default_privacy_default(),
             dev_mode_unlocked: false,
+            auto_sync_enabled: true,
             auto_backup_enabled: true,
             sync_backup_enabled: true,
             backup_sync_folder: None,
@@ -359,10 +355,7 @@ pub struct UiPreferencesPatch {
     pub max_stored_cards: Option<usize>,
     pub market_send_card_on_payment: Option<bool>,
     pub market_sync_enabled: Option<bool>,
-    pub share_min_level: Option<u8>,
     pub market_poll_wifi_only: Option<bool>,
-    pub wot_share_via_sync: Option<bool>,
-    pub post_accept_from_contacts: Option<bool>,
     pub media_auto_load_max_hops: Option<u8>,
     pub post_payment_intake_policy: Option<String>,
     pub muted_market_dids: Option<Vec<String>>,
@@ -382,10 +375,7 @@ impl UiPreferencesPatch {
             max_stored_cards,
             market_send_card_on_payment,
             market_sync_enabled,
-            share_min_level,
             market_poll_wifi_only,
-            wot_share_via_sync,
-            post_accept_from_contacts,
             media_auto_load_max_hops,
             post_payment_intake_policy,
             muted_market_dids,
@@ -401,10 +391,7 @@ impl UiPreferencesPatch {
             && max_stored_cards.is_none()
             && market_send_card_on_payment.is_none()
             && market_sync_enabled.is_none()
-            && share_min_level.is_none()
             && market_poll_wifi_only.is_none()
-            && wot_share_via_sync.is_none()
-            && post_accept_from_contacts.is_none()
             && media_auto_load_max_hops.is_none()
             && post_payment_intake_policy.is_none()
             && muted_market_dids.is_none()
@@ -483,17 +470,8 @@ impl UiPreferencesPatch {
         if let Some(v) = self.market_sync_enabled {
             target.market_sync_enabled = v;
         }
-        if let Some(v) = self.share_min_level {
-            target.share_min_level = v.min(3);
-        }
         if let Some(v) = self.market_poll_wifi_only {
             target.market_poll_wifi_only = v;
-        }
-        if let Some(v) = self.wot_share_via_sync {
-            target.wot_share_via_sync = v;
-        }
-        if let Some(v) = self.post_accept_from_contacts {
-            target.post_accept_from_contacts = v;
         }
         if let Some(v) = self.media_auto_load_max_hops {
             target.media_auto_load_max_hops = v.min(3);
@@ -553,6 +531,7 @@ pub struct SecurityPolicyPatch {
     pub auto_logout_on_hide: Option<bool>,
     pub privacy_default: Option<String>,
     pub dev_mode_unlocked: Option<bool>,
+    pub auto_sync_enabled: Option<bool>,
     pub auto_backup_enabled: Option<bool>,
     pub sync_backup_enabled: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
@@ -633,6 +612,9 @@ impl SecurityPolicyPatch {
         if let Some(v) = self.dev_mode_unlocked {
             target.dev_mode_unlocked = v;
         }
+        if let Some(v) = self.auto_sync_enabled {
+            target.auto_sync_enabled = v;
+        }
         if let Some(v) = self.auto_backup_enabled {
             target.auto_backup_enabled = v;
         }
@@ -663,10 +645,6 @@ fn default_session_timeout_seconds() -> u64 {
 
 fn default_auto_logout_seconds() -> u64 {
     900
-}
-
-fn default_share_min_level() -> u8 {
-    1
 }
 
 fn default_max_stored_cards() -> usize {
@@ -766,12 +744,11 @@ mod tests {
     fn test_ui_preferences_patch_clamps_values() {
         let mut prefs = UiPreferences::default();
         let patch: UiPreferencesPatch = serde_json::from_str(
-            r#"{"uiMode": "EXPERT", "shareMinLevel": 9, "mediaAutoLoadMaxHops": 7, "lastUsedDirectory": "/tmp/exports"}"#,
+            r#"{"uiMode": "EXPERT", "mediaAutoLoadMaxHops": 7, "lastUsedDirectory": "/tmp/exports"}"#,
         )
         .unwrap();
         patch.apply_to(&mut prefs);
         assert_eq!(prefs.ui_mode, "expert");
-        assert_eq!(prefs.share_min_level, 3);
         assert_eq!(prefs.media_auto_load_max_hops, 3);
         assert_eq!(prefs.last_used_directory.as_deref(), Some("/tmp/exports"));
     }
@@ -920,6 +897,7 @@ mod tests {
         };
         assert_eq!(policy.session_timeout_seconds, 600);
         assert_eq!(policy.privacy_default, "stealth");
+        assert!(policy.auto_sync_enabled);
         assert!(policy.auto_backup_enabled);
         assert!(policy.sync_backup_enabled);
 
@@ -978,7 +956,6 @@ mod tests {
         assert_eq!(dto.wallet_sync_alert, Some(alert));
 
         let mut prefs = UiPreferences::default();
-        assert_eq!(prefs.share_min_level, 1);
         assert_eq!(prefs.balance_view_mode, "spendable");
 
         let valid_dir_patch = UiPreferencesPatch {
@@ -989,8 +966,6 @@ mod tests {
             market_send_card_on_payment: Some(true),
             market_sync_enabled: Some(false),
             market_poll_wifi_only: Some(true),
-            wot_share_via_sync: Some(false),
-            post_accept_from_contacts: Some(false),
             ..Default::default()
         };
         assert_eq!(valid_dir_patch.validate(), Ok(()));
@@ -1002,8 +977,6 @@ mod tests {
         assert!(prefs.market_send_card_on_payment);
         assert!(!prefs.market_sync_enabled);
         assert!(prefs.market_poll_wifi_only);
-        assert!(!prefs.wot_share_via_sync);
-        assert!(!prefs.post_accept_from_contacts);
 
         let blank_dir_patch = UiPreferencesPatch {
             last_used_directory: Some(Some("   ".to_string())),
@@ -1045,6 +1018,7 @@ mod tests {
 
         let apply_pol = SecurityPolicyPatch {
             dev_mode_unlocked: Some(true),
+            auto_sync_enabled: Some(false),
             auto_backup_enabled: Some(false),
             sync_backup_enabled: Some(false),
             backup_sync_folder: Some(Some("  /var/backups  ".to_string())),
@@ -1054,6 +1028,7 @@ mod tests {
         assert_eq!(apply_pol.validate(), Ok(()));
         apply_pol.apply_to(&mut policy);
         assert!(policy.dev_mode_unlocked);
+        assert!(!policy.auto_sync_enabled);
         assert!(!policy.auto_backup_enabled);
         assert!(!policy.sync_backup_enabled);
         assert_eq!(policy.backup_sync_folder.as_deref(), Some("/var/backups"));

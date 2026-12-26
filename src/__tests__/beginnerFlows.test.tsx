@@ -103,16 +103,14 @@ function createBeginnerConfig(backupSyncFolder: string | null = '/fake/backup/pa
             maxStoredCards: 2000,
             marketSendCardOnPayment: false,
             marketSyncEnabled: true,
-            shareMinLevel: 1,
             marketPollWifiOnly: false,
-            wotShareViaSync: true,
-            postAcceptFromContacts: true,
             mediaAutoLoadMaxHops: 2,
         },
         securityPolicy: {
             sessionTimeoutSeconds: 300,
             privacyDefault: 'ask',
             devModeUnlocked: false,
+            autoSyncEnabled: true,
             autoBackupEnabled: true,
             syncBackupEnabled: true,
             backupSyncFolder,
@@ -166,9 +164,7 @@ vi.mock('../services/settingsService', () => ({
         getReachPreset: vi.fn().mockResolvedValue({
             ownListMaxHops: 2,
             cardMaxHops: 2,
-            shareMinLevel: 1,
             mediaAutoLoadMaxHops: 2,
-            wotShareViaSync: true,
         }),
     },
 }));
@@ -640,9 +636,7 @@ describe('Beginner User Tasks (Integration Flows)', () => {
         } as Awaited<ReturnType<typeof backupService.getBackupStatus>>);
         vi.mocked(settingsService.patchUiPreferences).mockResolvedValue({
             ...createBeginnerConfig().uiPreferences,
-            postAcceptFromContacts: false,
             marketSyncEnabled: false,
-            wotShareViaSync: false,
         });
         vi.mocked(settingsService.patchSecurityPolicy).mockResolvedValue({
             ...createBeginnerConfig().securityPolicy,
@@ -680,17 +674,10 @@ describe('Beginner User Tasks (Integration Flows)', () => {
 
         await waitFor(() => {
             expect(settingsService.patchSecurityPolicy).toHaveBeenCalledWith(
-                { syncBackupEnabled: false },
+                { autoSyncEnabled: false },
                 undefined
             );
-            expect(settingsService.patchUiPreferences).toHaveBeenCalledWith(
-                {
-                    postAcceptFromContacts: false,
-                    marketSyncEnabled: false,
-                    wotShareViaSync: false,
-                },
-                undefined
-            );
+            expect(settingsService.patchUiPreferences).not.toHaveBeenCalled();
         });
     });
 

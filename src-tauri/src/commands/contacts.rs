@@ -64,8 +64,11 @@ pub async fn save_contact(
     });
     let follow_pw = resolved_pw.as_deref().map(String::as_str);
 
-    // Probe unverified contact syncs if needed, then send initial WoT handshake.
-    if state.is_generation_current(session.generation) {
+    // Probe unverified contact syncs if needed, then send initial WoT handshake
+    // (only when global auto_sync_enabled is active).
+    if state.is_generation_current(session.generation)
+        && crate::services::sync_coordinator::is_auto_sync_enabled(&state)
+    {
         if needs_sync_probe {
             let _ = crate::services::sync_engine::probe_contact_syncs_with_session(
                 &session, false, follow_pw, &state,

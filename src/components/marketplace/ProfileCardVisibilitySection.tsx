@@ -160,7 +160,7 @@ export const ProfileCardVisibilitySection: React.FC<ProfileCardVisibilitySection
 }) => {
     const { t } = useTranslation();
     const [isExpanded, setIsExpanded] = useState(() => Boolean(initialExpandSharing && published));
-    const [wotHintKind, setWotHintKind] = useState<'none' | 'narrow' | 'sync_disabled'>('none');
+    const [wotHintKind, setWotHintKind] = useState<'none' | 'narrow'>('none');
 
     // Keep sharing options collapsed on reopen, but auto-expand when switching off -> on.
     const handleTogglePublished = (checked: boolean) => {
@@ -186,9 +186,7 @@ export const ProfileCardVisibilitySection: React.FC<ProfileCardVisibilitySection
             .getReachPreset()
             .then((dto) => {
                 if (!active || !dto) return;
-                if (!dto.wotShareViaSync) {
-                    setWotHintKind('sync_disabled');
-                } else if (dto.ownListMaxHops < 2) {
+                if (dto.ownListMaxHops < 2) {
                     setWotHintKind('narrow');
                 } else {
                     setWotHintKind('none');
@@ -327,17 +325,13 @@ export const ProfileCardVisibilitySection: React.FC<ProfileCardVisibilitySection
                         compact
                     />
 
-                    {maxHops === 3 && wotHintKind !== 'none' && (
+                    {maxHops === 3 && wotHintKind === 'narrow' && (
                         <div
                             data-testid="editor-reach-wot-hint"
                             className="px-3 py-2 rounded-xl bg-white/80 border border-theme-subtle text-[11px] text-theme-secondary flex items-start gap-2 leading-relaxed"
                         >
                             <Info size={13} className="shrink-0 mt-0.5 text-theme-primary" />
-                            <span>
-                                {wotHintKind === 'sync_disabled'
-                                    ? t('marketplace.reachWotSyncDisabledHint')
-                                    : t('marketplace.reachWotNarrowHint')}
-                            </span>
+                            <span>{t('marketplace.reachWotNarrowHint')}</span>
                         </div>
                     )}
 

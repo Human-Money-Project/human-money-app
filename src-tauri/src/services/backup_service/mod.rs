@@ -51,7 +51,7 @@ pub use sync_upload::{
     compute_backup_status_dto, mark_critical_backup_pending_in_state, sync_backup_impl,
 };
 pub(crate) use sync_upload::{
-    fetch_and_merge_backup_slot_strict, get_backup_status_impl, has_authorized_sync_backup_target,
+    fetch_and_merge_backup_slot_strict, get_backup_status_impl, is_sync_backup_effective,
     run_auto_backup_sync_impl, RemoteBackupFetchOutcome,
 };
 #[cfg(test)]

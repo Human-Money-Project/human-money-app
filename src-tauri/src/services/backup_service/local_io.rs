@@ -139,12 +139,11 @@ fn has_active_sync_backup(
                 .ok()
                 .flatten()
                 .is_some_and(|d| !d.write_url.trim().is_empty());
-            sp.sync_backup_enabled
-                && super::sync_upload::has_authorized_sync_backup_target(
-                    &sp,
-                    has_own,
-                    state.is_sync_backup_all_targets_unauthorized(),
-                )
+            super::sync_upload::is_sync_backup_effective(
+                &sp,
+                has_own,
+                state.is_sync_backup_all_targets_unauthorized(),
+            )
         })
 }
 

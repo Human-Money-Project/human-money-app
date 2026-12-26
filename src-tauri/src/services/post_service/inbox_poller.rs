@@ -1839,6 +1839,10 @@ pub async fn sync_post_channels_with_options_impl(
         });
     }
 
+    if respect_cooldown && !security_policy.auto_sync_enabled {
+        return Ok(FrontendPostSyncResult::default());
+    }
+
     let _post_guard = state.post_op_lock.lock().await;
     let client = sync_client::create_sync_http_client();
     let (signing_ctx, mut post_state, mut poll_cache, cleanup_now_secs) = state

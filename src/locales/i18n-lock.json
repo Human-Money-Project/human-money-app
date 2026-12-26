@@ -14143,14 +14143,15 @@
     }
   },
   "marketplace.allowInquiriesGeneralDesc": {
-    "source_text": "When turned off, only people in your own address book can message you – including on your ads.",
+    "source_text": "When turned off, only people from your own address book can message you – including about your listings. Payments are not affected.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (marketplace.allowInquiriesGeneralDesc)."
   },
   "marketplace.allowInquiriesGeneralLabel": {
     "source_text": "Allow inquiries from new people via online postbox",
@@ -15568,16 +15569,6 @@
       "it": "ai-translated"
     }
   },
-  "marketplace.openSyncSettingsLink": {
-    "source_text": "Open sync settings",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "marketplace.optionsBtn": {
     "source_text": "Options",
     "status": {
@@ -15589,14 +15580,15 @@
     }
   },
   "marketplace.optionsInboundSection": {
-    "source_text": "Card Storage & Cleanup",
+    "source_text": "Card storage & images",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (marketplace.optionsInboundSection)."
   },
   "marketplace.optionsOutboundSection": {
     "source_text": "My Business Card & Reach",
@@ -16229,16 +16221,6 @@
   },
   "marketplace.reachWotNarrowHint": {
     "source_text": "Tip: Your trust ratings are currently shared only with direct contacts. People in the extended network can see your ads, but cannot yet recognize you as trusted through mutual contacts.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "marketplace.reachWotSyncDisabledHint": {
-    "source_text": "Tip: Sharing trust ratings is turned off in your sync settings. People in the extended network can see your ads, but cannot recognize you as trusted through mutual contacts.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -19693,16 +19675,6 @@
       "it": "ai-translated"
     }
   },
-  "settings.autoSyncConnectCommunityBtn": {
-    "source_text": "Connect Starter Sync",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "settings.autoSyncConnectedHost": {
     "source_text": "Connected to {{host}}",
     "status": {
@@ -19723,25 +19695,27 @@
       "it": "ai-translated"
     }
   },
-  "settings.autoSyncCustomBadge": {
-    "source_text": "Partially active",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "settings.autoSyncDesc": {
-    "source_text": "Automatically syncs postbox, marketplace, trust list, and encrypted backup in the background.",
+    "source_text": "Automatically syncs postboxes, trust list, marketplace (if enabled), and encrypted backups in the background.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.autoSyncDesc)."
+  },
+  "settings.autoSyncDescWaiting": {
+    "source_text": "Active as soon as a postbox is connected or discovered via contacts.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.autoSyncDescWaiting)."
   },
   "settings.autoSyncDisconnected": {
     "source_text": "No postbox connected yet",
@@ -19762,6 +19736,17 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "settings.autoSyncReEnabledNotice": {
+    "source_text": "Automatic sync has been turned back on.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.autoSyncReEnabledNotice)."
   },
   "settings.autoSyncTitle": {
     "source_text": "Sync",
@@ -21175,25 +21160,27 @@
     },
     "ai_hint": "Contact card visibility & reach UX string (settings.reachChainStep3Name)."
   },
-  "settings.reachCustomMediaLabel": {
-    "source_text": "Auto-load images",
+  "settings.reachCustomMediaDesc": {
+    "source_text": "Automatically loads photos on the board up to this distance. Images from people further away only load when you click them.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.reachCustomMediaDesc)."
   },
-  "settings.reachCustomSyncAccessLabel": {
-    "source_text": "Who can read from my postbox",
+  "settings.reachCustomMediaLabel": {
+    "source_text": "Auto-load offer images from others",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.reachCustomMediaLabel)."
   },
   "settings.reachFarPrivacyHint": {
     "source_text": "Your business card can be found by people you do not know. Your street address and exact location still stay private.",
@@ -21282,14 +21269,15 @@
     "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "settings.starterOnlyNotice": {
-    "source_text": "Only public starter sync active — backups are deleted after {{days}} days without use. Please set up or join a community server via friends or a local group soon.",
+    "source_text": "Only a public starter postbox is active – unused backups are deleted after {{days}} days. Please add a community postbox via friends or a local group soon.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.starterOnlyNotice)."
   },
   "settings.starterSyncModal.chooseTitle": {
     "source_text": "Choose registration method",
@@ -21424,14 +21412,15 @@
     "ai_hint": "Spinner label while probing starter or list postboxes."
   },
   "settings.starterSyncModal.title": {
-    "source_text": "Use public starter sync?",
+    "source_text": "Use public starter postbox?",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.starterSyncModal.title)."
   },
   "settings.storageCacheClearFailed": {
     "source_text": "Could not clear local cache: {{error}}",
@@ -21534,14 +21523,15 @@
     }
   },
   "settings.syncAddDesc": {
-    "source_text": "Enter the URL of a friend's web space or a public postbox:",
+    "source_text": "Address of a postbox (e.g. from friends or your community) or link to a postbox list:",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.syncAddDesc)."
   },
   "settings.syncAddPlaceholder": {
     "source_text": "https://example.com/sync",
@@ -21662,6 +21652,17 @@
     },
     "ai_hint": "PLAN-10 unified backup status and UX"
   },
+  "settings.syncBackupPausedByAutoSync": {
+    "source_text": "Paused while \"Sync automatically\" is turned off under Connection.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Post-commit audit fix for APP_UX_POLISH_PLAN (settings.syncBackupPausedByAutoSync)."
+  },
   "settings.syncBackupToggleDesc": {
     "source_text": "Automatically uploads an encrypted backup to your Postbox a few seconds after every change.",
     "status": {
@@ -21733,74 +21734,26 @@
     }
   },
   "settings.syncChannelMarketDesc": {
-    "source_text": "Securely match your skills and ads with contacts.",
+    "source_text": "Exchange your listings and requests encrypted via postboxes.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.syncChannelMarketDesc)."
   },
   "settings.syncChannelMarketLabel": {
-    "source_text": "Synchronize Marketplace & Offers",
+    "source_text": "Sync marketplace & listings",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
-  },
-  "settings.syncChannelPostDesc": {
-    "source_text": "Automatically receive payments, invoices, and guarantee requests in the background.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "settings.syncChannelPostLabel": {
-    "source_text": "Enable Digital Postbox",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "settings.syncChannelWotDesc": {
-    "source_text": "Allows friendly contacts to retrieve your selectively disclosed trust ratings encrypted.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "settings.syncChannelWotLabel": {
-    "source_text": "Share trust ratings",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "settings.syncChannelsTitle": {
-    "source_text": "Background Features (Channels)",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.syncChannelMarketLabel)."
   },
   "settings.syncConnectBgFailedTitle": {
     "source_text": "Background setup for {{host}} did not succeed.",
@@ -21836,14 +21789,26 @@
     "ai_hint": "Toast message when background automatic registration succeeds."
   },
   "settings.syncConnectStarterBtn": {
-    "source_text": "Connect Starter Sync",
+    "source_text": "Connect Starter Postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.syncConnectStarterBtn)."
+  },
+  "settings.syncConnectedListTitle": {
+    "source_text": "Connected postboxes",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.syncConnectedListTitle)."
   },
   "settings.syncDeepLinkConfirmDesc": {
     "source_text": "Do you want to check and connect this sync address?\n{{url}}",
@@ -22748,16 +22713,6 @@
       "it": "ai-translated"
     }
   },
-  "settings.syncInputHint": {
-    "source_text": "Address of a postbox or link to a sync list (https://…)",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "settings.syncListConfirmModal.communityBadge": {
     "source_text": "External community list",
     "status": {
@@ -22828,6 +22783,17 @@
       "it": "ai-translated"
     }
   },
+  "settings.syncOrCustomAddress": {
+    "source_text": "or enter your own address",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.syncOrCustomAddress)."
+  },
   "settings.syncPauseBtn": {
     "source_text": "Pause",
     "status": {
@@ -22850,24 +22816,15 @@
     "ai_hint": "Toast shown when a pending email-registered postbox automatically activates."
   },
   "settings.syncPriorityListDesc": {
-    "source_text": "The first three active services are used automatically (positions 1 & 2 active, position 3 as reserve).",
+    "source_text": "The first three active postboxes are used automatically (positions 1 & 2 active, position 3 as reserve).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
-  },
-  "settings.syncPriorityListEmpty": {
-    "source_text": "No postboxes connected yet. Add an address above or exchange contact cards with friends.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.syncPriorityListDesc)."
   },
   "settings.syncPriorityListTitle": {
     "source_text": "Connected Postboxes & Priority",
@@ -23139,6 +23096,17 @@
       "it": "ai-translated"
     }
   },
+  "settings.syncReceiveProtectionTitle": {
+    "source_text": "Receiving & spam protection",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.syncReceiveProtectionTitle)."
+  },
   "settings.syncRedundancyTip": {
     "source_text": "Strongly recommended: Connect at least 2 independent Postboxes so your backup and stale-state protection survive even if one Postbox goes offline or is deleted.",
     "status": {
@@ -23181,14 +23149,15 @@
     }
   },
   "settings.syncServiceCardSubtitle": {
-    "source_text": "Automatic background exchange for payments, ads, and backups.",
+    "source_text": "Stores encrypted payments, contacts, and backups – even when you are not online at the same time.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.syncServiceCardSubtitle)."
   },
   "settings.syncServiceCardTitle": {
     "source_text": "Postbox",
@@ -23289,6 +23258,39 @@
       "fr": "ai-translated",
       "it": "ai-translated"
     }
+  },
+  "settings.syncStarterRecommendedDesc": {
+    "source_text": "No address yet? Get started right away with a free public starter postbox.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.syncStarterRecommendedDesc)."
+  },
+  "settings.syncStarterRecommendedNote": {
+    "source_text": "Unused backups are removed after 90 days – you can easily add a community postbox later.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.syncStarterRecommendedNote)."
+  },
+  "settings.syncStarterRecommendedTitle": {
+    "source_text": "Recommended to get started",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.syncStarterRecommendedTitle)."
   },
   "settings.syncStatusConnected": {
     "source_text": "Connected",
@@ -23410,14 +23412,15 @@
     }
   },
   "settings.syncSwitchStarterBtn": {
-    "source_text": "Connect different starter sync",
+    "source_text": "Connect different starter postbox",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (settings.syncSwitchStarterBtn)."
   },
   "settings.syncTabConnected": {
     "source_text": "Connected",
@@ -24585,6 +24588,17 @@
       "it": "ai-translated"
     }
   },
+  "statusChip.syncPausedByUser": {
+    "source_text": "Automatic sync paused – manual refresh available anytime.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Post-commit audit fix for APP_UX_POLISH_PLAN (statusChip.syncPausedByUser)."
+  },
   "statusChip.syncPendingAuth": {
     "source_text": "Sync waiting for authorization",
     "status": {
@@ -24615,14 +24629,15 @@
     }
   },
   "statusChip.syncStarterOnly": {
-    "source_text": "Starter sync active (temporary) — switch to a community server soon.",
+    "source_text": "Starter postbox active (temporary) – add a community postbox soon.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
       "es": "ai-translated",
       "fr": "ai-translated",
       "it": "ai-translated"
-    }
+    },
+    "ai_hint": "Updated copy for APP_UX_POLISH_PLAN (statusChip.syncStarterOnly)."
   },
   "statusChip.syncTitle": {
     "source_text": "Postbox",

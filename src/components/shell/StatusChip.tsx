@@ -86,8 +86,12 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
     const [lockOverview, setLockOverview] = useState<LockProtectionOverviewDto | null>(null);
     const [hmnnCellsCount, setHmnnCellsCount] = useState<number>(0);
 
-    // 4. Lifecycle sync lock / fork state
+    // 4. Lifecycle sync lock / fork state & global auto-sync switch
     const [lifecycleState, setLifecycleState] = useState<FrontendLifecycleStateDto | null>(null);
+    const [autoSyncEnabled, setAutoSyncEnabled] = useState<boolean>(true);
+    const autoSyncEnabledRef = useRef<boolean>(true);
+    const autoSyncConfigLoadedRef = useRef<boolean>(false);
+    const pendingSyncOverviewRef = useRef<FrontendSyncOverviewStatus | null>(null);
 
     // Popover state
     const [isOpen, setIsOpen] = useState(false);
@@ -108,14 +112,23 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
     });
 
     const maybeTriggerGentleDailySync = useCallback((overview: FrontendSyncOverviewStatus) => {
-        if (hasTriggeredDailySyncRef.current || overview.connectedCount <= 0 || !navigator.onLine) {
+        if (!autoSyncConfigLoadedRef.current) {
+            pendingSyncOverviewRef.current = overview;
+            return;
+        }
+        if (
+            !autoSyncEnabledRef.current ||
+            hasTriggeredDailySyncRef.current ||
+            overview.connectedCount <= 0 ||
+            !navigator.onLine
+        ) {
             return;
         }
         const nowSecs = Math.floor(Date.now() / 1000);
         const isOutdated = overview.lastSyncAt == null || (nowSecs - overview.lastSyncAt >= 86400);
         hasTriggeredDailySyncRef.current = true;
         if (isOutdated && !rateLimitManager.isCoolingDown()) {
-            Promise.resolve(marketService.syncMarketChannels())
+            Promise.resolve(marketService.syncMarketChannels({ background: true }))
                 .then((res) => {
                     if (res) checkAndTriggerCooldown(res);
                 })
@@ -151,7 +164,11 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
             if (!current) return;
             setSyncOverview(current);
 
-            if (current.connectedCount === 0 && typeof marketService?.probeContactSyncs === "function") {
+            if (
+                autoSyncEnabledRef.current &&
+                current.connectedCount === 0 &&
+                typeof marketService?.probeContactSyncs === "function"
+            ) {
                 Promise.resolve(marketService.probeContactSyncs(false))
                     .then(() => marketService.getSyncOverviewStatus())
                     .then((fresh) => {
@@ -220,16 +237,30 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
     }, [isAuthenticated]);
 
     const refreshLifecycle = useCallback(async () => {
-        if (!isAuthenticated || typeof settingsService?.getConfig !== "function") {
+        if (!isAuthenticated) {
+            return;
+        }
+        if (typeof settingsService?.getConfig !== "function") {
+            autoSyncConfigLoadedRef.current = true;
             return;
         }
         try {
             const cfg = await settingsService.getConfig();
             setLifecycleState(cfg?.lifecycle ?? null);
+            const nextAutoSync = cfg?.securityPolicy?.autoSyncEnabled ?? true;
+            autoSyncEnabledRef.current = nextAutoSync;
+            setAutoSyncEnabled(nextAutoSync);
         } catch {
             // Silently retain last known lifecycle state
+        } finally {
+            autoSyncConfigLoadedRef.current = true;
+            const pending = pendingSyncOverviewRef.current;
+            pendingSyncOverviewRef.current = null;
+            if (pending) {
+                maybeTriggerGentleDailySync(pending);
+            }
         }
-    }, [isAuthenticated]);
+    }, [isAuthenticated, maybeTriggerGentleDailySync]);
 
     const refreshAll = useCallback(() => {
         if (!isAuthenticated) return;
@@ -243,6 +274,10 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
         if (!isAuthenticated) {
             hasTriggeredDailySyncRef.current = false;
             setLifecycleState(null);
+            autoSyncEnabledRef.current = true;
+            autoSyncConfigLoadedRef.current = false;
+            pendingSyncOverviewRef.current = null;
+            setAutoSyncEnabled(true);
             setBackupStatus({
                 status: "notConfigured",
                 backupMode: "none",
@@ -383,7 +418,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
     // Row 1: Backup (Option 1A: fresh manual backup shows healthy pill with honest popover hint)
     const backupMode =
         backupStatus.backupMode ??
-        (backupStatus.syncBackupEnabled && backupStatus.hasAuthorizedSyncBackupTarget
+        (autoSyncEnabled && backupStatus.syncBackupEnabled && backupStatus.hasAuthorizedSyncBackupTarget
             ? "onlinePostbox"
             : backupStatus.syncFolder
             ? "localFolder"
@@ -494,6 +529,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
             !isSyncConnectActive(syncConnectStatus) &&
             syncConnectStatus?.phase === "failed");
     const syncIsOptional = syncOverview.connectedCount === 0 && !syncHasIssue;
+    const syncIsPausedByUser = syncOverview.connectedCount > 0 && !autoSyncEnabled && !syncHasIssue;
     const syncLevel: StatusLevel = syncAlertSummary.isCriticalLock
         ? "critical"
         : syncHasIssue
@@ -590,10 +626,16 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
             }
             return t("statusChip.syncOptionalHint", "Optional: Online-Postfach für automatischen Abgleich einrichten.");
         }
+        if (!autoSyncEnabled) {
+            return t(
+                "statusChip.syncPausedByUser",
+                "Automatischer Abgleich pausiert – manueller Abruf jederzeit möglich.",
+            );
+        }
         if (syncOverview.isStarterOnly) {
             return t(
                 "statusChip.syncStarterOnly",
-                "Starthilfe-Sync aktiv (vorübergehend) – bald Gemeinschaftsserver nutzen.",
+                "Starthilfe-Postfach aktiv (vorübergehend) – bald Gemeinschafts-Postfach nutzen.",
             );
         }
         return t("statusChip.syncOk", "Verbunden mit {{count}} Online-Postfach/Postfächern.", {
@@ -776,7 +818,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
                                 </div>
                                 <div className="min-w-0">
                                     <div className="flex items-center gap-1.5">
-                                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${getRowDot(syncLevel, syncIsOptional)}`} />
+                                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${getRowDot(syncLevel, syncIsOptional || syncIsPausedByUser)}`} />
                                         <p className="text-xs font-bold text-theme-primary">
                                             {t("statusChip.syncTitle", "Online-Postfach")}
                                         </p>

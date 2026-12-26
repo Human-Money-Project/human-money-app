@@ -5,7 +5,6 @@ import {
     FrontendDiscoveredSync,
     FrontendSyncReplacementTarget,
     StoredPublicSync,
-    UiPreferences,
 } from '../../../types';
 import { normalizeSyncUrlInput } from '../../../utils/humocoUri';
 import { formatUtcCalendarDate } from '../../../utils/format';
@@ -24,29 +23,6 @@ export interface SyncFeedback {
 export interface SyncProbeResult {
     status: 'success' | 'unauthorized' | 'error';
     message: string;
-}
-
-export interface ChannelSettingsState {
-    postAcceptFromContacts: boolean;
-    marketSyncEnabled: boolean;
-    wotShareViaSync: boolean;
-    shareMinLevel: number;
-    marketPollWifiOnly: boolean;
-}
-
-/**
- * Derives channel toggle state from persisted UI preferences with defaults.
- */
-export function buildChannelSettings(
-    uiPreferences: UiPreferences | null | undefined,
-): ChannelSettingsState {
-    return {
-        postAcceptFromContacts: uiPreferences?.postAcceptFromContacts ?? true,
-        marketSyncEnabled: uiPreferences?.marketSyncEnabled ?? true,
-        wotShareViaSync: uiPreferences?.wotShareViaSync ?? true,
-        shareMinLevel: uiPreferences?.shareMinLevel ?? 1,
-        marketPollWifiOnly: uiPreferences?.marketPollWifiOnly ?? false,
-    };
 }
 
 export interface HostQuotasState {

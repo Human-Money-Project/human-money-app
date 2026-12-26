@@ -41,6 +41,20 @@ pub(crate) fn has_authorized_sync_backup_target(
     .is_empty()
 }
 
+pub(crate) fn is_sync_backup_effective(
+    security_policy: &crate::settings::SecurityPolicy,
+    has_own_sync: bool,
+    all_sync_targets_unauthorized: bool,
+) -> bool {
+    security_policy.auto_sync_enabled
+        && security_policy.sync_backup_enabled
+        && has_authorized_sync_backup_target(
+            security_policy,
+            has_own_sync,
+            all_sync_targets_unauthorized,
+        )
+}
+
 pub(crate) fn map_backup_slot_pack_error(err: humoco_market::MarketError) -> FrontendError {
     match err {
         humoco_market::MarketError::PayloadTooLarge(msg) => {
@@ -94,7 +108,11 @@ pub fn compute_backup_status_dto(
         false
     };
 
-    let has_sync_target = sync_backup_enabled && has_authorized_sync_backup_target;
+    let has_sync_target = is_sync_backup_effective(
+        security_policy,
+        has_own_sync,
+        all_sync_targets_unauthorized,
+    );
     let backup_mode = if has_sync_target {
         "onlinePostbox"
     } else if local_configured {
@@ -350,12 +368,11 @@ pub(crate) fn run_auto_backup_sync_with_standards_impl(
         match outcome {
             Ok(summary) => {
                 let synced_hash = super::local_io::current_seal_hash(service);
-                let has_active_sync_backup = security_policy.sync_backup_enabled
-                    && has_authorized_sync_backup_target(
-                        &security_policy,
-                        has_own_sync,
-                        all_sync_targets_unauthorized,
-                    );
+                let has_active_sync_backup = is_sync_backup_effective(
+                    &security_policy,
+                    has_own_sync,
+                    all_sync_targets_unauthorized,
+                );
                 let updated_lc = state
                     .mutate_internal_lifecycle(service, pw, |lc| {
                         lc.last_backup_at = Some(summary.timestamp.clone());
@@ -991,7 +1008,7 @@ fn load_backup_sync_prep(
             let security_policy = state
                 .get_or_load_security_policy(service, pw)
                 .map_err(FrontendError::from)?;
-            if !security_policy.sync_backup_enabled {
+            if !security_policy.auto_sync_enabled || !security_policy.sync_backup_enabled {
                 return Ok(BackupSyncPrep::Disabled);
             }
             let ui_prefs = state
@@ -2950,5 +2967,56 @@ mod tests {
         );
         assert_eq!(ws_dto.backup_mode, "none");
         assert_eq!(ws_dto.status, "notConfigured");
+    }
+
+    #[test]
+    fn is_sync_backup_effective_and_dto_drop_online_mode_when_auto_sync_disabled() {
+        let mut policy = crate::settings::SecurityPolicy {
+            auto_sync_enabled: true,
+            sync_backup_enabled: true,
+            ..Default::default()
+        };
+        policy.public_syncs.push(crate::settings::StoredPublicSync {
+            write_url: "https://ok.example/sync.php".to_string(),
+            read_url: "https://ok.example/d".to_string(),
+            drop_pub: "aa".repeat(32),
+            access_pubkey: "bb".repeat(32),
+            register_url: None,
+            enabled: true,
+            status: "active".to_string(),
+            authorized_channels: vec!["backup".to_string()],
+            is_starter_sync: false,
+            registration_mode: None,
+            backup_ttl_days: None,
+            sunset_at: None,
+            revocation_reason: None,
+            replacement: None,
+        });
+        let lifecycle = crate::settings::InternalLifecycleState {
+            last_sync_backup_at: Some(chrono::Utc::now().to_rfc3339()),
+            ..Default::default()
+        };
+
+        // Positive baseline: auto_sync_enabled && sync_backup_enabled -> onlinePostbox / ok
+        assert!(is_sync_backup_effective(&policy, false, false));
+        let dto_on = compute_backup_status_dto(&policy, &lifecycle, false, false, false, None, None);
+        assert_eq!(dto_on.backup_mode, "onlinePostbox");
+        assert_eq!(dto_on.status, "ok");
+
+        // Disabling global auto_sync_enabled MUST deactivate effective online backup
+        policy.auto_sync_enabled = false;
+        assert!(!is_sync_backup_effective(&policy, false, false));
+        let dto_off =
+            compute_backup_status_dto(&policy, &lifecycle, false, false, false, None, None);
+        assert_eq!(dto_off.backup_mode, "none");
+        assert_eq!(dto_off.status, "notConfigured");
+        assert!(dto_off.sync_backup_enabled);
+        assert!(dto_off.has_authorized_sync_backup_target);
+
+        // Local folder remains active as localFolder when auto_sync_enabled is false
+        policy.backup_sync_folder = Some("/nonexistent/local-folder".to_string());
+        let dto_local =
+            compute_backup_status_dto(&policy, &lifecycle, false, false, false, None, None);
+        assert_eq!(dto_local.backup_mode, "localFolder");
     }
 }

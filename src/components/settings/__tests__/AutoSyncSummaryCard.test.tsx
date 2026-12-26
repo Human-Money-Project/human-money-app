@@ -62,16 +62,14 @@ describe('AutoSyncSummaryCard', () => {
       maxStoredCards: 2000,
       marketSendCardOnPayment: false,
       marketSyncEnabled: true,
-      shareMinLevel: 1,
       marketPollWifiOnly: false,
-      wotShareViaSync: true,
-      postAcceptFromContacts: true,
       mediaAutoLoadMaxHops: 2,
     },
     securityPolicy: {
       sessionTimeoutSeconds: 300,
       privacyDefault: 'public',
       devModeUnlocked: false,
+      autoSyncEnabled: true,
       autoBackupEnabled: true,
       syncBackupEnabled: true,
       backupSyncFolder: null,
@@ -105,9 +103,7 @@ describe('AutoSyncSummaryCard', () => {
     );
     vi.mocked(settingsService.patchUiPreferences).mockResolvedValue({
       ...defaultConfig.uiPreferences,
-      postAcceptFromContacts: false,
       marketSyncEnabled: false,
-      wotShareViaSync: false,
     });
 
     const onConfigUpdated = vi.fn();
@@ -122,26 +118,19 @@ describe('AutoSyncSummaryCard', () => {
     fireEvent.click(toggle);
     expect(settingsService.patchSecurityPolicy).toHaveBeenCalledTimes(1);
     expect(settingsService.patchSecurityPolicy).toHaveBeenCalledWith(
-      { syncBackupEnabled: false },
+      { autoSyncEnabled: false },
       'mock-wallet-pw'
     );
 
     await act(async () => {
       resolvePatchSec({
         ...defaultConfig.securityPolicy,
-        syncBackupEnabled: false,
+        autoSyncEnabled: false,
       });
     });
 
     await waitFor(() => {
-      expect(settingsService.patchUiPreferences).toHaveBeenCalledWith(
-        {
-          postAcceptFromContacts: false,
-          marketSyncEnabled: false,
-          wotShareViaSync: false,
-        },
-        'mock-wallet-pw'
-      );
+      expect(settingsService.patchUiPreferences).not.toHaveBeenCalled();
       expect(toggle).not.toBeDisabled();
       expect(onConfigUpdated).toHaveBeenCalledTimes(1);
     });
@@ -274,11 +263,12 @@ describe('AutoSyncSummaryCard', () => {
     expect(screen.queryByTestId('auto-sync-quick-connect-btn')).not.toBeInTheDocument();
   });
 
-  it('shows partial-active custom badge and unchecked master toggle when only a subset of channels is enabled', () => {
+  it('keeps master toggle checked without custom badge when only sub-options like syncBackupEnabled are disabled', () => {
     const partialConfig: AppConfigDto = {
       ...defaultConfig,
       securityPolicy: {
         ...defaultConfig.securityPolicy,
+        autoSyncEnabled: true,
         syncBackupEnabled: false,
       },
     };
@@ -286,10 +276,9 @@ describe('AutoSyncSummaryCard', () => {
     render(<AutoSyncSummaryCard config={partialConfig} onConfigUpdated={vi.fn()} />);
 
     const toggle = screen.getByTestId('auto-sync-master-toggle') as HTMLInputElement;
-    expect(toggle).not.toBeChecked();
-    expect(toggle.indeterminate).toBe(true);
-    expect(toggle).toHaveAttribute('aria-checked', 'mixed');
-    expect(screen.getByTestId('auto-sync-custom-badge')).toHaveTextContent('Partially active');
+    expect(toggle).toBeChecked();
+    expect(toggle.indeterminate).toBe(false);
+    expect(screen.queryByTestId('auto-sync-custom-badge')).not.toBeInTheDocument();
   });
 
   it('blocks unsafe non-https registerUrl schemes and supports safe register, copy key, and auth recheck', async () => {
@@ -501,52 +490,10 @@ describe('AutoSyncSummaryCard', () => {
     expect(dot?.className).not.toContain('bg-emerald-500');
   });
 
-  it('opens 2-step starter confirmation dialog on quick-connect and only starts background connect after choosing method', async () => {
-    vi.mocked(marketService.probeSyncConnectCandidate).mockResolvedValue({
-      primary: {
-        writeUrl: 'https://starter.example.org/sync.php',
-        readUrl: 'https://starter.example.org/d',
-        dropPub: 'aa'.repeat(32),
-        registerUrl: 'https://starter.example.org/register',
-        accessPubkey: 'bb'.repeat(32),
-        authorizedChannels: [],
-        registrationGates: ['email', 'pow'],
-        powDifficultyBits: 22,
-        isStarterSync: true,
-      },
-      fallbackUrls: [],
-      totalCandidates: 1,
-    });
-    vi.mocked(marketService.startBackgroundPowConnect).mockResolvedValue({
-      jobId: 1,
-      phase: 'solving_pow',
-      serverHost: 'starter.example.org',
-      difficultyBits: 22,
-      attempt: 1,
-      total: 1,
-      highLoadFallback: false,
-      isStarterSync: true,
-      errorMessage: null,
-    });
-    const onConfigUpdated = vi.fn();
+  it('shows waiting hint when auto-sync is enabled with no connected postbox and omits duplicate quick-connect button', () => {
+    render(<AutoSyncSummaryCard config={defaultConfig} onConfigUpdated={vi.fn()} />);
 
-    render(<AutoSyncSummaryCard config={defaultConfig} showQuickConnect={true} onConfigUpdated={onConfigUpdated} />);
-
-    fireEvent.click(screen.getByTestId('auto-sync-quick-connect-btn'));
-    expect(await screen.findByTestId('starter-sync-confirm-content')).toBeInTheDocument();
-    expect(marketService.probeSyncConnectCandidate).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByTestId('starter-sync-confirm-btn'));
-    expect(await screen.findByTestId('sync-connect-choose-step')).toBeInTheDocument();
-    expect(marketService.startBackgroundPowConnect).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByTestId('sync-connect-method-pow'));
-    await waitFor(() => {
-      expect(marketService.startBackgroundPowConnect).toHaveBeenCalledWith(
-        ['https://starter.example.org/sync.php'],
-        true,
-        'mock-wallet-pw',
-      );
-    });
+    expect(screen.queryByTestId('auto-sync-quick-connect-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('auto-sync-waiting-hint')).toBeInTheDocument();
   });
 });

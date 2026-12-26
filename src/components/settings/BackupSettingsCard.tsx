@@ -577,10 +577,12 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
         }
     };
 
+    const autoSyncEnabled = config?.securityPolicy.autoSyncEnabled ?? true;
+    const effectiveSyncBackup = syncBackupEnabled && autoSyncEnabled;
     const hasAuthorizedPostbox = Boolean(backupStatus?.hasAuthorizedSyncBackupTarget);
     const derivedMode =
         backupStatus?.backupMode ??
-        (syncBackupEnabled && hasAuthorizedPostbox
+        (effectiveSyncBackup && hasAuthorizedPostbox
             ? 'onlinePostbox'
             : syncFolder
             ? 'localFolder'
@@ -635,7 +637,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
     };
 
     const handlePrimaryAction = async () => {
-        if (hasAuthorizedPostbox && syncBackupEnabled) {
+        if (hasAuthorizedPostbox && effectiveSyncBackup) {
             await handleManualSyncBackup();
         } else if (syncFolder) {
             await handleSyncFolder();
@@ -693,8 +695,8 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
             : t('statusChip.backupOk', 'Profil ist gesichert.');
     })();
 
-    const hasImmediateBackupTarget = (hasAuthorizedPostbox && syncBackupEnabled) || Boolean(syncFolder);
-    const primaryButtonIsPostbox = hasAuthorizedPostbox && syncBackupEnabled;
+    const hasImmediateBackupTarget = (hasAuthorizedPostbox && effectiveSyncBackup) || Boolean(syncFolder);
+    const primaryButtonIsPostbox = hasAuthorizedPostbox && effectiveSyncBackup;
     const primaryButtonIsFolder = !primaryButtonIsPostbox && Boolean(syncFolder);
 
     const primaryButtonLabel = primaryButtonIsPostbox
@@ -813,7 +815,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                                             ? 'bg-rose-500'
                                             : isSyncBackupOutdated
                                             ? 'bg-amber-500'
-                                            : syncBackupEnabled && hasAuthorizedPostbox
+                                            : effectiveSyncBackup && hasAuthorizedPostbox
                                             ? 'bg-emerald-500'
                                             : 'bg-slate-400'
                                     }`}
@@ -835,7 +837,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                                     ? t('settings.syncBackupErrorStatus', 'Sicherung fehlgeschlagen')
                                     : isSyncBackupOutdated
                                     ? t('settings.syncBackupOutdatedStatus', 'Sicherung veraltet')
-                                    : !syncBackupEnabled
+                                    : !effectiveSyncBackup
                                     ? t('settings.backupDisabled')
                                     : !hasAuthorizedPostbox
                                     ? t('settings.noSyncBackupTargetWarning')
@@ -923,7 +925,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                             </div>
                         )}
 
-                        {syncBackupEnabled && syncOverview?.isStarterOnly && (
+                        {effectiveSyncBackup && syncOverview?.isStarterOnly && (
                             <div
                                 data-testid="backup-starter-only-notice"
                                 className="p-3 bg-amber-50/80 border border-amber-200 rounded-xl text-xs text-amber-950 flex items-start gap-2"
@@ -939,7 +941,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                             </div>
                         )}
 
-                        {syncBackupEnabled && (syncOverview?.quotaExceededHosts?.length ?? 0) > 0 && (
+                        {effectiveSyncBackup && (syncOverview?.quotaExceededHosts?.length ?? 0) > 0 && (
                             <div
                                 data-testid="backup-quota-exceeded-notice"
                                 className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-950 flex items-start gap-2"
@@ -956,23 +958,36 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                         )}
 
                         {hasAuthorizedPostbox ? (
-                            <label className="flex items-start gap-2.5 cursor-pointer select-none pt-1">
-                                <input
-                                    type="checkbox"
-                                    aria-label={t('settings.syncBackupToggleLabel')}
-                                    checked={syncBackupEnabled}
-                                    onChange={(e) => handleToggleSyncBackup(e.target.checked)}
-                                    className="mt-0.5 rounded text-theme-primary focus:ring-theme-accent"
-                                />
-                                <div className="text-xs">
-                                    <span className="font-bold text-theme-secondary block">
-                                        {t('settings.syncBackupToggleLabel')}
-                                    </span>
-                                    <span className="text-[11px] text-theme-light block leading-relaxed">
-                                        {t('settings.syncBackupToggleDesc')}
-                                    </span>
-                                </div>
-                            </label>
+                            <div className="space-y-2 pt-1">
+                                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                                    <input
+                                        type="checkbox"
+                                        aria-label={t('settings.syncBackupToggleLabel')}
+                                        checked={syncBackupEnabled}
+                                        onChange={(e) => handleToggleSyncBackup(e.target.checked)}
+                                        className="mt-0.5 rounded text-theme-primary focus:ring-theme-accent"
+                                    />
+                                    <div className="text-xs">
+                                        <span className="font-bold text-theme-secondary block">
+                                            {t('settings.syncBackupToggleLabel')}
+                                        </span>
+                                        <span className="text-[11px] text-theme-light block leading-relaxed">
+                                            {t('settings.syncBackupToggleDesc')}
+                                        </span>
+                                    </div>
+                                </label>
+                                {syncBackupEnabled && !autoSyncEnabled && (
+                                    <p
+                                        data-testid="backup-paused-by-auto-sync-notice"
+                                        className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-relaxed"
+                                    >
+                                        {t(
+                                            'settings.syncBackupPausedByAutoSync',
+                                            'Pausiert, solange „Automatisch abgleichen“ unter Verbindung ausgeschaltet ist.',
+                                        )}
+                                    </p>
+                                )}
+                            </div>
                         ) : (
                             <p className="text-[11px] text-theme-light leading-relaxed pt-1">
                                 {t('settings.syncBackupAutoAfterConnect')}
@@ -999,7 +1014,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                     )}
 
                     {/* Concise stale backup risk explanation below status & CTA */}
-                    {(!hasAuthorizedPostbox || !syncBackupEnabled) && (
+                    {(!hasAuthorizedPostbox || !effectiveSyncBackup) && (
                         <div
                             data-testid="backup-stale-risk-warning"
                             className="p-2.5 bg-amber-50/90 border border-amber-300/70 rounded-xl text-[11px] text-amber-950 flex items-start gap-2 leading-relaxed"

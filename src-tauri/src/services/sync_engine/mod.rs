@@ -143,6 +143,22 @@ pub async fn sync_market_channels_with_options(
         });
     }
 
+    if respect_cooldown == Some(true) && !security_policy.auto_sync_enabled {
+        return Ok(FrontendMarketSyncResult {
+            status: MarketSyncStatus::Completed,
+            uploaded_to: 0,
+            polled_syncs: 0,
+            decrypted_slots: 0,
+            imported_cards: 0,
+            applied_tombstones: 0,
+            new_ads: 0,
+            imported_wot_lists: 0,
+            errors: Vec::new(),
+            retry_after_secs: None,
+            revoked_own_syncs: Vec::new(),
+        });
+    }
+
     let client = sync_client::create_sync_http_client();
     let mut err_tracker = SyncErrorTracker::default();
     let mut uploaded_to = 0;
@@ -1168,7 +1184,7 @@ pub(crate) mod tests {
         state: &AppState,
         password: &str,
         desc: FrontendSyncDescriptor,
-        wot_share: Option<bool>,
+        _wot_share: Option<bool>,
     ) {
         let mut s = state.service.lock().unwrap();
         state
@@ -1176,13 +1192,6 @@ pub(crate) mod tests {
                 policy.market_selected_syncs = vec![desc];
             })
             .unwrap();
-        if let Some(share) = wot_share {
-            state
-                .mutate_ui_preferences(&mut s, Some(password), |prefs| {
-                    prefs.wot_share_via_sync = share;
-                })
-                .unwrap();
-        }
     }
 
     async fn setup_finalized_server(
@@ -2525,14 +2534,6 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(selected.len(), 1);
 
-        {
-            let mut s = bob_state.service.lock().unwrap();
-            bob_state
-                .mutate_ui_preferences(&mut s, Some(password), |prefs| {
-                    prefs.wot_share_via_sync = false;
-                })
-                .unwrap();
-        }
         save_contact_for(
             &bob_state,
             password,

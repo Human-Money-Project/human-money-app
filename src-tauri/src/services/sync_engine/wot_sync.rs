@@ -396,19 +396,10 @@ pub(crate) fn import_decrypted_wot_package(
 fn load_wot_upload_context(
     state: &AppState,
     session: &SessionToken,
-    ui_prefs: &UiPreferences,
+    _ui_prefs: &UiPreferences,
     wot_upload_targets: &[humoco_market::DropDescriptor],
     password: Option<&str>,
 ) -> Result<WotUploadContext, FrontendError> {
-    if !ui_prefs.wot_share_via_sync && wot_upload_targets.is_empty() {
-        return Ok(WotUploadContext {
-            reg_opt: None,
-            zero_book_dids: Vec::new(),
-            offenders: HashSet::new(),
-            server_offenders: humoco_wot::ServerOffenderList::new(),
-        });
-    }
-
     state.with_session_required(
         session,
         "Wallet session changed during WoT upload preparation",
@@ -429,35 +420,29 @@ fn load_wot_upload_context(
                 .filter_map(|c| canonicalize_did(&c.did).ok())
                 .collect();
 
-            let offenders: HashSet<String> = if ui_prefs.wot_share_via_sync {
-                if let Some(ref r) = reg_opt {
-                    let mut candidate_dids: HashSet<String> =
-                        r.own_contacts.keys().cloned().collect();
-                    for d in &zero_book_dids {
-                        candidate_dids.insert(d.clone());
-                    }
-                    for did in r.get_or_build_graph_cache().did_to_id.keys() {
-                        candidate_dids.insert(did.clone());
-                    }
-                    candidate_dids
-                        .into_iter()
-                        .filter(|did| {
-                            service
-                                .with_wallet(|w| {
-                                    matches!(w.check_reputation(did), TrustStatus::KnownOffender(_))
-                                })
-                                .unwrap_or(false)
-                        })
-                        .collect()
-                } else {
-                    HashSet::new()
+            let offenders: HashSet<String> = if let Some(ref r) = reg_opt {
+                let mut candidate_dids: HashSet<String> = r.own_contacts.keys().cloned().collect();
+                for d in &zero_book_dids {
+                    candidate_dids.insert(d.clone());
                 }
+                for did in r.get_or_build_graph_cache().did_to_id.keys() {
+                    candidate_dids.insert(did.clone());
+                }
+                candidate_dids
+                    .into_iter()
+                    .filter(|did| {
+                        service
+                            .with_wallet(|w| {
+                                matches!(w.check_reputation(did), TrustStatus::KnownOffender(_))
+                            })
+                            .unwrap_or(false)
+                    })
+                    .collect()
             } else {
                 HashSet::new()
             };
 
-            let server_offenders = if ui_prefs.wot_share_via_sync && !wot_upload_targets.is_empty()
-            {
+            let server_offenders = if !wot_upload_targets.is_empty() {
                 state
                     .get_or_load_server_offender_list(service, password)
                     .unwrap_or_default()
@@ -1453,7 +1438,7 @@ pub(crate) async fn sync_wot_upload_channel(
         future_format_blocked_urls: HashSet::new(),
     };
 
-    if ui_prefs.wot_share_via_sync {
+    {
         let needs_signing =
             reg.own_list_dirty || (reg.own_signed_list.is_none() && !reg.own_contacts.is_empty());
         if needs_signing {
@@ -1569,19 +1554,6 @@ pub(crate) async fn sync_wot_upload_channel(
         } else {
             delete_unshared = true;
         }
-    } else if has_self_data {
-        let _ = upload_wot_self_or_tombstones(
-            &mut upload_state,
-            &mut reg,
-            &wot_upload_targets,
-            None,
-            None,
-            &[],
-            true,
-        )
-        .await;
-    } else {
-        delete_unshared = true;
     }
 
     if delete_unshared {
@@ -1605,7 +1577,7 @@ pub fn preview_contact_trust_change_impl(
         .authorize_and_lock_secret(crate::state::RequiredAccess::Unlocked, password.as_deref())?;
     let pw = resolved_pw.as_deref().map(String::as_str);
 
-    let (ui_prefs, reg, admin_opt) = if pw.is_some() || service.is_session_active() {
+    let (_ui_prefs, reg, admin_opt) = if pw.is_some() || service.is_session_active() {
         let ui_prefs = state
             .get_or_load_ui_preferences(&mut service, pw)
             .map_err(FrontendError::from)?;
@@ -1654,12 +1626,13 @@ pub fn preview_contact_trust_change_impl(
         .unwrap_or(false);
 
     let can_read_my_market_before =
-        current_level.unwrap_or(0) >= ui_prefs.share_min_level && !is_offender;
-    let can_read_my_market_after = new_level >= ui_prefs.share_min_level && !is_offender;
+        current_level.unwrap_or(0) >= crate::settings::MIN_TRUST_LEVEL_FOR_SYNC_SHARING
+            && !is_offender;
+    let can_read_my_market_after =
+        new_level >= crate::settings::MIN_TRUST_LEVEL_FOR_SYNC_SHARING && !is_offender;
 
-    let can_read_my_wot_before =
-        ui_prefs.wot_share_via_sync && current_level.unwrap_or(0) >= 1 && !is_offender;
-    let can_read_my_wot_after = ui_prefs.wot_share_via_sync && new_level >= 1 && !is_offender;
+    let can_read_my_wot_before = current_level.unwrap_or(0) >= 1 && !is_offender;
+    let can_read_my_wot_after = new_level >= 1 && !is_offender;
 
     let (can_write_my_sync_before, can_write_my_sync_after) = if is_offender {
         (false, false)
@@ -1681,9 +1654,8 @@ pub fn preview_contact_trust_change_impl(
         (false, false)
     };
 
-    let can_send_me_post_before =
-        ui_prefs.post_accept_from_contacts && current_level.unwrap_or(0) >= 1;
-    let can_send_me_post_after = ui_prefs.post_accept_from_contacts && new_level >= 1;
+    let can_send_me_post_before = current_level.unwrap_or(0) >= 1;
+    let can_send_me_post_after = new_level >= 1;
 
     Ok(FrontendTrustChangeImpact {
         can_read_my_market_before,
@@ -2172,7 +2144,6 @@ mod tests {
             spawn_wot_slot_mock_server(Arc::clone(&srv_state), drop_pub.clone()).await;
 
         let ui_prefs = UiPreferences {
-            wot_share_via_sync: false,
             ..Default::default()
         };
         let security_policy = SecurityPolicy {
@@ -2354,7 +2325,6 @@ mod tests {
             spawn_wot_slot_mock_server(Arc::clone(&srv_state), drop_pub.clone()).await;
 
         let ui_prefs = UiPreferences {
-            wot_share_via_sync: false,
             ..Default::default()
         };
         let security_policy = SecurityPolicy {
@@ -2553,7 +2523,6 @@ mod tests {
             spawn_wot_slot_mock_server(Arc::clone(&srv_state), drop_pub.clone()).await;
 
         let ui_prefs = UiPreferences {
-            wot_share_via_sync: false,
             ..Default::default()
         };
         let security_policy = SecurityPolicy {
@@ -2670,7 +2639,6 @@ mod tests {
             spawn_wot_slot_mock_server(Arc::clone(&srv_state), drop_pub.clone()).await;
 
         let ui_prefs = UiPreferences {
-            wot_share_via_sync: false,
             ..Default::default()
         };
         let security_policy = SecurityPolicy {
@@ -2781,7 +2749,6 @@ mod tests {
         sync_state: &mut StoredSyncState,
     ) -> (usize, Vec<String>) {
         let ui_prefs = UiPreferences {
-            wot_share_via_sync: false,
             ..Default::default()
         };
         let mut uploaded_to = 0usize;
@@ -2835,7 +2802,6 @@ mod tests {
         server.members.lock().unwrap().push(slot_pk.clone());
 
         let ui_prefs = UiPreferences {
-            wot_share_via_sync: false,
             ..Default::default()
         };
         let security_policy = SecurityPolicy {
@@ -3016,7 +2982,6 @@ mod tests {
             spawn_wot_slot_mock_server(Arc::clone(&srv_state), drop_pub.clone()).await;
 
         let ui_prefs = UiPreferences {
-            wot_share_via_sync: false,
             ..Default::default()
         };
         let security_policy = SecurityPolicy {

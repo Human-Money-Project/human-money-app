@@ -10,11 +10,11 @@ use crate::{
     AppState,
 };
 
-pub fn preset_values(preset: &str) -> Result<(u8, u8, u8, u8), FrontendError> {
+pub fn preset_values(preset: &str) -> Result<(u8, u8, u8), FrontendError> {
     match preset {
-        "near" => Ok((1, 2, 1, 1)),
-        "medium" => Ok((2, 1, 2, 2)),
-        "far" => Ok((3, 1, 3, 2)),
+        "near" => Ok((1, 1, 1)),
+        "medium" => Ok((2, 2, 2)),
+        "far" => Ok((3, 3, 2)),
         _ => Err(FrontendError::from(format!(
             "Invalid reach preset: {}",
             preset
@@ -30,13 +30,6 @@ pub fn get_reach_preset_impl(
         state.authorize_and_lock_secret(RequiredAccess::Unlocked, password.as_deref())?;
     let pw = resolved_pw.as_deref().map(String::as_str);
 
-    let prefs = state
-        .get_or_load_ui_preferences(&mut service, pw)
-        .map_err(FrontendError::from)?;
-    let media_auto_load_max_hops = prefs.media_auto_load_max_hops.min(3);
-    let share_min_level = prefs.share_min_level.min(3);
-    let wot_share_via_sync = prefs.wot_share_via_sync;
-
     let reg = state
         .get_or_load_wot_register(&mut service, pw)
         .map_err(FrontendError::from)?;
@@ -47,9 +40,6 @@ pub fn get_reach_preset_impl(
         own_list_max_hops,
         card_max_hops,
         card_published,
-        share_min_level,
-        media_auto_load_max_hops,
-        wot_share_via_sync,
     })
 }
 
@@ -58,8 +48,7 @@ pub fn apply_reach_preset_impl(
     password: Option<String>,
     state: &AppState,
 ) -> Result<ReachPresetDto, FrontendError> {
-    let (own_list_max_hops, share_min_level, card_max_hops, media_auto_load_max_hops) =
-        preset_values(&preset)?;
+    let (own_list_max_hops, card_max_hops, media_auto_load_max_hops) = preset_values(&preset)?;
     let (mut service, resolved_pw) =
         state.authorize_and_lock_secret(RequiredAccess::DailyPay, password.as_deref())?;
     let pw = resolved_pw.as_deref().map(String::as_str);
@@ -74,17 +63,13 @@ pub fn apply_reach_preset_impl(
     let mut prefs = state
         .get_or_load_ui_preferences(&mut service, pw)
         .map_err(FrontendError::from)?;
-    let prev_share_min = prefs.share_min_level;
-    prefs.share_min_level = share_min_level.min(3);
     prefs.media_auto_load_max_hops = media_auto_load_max_hops.min(3);
-    let wot_share_via_sync = prefs.wot_share_via_sync;
-    let bump_for_eviction = prefs.share_min_level > prev_share_min;
 
     let stored = prepare_own_card_max_hops_for_write(
         state,
         &mut service,
         card_max_hops,
-        bump_for_eviction,
+        false,
         pw,
     )?;
 
@@ -104,9 +89,6 @@ pub fn apply_reach_preset_impl(
         own_list_max_hops,
         card_max_hops,
         card_published,
-        share_min_level,
-        media_auto_load_max_hops,
-        wot_share_via_sync,
     })
 }
 
@@ -171,20 +153,17 @@ pub fn patch_ui_preferences_impl(
         .ok()
         .flatten()
         .is_some_and(|d| !d.write_url.trim().is_empty());
-    let has_active_sync_backup = security_policy.sync_backup_enabled
-        && crate::services::backup_service::has_authorized_sync_backup_target(
-            &security_policy,
-            has_own_sync,
-            state.is_sync_backup_all_targets_unauthorized(),
-        );
+    let has_active_sync_backup = crate::services::backup_service::is_sync_backup_effective(
+        &security_policy,
+        has_own_sync,
+        state.is_sync_backup_all_targets_unauthorized(),
+    );
 
     let mut wake = crate::state::SyncWakeRequest::default();
     let updated = state
         .mutate_ui_preferences(&mut service, pw, |prefs| {
             let was_wifi_only = prefs.market_poll_wifi_only;
             let was_market = prefs.market_sync_enabled;
-            let was_wot_sync = prefs.wot_share_via_sync;
-            let was_post_contacts = prefs.post_accept_from_contacts;
             let prev_muted = prefs.muted_market_dids.clone();
             patch.apply_to(prefs);
             let wifi_unlocked = was_wifi_only && !prefs.market_poll_wifi_only;
@@ -194,11 +173,8 @@ pub fn patch_ui_preferences_impl(
                 seal: wifi_unlocked,
                 deferred_backup: trigger_backup && (has_local_auto_backup || has_active_sync_backup),
                 sync_backup: wifi_unlocked,
-                market: wifi_unlocked
-                    || muted_changed
-                    || (!was_market && prefs.market_sync_enabled)
-                    || (!was_wot_sync && prefs.wot_share_via_sync),
-                post: wifi_unlocked || (!was_post_contacts && prefs.post_accept_from_contacts),
+                market: wifi_unlocked || muted_changed || (!was_market && prefs.market_sync_enabled),
+                post: wifi_unlocked,
                 ..Default::default()
             };
         })
@@ -235,13 +211,20 @@ pub fn patch_security_policy_impl(
     let mut prev_timeout = 0u64;
     let updated = state
         .mutate_security_policy(&mut service, pw, |policy| {
+            let was_auto_sync = policy.auto_sync_enabled;
             let was_sync_backup = policy.sync_backup_enabled;
             let was_auto_backup = policy.auto_backup_enabled;
             let prev_folder = policy.backup_sync_folder.clone();
             prev_timeout = policy.session_timeout_seconds;
             patch.apply_to(policy);
+            let auto_sync_re_enabled = !was_auto_sync && policy.auto_sync_enabled;
             wake = crate::state::SyncWakeRequest {
-                sync_backup: !was_sync_backup && policy.sync_backup_enabled,
+                seal: auto_sync_re_enabled,
+                post: auto_sync_re_enabled,
+                market: auto_sync_re_enabled,
+                sync_backup: (auto_sync_re_enabled && policy.sync_backup_enabled)
+                    || (!was_sync_backup && policy.sync_backup_enabled && policy.auto_sync_enabled),
+                lock_refresh: auto_sync_re_enabled,
                 local_backup: (!was_auto_backup && policy.auto_backup_enabled)
                     || (policy.auto_backup_enabled
                         && policy.backup_sync_folder.is_some()
@@ -447,8 +430,6 @@ mod tests {
             let mut svc = state.service.lock().unwrap();
             let ui_init = UiPreferences {
                 market_sync_enabled: false,
-                wot_share_via_sync: false,
-                post_accept_from_contacts: false,
                 market_poll_wifi_only: true,
                 ..Default::default()
             };
@@ -479,9 +460,9 @@ mod tests {
 
     #[test]
     fn test_reach_preset_values() {
-        assert_eq!(preset_values("near").unwrap(), (1, 2, 1, 1));
-        assert_eq!(preset_values("medium").unwrap(), (2, 1, 2, 2));
-        assert_eq!(preset_values("far").unwrap(), (3, 1, 3, 2));
+        assert_eq!(preset_values("near").unwrap(), (1, 1, 1));
+        assert_eq!(preset_values("medium").unwrap(), (2, 2, 2));
+        assert_eq!(preset_values("far").unwrap(), (3, 3, 2));
         let invalid_err = preset_values("ultra").unwrap_err();
         assert_eq!(invalid_err.message, "Invalid reach preset: ultra");
     }
@@ -495,7 +476,6 @@ mod tests {
         let updated_ui = patch_ui_preferences_impl(
             UiPreferencesPatch {
                 ui_mode: Some("expert".to_string()),
-                share_min_level: Some(9),
                 media_auto_load_max_hops: Some(7),
                 ..Default::default()
             },
@@ -504,12 +484,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(updated_ui.ui_mode, "expert");
-        assert_eq!(updated_ui.share_min_level, 3);
         assert_eq!(updated_ui.media_auto_load_max_hops, 3);
 
         let cfg = get_app_config_impl(&state).unwrap();
         assert_eq!(cfg.ui_preferences.ui_mode, "expert");
-        assert_eq!(cfg.ui_preferences.share_min_level, 3);
         assert_eq!(cfg.ui_preferences.media_auto_load_max_hops, 3);
         assert!(cfg.lifecycle.pending_restore_l2_reconciliation);
 
@@ -642,7 +620,6 @@ mod tests {
         let before_preset = get_reach_preset_impl(Some(pw.clone()), &state).unwrap();
         assert_eq!(before_preset.own_list_max_hops, 2);
         assert_eq!(before_preset.card_max_hops, 2);
-        assert!(!before_preset.wot_share_via_sync);
 
         let fault_guard = crate::test_support::WRITE_FAULT_TEST_LOCK
             .lock()
@@ -661,19 +638,19 @@ mod tests {
 
         let after_fault = get_reach_preset_impl(Some(pw.clone()), &state).unwrap();
         assert_eq!(after_fault, before_preset);
-        assert_eq!(
-            state.get_cached_ui_preferences().unwrap().share_min_level,
-            1
-        );
         assert_eq!(state.cache_wot().unwrap().policy.own_list_max_hops, 2);
 
         let applied_near =
             apply_reach_preset_impl("near".to_string(), Some(pw.clone()), &state).unwrap();
         assert_eq!(applied_near.own_list_max_hops, 1);
         assert_eq!(applied_near.card_max_hops, 1);
-        assert_eq!(applied_near.share_min_level, 2);
-        assert_eq!(applied_near.media_auto_load_max_hops, 1);
-        assert!(!applied_near.wot_share_via_sync);
+        assert_eq!(
+            state
+                .get_cached_ui_preferences()
+                .unwrap()
+                .media_auto_load_max_hops,
+            1
+        );
         assert_eq!(
             get_reach_preset_impl(Some(pw.clone()), &state).unwrap(),
             applied_near
@@ -683,9 +660,13 @@ mod tests {
             apply_reach_preset_impl("far".to_string(), Some(pw.clone()), &state).unwrap();
         assert_eq!(applied_far.own_list_max_hops, 3);
         assert_eq!(applied_far.card_max_hops, 3);
-        assert_eq!(applied_far.share_min_level, 1);
-        assert_eq!(applied_far.media_auto_load_max_hops, 2);
-        assert!(!applied_far.wot_share_via_sync);
+        assert_eq!(
+            state
+                .get_cached_ui_preferences()
+                .unwrap()
+                .media_auto_load_max_hops,
+            2
+        );
         assert_eq!(
             get_reach_preset_impl(Some(pw), &state).unwrap(),
             applied_far
@@ -693,7 +674,7 @@ mod tests {
     }
 
     #[test]
-    fn test_apply_reach_preset_bumps_unpublished_tombstone_only_on_share_min_increase() {
+    fn test_apply_reach_preset_does_not_bump_unpublished_tombstone_card() {
         let (dir_guard, state, pw) = setup_s11_settings_fixture("s11_f3_tombstone_bump");
         assert!(dir_guard.0.exists());
 
@@ -735,21 +716,11 @@ mod tests {
             .v
         };
 
-        // share_min_level increases (1 -> 2): MUST bump unpublished tombstone card version
+        // Without variable share_min_level, switching reach presets must not bump unpublished tombstones.
         apply_reach_preset_impl("near".to_string(), Some(pw.clone()), &state).unwrap();
-        let v_after_inc = read_v();
-        assert!(
-            v_after_inc > v0,
-            "increasing share_min_level (1 -> 2) must bump tombstone version ({v_after_inc} vs {v0})"
-        );
-
-        // Equal share_min_level (2 -> 2): MUST NOT bump tombstone version
-        apply_reach_preset_impl("near".to_string(), Some(pw.clone()), &state).unwrap();
-        assert_eq!(read_v(), v_after_inc);
-
-        // Decreasing share_min_level (2 -> 1): MUST NOT bump tombstone version
+        assert_eq!(read_v(), v0);
         apply_reach_preset_impl("far".to_string(), Some(pw.clone()), &state).unwrap();
-        assert_eq!(read_v(), v_after_inc);
+        assert_eq!(read_v(), v0);
     }
 
     #[test]
@@ -775,8 +746,6 @@ mod tests {
         let via_grant = get_reach_preset_impl(Some(grant.clone()), &state).unwrap();
         assert_eq!(via_grant.own_list_max_hops, 1);
         assert_eq!(via_grant.card_max_hops, 1);
-        assert_eq!(via_grant.share_min_level, 2);
-        assert!(!via_grant.wot_share_via_sync);
 
         let reuse_err = get_reach_preset_impl(Some(grant), &state).unwrap_err();
         assert_eq!(reuse_err.code, "error.auth.sessionTimeout");
@@ -835,9 +804,8 @@ mod tests {
 
         let reach = get_reach_preset_impl(None, &state).unwrap();
         assert_eq!(reach.card_max_hops, 3);
-        // Decoupling invariant: WoT hops and sync share min level must remain untouched
+        // Decoupling invariant: WoT hops must remain untouched
         assert_eq!(reach.own_list_max_hops, 2);
-        assert_eq!(reach.share_min_level, 1);
 
         let signed_card = {
             let mut svc = state.service.lock().unwrap();
@@ -857,51 +825,6 @@ mod tests {
             "published card reach update must wake market sync"
         );
         assert!(wake.sync_backup, "reach update must wake backup sync");
-    }
-
-    #[test]
-    fn test_get_reach_preset_reflects_wot_share_via_sync() {
-        let (dir_guard, state, pw) = setup_s11_settings_fixture("reach_wot_sync_flag");
-        assert!(dir_guard.0.exists());
-
-        // Fixture starts with wot_share_via_sync = false
-        assert!(
-            !get_reach_preset_impl(Some(pw.clone()), &state)
-                .unwrap()
-                .wot_share_via_sync
-        );
-
-        patch_ui_preferences_impl(
-            UiPreferencesPatch {
-                wot_share_via_sync: Some(true),
-                ..Default::default()
-            },
-            Some(pw.clone()),
-            &state,
-        )
-        .unwrap();
-
-        assert!(
-            get_reach_preset_impl(Some(pw.clone()), &state)
-                .unwrap()
-                .wot_share_via_sync
-        );
-
-        patch_ui_preferences_impl(
-            UiPreferencesPatch {
-                wot_share_via_sync: Some(false),
-                ..Default::default()
-            },
-            Some(pw.clone()),
-            &state,
-        )
-        .unwrap();
-
-        assert!(
-            !get_reach_preset_impl(Some(pw), &state)
-                .unwrap()
-                .wot_share_via_sync
-        );
     }
 
     #[test]
@@ -935,6 +858,62 @@ mod tests {
     }
 
     #[test]
+    fn test_patch_security_policy_auto_sync_reenable_wakes_all_channels() {
+        let (dir_guard, state, pw) = setup_s11_settings_fixture("auto_sync_wake_all");
+        assert!(dir_guard.0.exists());
+        state
+            .service
+            .lock()
+            .unwrap()
+            .unlock_session(&pw, 600)
+            .unwrap();
+
+        // Turn off auto_sync_enabled -> must not wake channels
+        patch_security_policy_impl(
+            SecurityPolicyPatch {
+                auto_sync_enabled: Some(false),
+                sync_backup_enabled: Some(true),
+                ..Default::default()
+            },
+            Some(pw.clone()),
+            &state,
+        )
+        .unwrap();
+        reset_wake(&state);
+        assert!(!state.get_cached_app_config().unwrap().security_policy.auto_sync_enabled);
+
+        // Turn auto_sync_enabled back on -> must wake seal, post, market, and sync_backup
+        patch_security_policy_impl(
+            SecurityPolicyPatch {
+                auto_sync_enabled: Some(true),
+                ..Default::default()
+            },
+            Some(pw.clone()),
+            &state,
+        )
+        .unwrap();
+        let wake = state.sync_control_snapshot().pending_wake;
+        assert!(wake.seal);
+        assert!(wake.post);
+        assert!(wake.market);
+        assert!(wake.sync_backup);
+        assert!(wake.lock_refresh);
+
+        // Repeating true->true must not spuriously wake all channels
+        reset_wake(&state);
+        patch_security_policy_impl(
+            SecurityPolicyPatch {
+                auto_sync_enabled: Some(true),
+                ..Default::default()
+            },
+            Some(pw),
+            &state,
+        )
+        .unwrap();
+        assert!(state.sync_control_snapshot().pending_wake.is_empty());
+    }
+
+    #[test]
     fn test_patch_ui_preferences_wake_flags_including_wifi_unlock() {
         let (dir_guard, state, pw) = setup_s11_settings_fixture("s11_f3_ui_wake");
         assert!(dir_guard.0.exists());
@@ -952,34 +931,6 @@ mod tests {
         let wake_market = state.sync_control_snapshot().pending_wake;
         assert!(wake_market.market);
         assert!(!wake_market.seal && !wake_market.sync_backup && !wake_market.post);
-
-        reset_wake(&state);
-        patch_ui_preferences_impl(
-            UiPreferencesPatch {
-                wot_share_via_sync: Some(true),
-                ..Default::default()
-            },
-            Some(pw.clone()),
-            &state,
-        )
-        .unwrap();
-        let wake_wot = state.sync_control_snapshot().pending_wake;
-        assert!(wake_wot.market);
-        assert!(!wake_wot.seal && !wake_wot.sync_backup && !wake_wot.post);
-
-        reset_wake(&state);
-        patch_ui_preferences_impl(
-            UiPreferencesPatch {
-                post_accept_from_contacts: Some(true),
-                ..Default::default()
-            },
-            Some(pw.clone()),
-            &state,
-        )
-        .unwrap();
-        let wake_post = state.sync_control_snapshot().pending_wake;
-        assert!(wake_post.post);
-        assert!(!wake_post.seal && !wake_post.sync_backup && !wake_post.market);
 
         reset_wake(&state);
         patch_ui_preferences_impl(

@@ -8,7 +8,7 @@ import { marketService } from '../../services/marketService';
 import { SYNC_STATUS_UPDATED_EVENT } from '../../utils/syncEvents';
 import { AutoSyncSummaryCard } from './AutoSyncSummaryCard';
 import { SyncServiceSettingsCard } from './SyncServiceSettingsCard';
-import { ReachPresetSelector, ReachSyncExpertControls } from './ReachPresetSelector';
+import { ReachPresetSelector } from './ReachPresetSelector';
 import { CardVisibilityStatusRow } from './CardVisibilityStatusRow';
 import { AllowInquiriesToggle } from './AllowInquiriesToggle';
 import { Advanced } from '../ui/Advanced';
@@ -35,7 +35,7 @@ export const ConnectionTab: React.FC<ConnectionTabProps> = ({
     const [reachRefreshKey, setReachRefreshKey] = useState(0);
     const [hasNoConnectedPostbox, setHasNoConnectedPostbox] = useState(false);
     const [localDisclosureOpen, setLocalDisclosureOpen] = useState<boolean | undefined>(undefined);
-    const reachRefreshToken = `${reachRefreshKey}:${String(config?.uiPreferences.wotShareViaSync ?? '')}`;
+    const reachRefreshToken = reachRefreshKey;
 
     useEffect(() => {
         let active = true;
@@ -110,6 +110,7 @@ export const ConnectionTab: React.FC<ConnectionTabProps> = ({
                     <div className="border-t border-theme-subtle/50 pt-4 mt-4">
                         <ReachPresetSelector
                             scope="wot"
+                            showHelpIcon={false}
                             protectAction={protectAction}
                             refreshTrigger={reachRefreshToken}
                             onChanged={() => setReachRefreshKey((k) => k + 1)}
@@ -122,13 +123,6 @@ export const ConnectionTab: React.FC<ConnectionTabProps> = ({
                             testId="settings-allow-inquiries-toggle"
                         />
                     </div>
-                    <Advanced>
-                        <ReachSyncExpertControls
-                            protectAction={protectAction}
-                            refreshTrigger={reachRefreshToken}
-                            onChanged={() => setReachRefreshKey((k) => k + 1)}
-                        />
-                    </Advanced>
                 </Card>
             </div>
         </div>

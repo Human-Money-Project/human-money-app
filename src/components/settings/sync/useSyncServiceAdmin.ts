@@ -22,14 +22,12 @@ import { isSyncListJsonUrl } from '../../../utils/syncUrl';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import type { SyncListConnectTarget } from './StarterSyncConfirmModal';
 import {
-    ChannelSettingsState,
     CONSUMER_SYNC_DRAFT_KEY,
     HOST_SYNC_DRAFT_KEY,
     HostQuotasState,
     isSafeExternalSyncUrl,
     SyncFeedback,
     SyncProbeResult,
-    buildChannelSettings,
     getSyncEndpointKey,
     mergeUnifiedSyncEntries,
     normalizeHostQuotas,
@@ -62,9 +60,6 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
     const [pendingSingleConnect, setPendingSingleConnect] = useState<FrontendPublicSyncInfo | null>(null);
     const { cooldownSeconds, isCoolingDown, checkAndTriggerCooldown } = useRateLimitCooldown();
 
-    const [channelSettings, setChannelSettings] = useState<ChannelSettingsState>(() =>
-        buildChannelSettings(config?.uiPreferences)
-    );
     const [isDeletingPublicDrop, setIsDeletingPublicDrop] = useState(false);
     const [isDeletingPublicAccount, setIsDeletingPublicAccount] = useState(false);
     const [deletePublicDropError, setDeletePublicDropError] = useState<string | null>(null);
@@ -123,9 +118,15 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         setHostQuotas(next);
     }, []);
 
+    const autoSyncEnabledRef = useRef(config?.securityPolicy.autoSyncEnabled ?? true);
+    if (config) {
+        autoSyncEnabledRef.current = config.securityPolicy.autoSyncEnabled ?? true;
+    }
+    const onConfigUpdatedRef = useRef(onConfigUpdated);
+    onConfigUpdatedRef.current = onConfigUpdated;
+
     useEffect(() => {
         if (!config) return;
-        setChannelSettings(buildChannelSettings(config.uiPreferences));
         if (Array.isArray(config.securityPolicy.publicSyncs)) {
             setConfiguredPublicDrops(config.securityPolicy.publicSyncs);
         }
@@ -185,8 +186,25 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
             } else if (!hasPublicSyncsRef.current) {
                 setConfiguredPublicDrops([]);
             }
+            if (freshConfig) {
+                const prevAutoSync = autoSyncEnabledRef.current;
+                const nextAutoSync = freshConfig.securityPolicy.autoSyncEnabled ?? true;
+                autoSyncEnabledRef.current = nextAutoSync;
+                onConfigUpdatedRef.current?.(freshConfig);
+                if (!prevAutoSync && nextAutoSync) {
+                    setFeedback({
+                        type: 'info',
+                        message: t(
+                            'settings.autoSyncReEnabledNotice',
+                            'Automatischer Abgleich wurde wieder aktiviert.',
+                        ),
+                    });
+                }
+            }
 
-            if (allowMountProbe || discList.some((d) => d.status === 'unverified')) {
+            const isAutoSyncOn =
+                freshConfig?.securityPolicy.autoSyncEnabled ?? autoSyncEnabledRef.current;
+            if (isAutoSyncOn && (allowMountProbe || discList.some((d) => d.status === 'unverified'))) {
                 runCoordinatedContactProbe(seq);
             }
         } catch {
@@ -196,7 +214,7 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
                 setIsLoading(false);
             }
         }
-    }, [runCoordinatedContactProbe]);
+    }, [runCoordinatedContactProbe, t]);
 
     useEffect(() => {
         void loadData(true);
@@ -246,50 +264,24 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         return fresh;
     };
 
-    const updateChannelSetting = async <K extends keyof ChannelSettingsState>(
-        key: K,
-        value: ChannelSettingsState[K]
-    ) => {
-        let prevValue: ChannelSettingsState[K] | undefined;
-        setChannelSettings((prev) => {
-            prevValue = prev[key];
-            return { ...prev, [key]: value };
-        });
-        let executed = false;
-        try {
-            const updatedUi = await protectAction(async (pwd) => {
-                executed = true;
-                return await settingsService.patchUiPreferences(
-                    { [key]: value },
-                    pwd || undefined,
-                );
-            });
-            if (!mountedRef.current) return;
-            if (!executed) {
-                if (prevValue !== undefined) {
-                    setChannelSettings((prev) => ({ ...prev, [key]: prevValue! }));
-                }
-                return;
-            }
-            if (updatedUi && config) {
-                onConfigUpdated?.({ ...config, uiPreferences: updatedUi });
-            }
-            notifySyncStatusUpdated();
-        } catch (err) {
-            if (!mountedRef.current) return;
-            if (prevValue !== undefined) {
-                setChannelSettings((prev) => ({ ...prev, [key]: prevValue! }));
-            }
-            setFeedback({ type: 'error', message: translateError(err, t) });
-        }
-    };
-
     const refreshPublicSyncSettings = async () => {
         const freshConfig = await settingsService.getConfig();
         if (freshConfig.securityPolicy.publicSyncs) {
             setConfiguredPublicDrops(freshConfig.securityPolicy.publicSyncs);
         }
+        const prevAutoSync = autoSyncEnabledRef.current;
+        const nextAutoSync = freshConfig.securityPolicy.autoSyncEnabled ?? true;
+        autoSyncEnabledRef.current = nextAutoSync;
         onConfigUpdated?.(freshConfig);
+        if (!prevAutoSync && nextAutoSync) {
+            setFeedback({
+                type: 'info',
+                message: t(
+                    'settings.autoSyncReEnabledNotice',
+                    'Automatischer Abgleich wurde wieder aktiviert.',
+                ),
+            });
+        }
         notifySyncStatusUpdated();
     };
 
@@ -825,7 +817,6 @@ export function useSyncServiceAdmin({ config, onConfigUpdated }: UseSyncServiceA
         inputUrl, setInputUrl, isProbing, isProbingContacts, probeResult,
         pendingListConnect, setPendingListConnect, pendingSingleConnect, setPendingSingleConnect, handleStarterOrListConnected,
         cooldownSeconds, isCoolingDown,
-        channelSettings, updateChannelSetting,
         isDeletingPublicDrop, isDeletingPublicAccount, deletePublicDropError, clearDeletePublicDropError: () => setDeletePublicDropError(null),
         checkingPublicUrl,
         adminStatus, setAdminStatus,

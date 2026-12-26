@@ -7,9 +7,6 @@ pub struct ReachPresetDto {
     pub card_max_hops: u8,
     #[serde(default)]
     pub card_published: bool,
-    pub share_min_level: u8,
-    pub media_auto_load_max_hops: u8,
-    pub wot_share_via_sync: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

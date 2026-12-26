@@ -20,15 +20,7 @@ vi.mock('../../../../services/postService', () => ({
     },
 }));
 
-const defaultChannels = {
-    postAcceptFromContacts: true,
-    marketSyncEnabled: true,
-    wotShareViaSync: true,
-    shareMinLevel: 1,
-    marketPollWifiOnly: false,
-};
-
-describe('SyncChannelPanel (§6.2 Simple vs Expert Mailbox Controls)', () => {
+describe('SyncChannelPanel (Receive & Spam Protection)', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.mocked(settingsService.getConfig).mockResolvedValue({
@@ -39,10 +31,7 @@ describe('SyncChannelPanel (§6.2 Simple vs Expert Mailbox Controls)', () => {
                 maxStoredCards: 200,
                 marketSendCardOnPayment: false,
                 marketSyncEnabled: true,
-                shareMinLevel: 1,
                 marketPollWifiOnly: false,
-                wotShareViaSync: true,
-                postAcceptFromContacts: true,
                 mediaAutoLoadMaxHops: 1,
                 postPaymentIntakePolicy: 'standard',
             },
@@ -50,6 +39,7 @@ describe('SyncChannelPanel (§6.2 Simple vs Expert Mailbox Controls)', () => {
                 sessionTimeoutSeconds: 900,
                 privacyDefault: 'ask',
                 devModeUnlocked: false,
+                autoSyncEnabled: true,
                 autoBackupEnabled: false,
                 syncBackupEnabled: true,
                 marketSelectedSyncs: [],
@@ -77,10 +67,7 @@ describe('SyncChannelPanel (§6.2 Simple vs Expert Mailbox Controls)', () => {
             maxStoredCards: 200,
             marketSendCardOnPayment: false,
             marketSyncEnabled: true,
-            shareMinLevel: 1,
             marketPollWifiOnly: false,
-            wotShareViaSync: true,
-            postAcceptFromContacts: true,
             mediaAutoLoadMaxHops: 1,
             postPaymentIntakePolicy: patch.postPaymentIntakePolicy ?? 'standard',
         }));
@@ -92,25 +79,31 @@ describe('SyncChannelPanel (§6.2 Simple vs Expert Mailbox Controls)', () => {
         });
     });
 
-    it('keeps intake policy, muted senders, and emergency QR reset hidden in simple mode', () => {
+    it('hides muted senders section completely when list is empty and shows receive protection title', async () => {
+        vi.mocked(postService.getPostInboxSummary).mockResolvedValue({
+            pendingSignRequests: [],
+            pendingWotHandshakes: [],
+            messageThreads: [],
+            unacknowledgedPayments: [],
+            mutedPostSenders: [],
+            postOpenTokenCreatedAt: null,
+            postOpenTokenLastRotatedAt: null,
+        });
         render(
-            <UiModeProvider initialMode="simple">
-                <SyncChannelPanel
-                    channelSettings={defaultChannels}
-                    onChannelSettingChange={vi.fn()}
-                />
+            <UiModeProvider initialMode="expert">
+                <SyncChannelPanel />
             </UiModeProvider>,
         );
-        expect(screen.queryByTestId('sync-channel-expert-mailbox')).not.toBeInTheDocument();
+        expect(await screen.findByTestId('post-intake-policy-toggle')).toBeInTheDocument();
+        expect(screen.queryByTestId('muted-post-senders-list')).not.toBeInTheDocument();
+        expect(screen.queryByText(/stummgeschaltete absender|muted senders/i)).not.toBeInTheDocument();
+        expect(screen.getByText(/empfang & spam-schutz|receiving & spam protection/i)).toBeInTheDocument();
     });
 
     it('keeps emergency QR reset collapsed without legacy salt/grace controls and requires modal confirmation', async () => {
         render(
             <UiModeProvider initialMode="expert">
-                <SyncChannelPanel
-                    channelSettings={defaultChannels}
-                    onChannelSettingChange={vi.fn()}
-                />
+                <SyncChannelPanel />
             </UiModeProvider>,
         );
 
@@ -177,10 +170,7 @@ describe('SyncChannelPanel (§6.2 Simple vs Expert Mailbox Controls)', () => {
 
         render(
             <UiModeProvider initialMode="expert">
-                <SyncChannelPanel
-                    channelSettings={defaultChannels}
-                    onChannelSettingChange={vi.fn()}
-                />
+                <SyncChannelPanel />
             </UiModeProvider>,
         );
 
@@ -209,10 +199,7 @@ describe('SyncChannelPanel (§6.2 Simple vs Expert Mailbox Controls)', () => {
 
         render(
             <UiModeProvider initialMode="expert">
-                <SyncChannelPanel
-                    channelSettings={defaultChannels}
-                    onChannelSettingChange={vi.fn()}
-                />
+                <SyncChannelPanel />
             </UiModeProvider>,
         );
 
@@ -239,10 +226,7 @@ describe('SyncChannelPanel (§6.2 Simple vs Expert Mailbox Controls)', () => {
 
         render(
             <UiModeProvider initialMode="expert">
-                <SyncChannelPanel
-                    channelSettings={defaultChannels}
-                    onChannelSettingChange={vi.fn()}
-                />
+                <SyncChannelPanel />
             </UiModeProvider>,
         );
 
@@ -272,10 +256,7 @@ describe('SyncChannelPanel (§6.2 Simple vs Expert Mailbox Controls)', () => {
 
         render(
             <UiModeProvider initialMode="expert">
-                <SyncChannelPanel
-                    channelSettings={defaultChannels}
-                    onChannelSettingChange={vi.fn()}
-                />
+                <SyncChannelPanel />
             </UiModeProvider>,
         );
 

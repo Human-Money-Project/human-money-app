@@ -988,30 +988,13 @@ impl AppState {
         prefs: UiPreferences,
         password: Option<&str>,
     ) -> Result<(), AppFacadeError> {
-        let prev_min = match self
-            .cache_ui_preferences()
-            .as_ref()
-            .map(|p| p.share_min_level)
-        {
-            Some(v) => Some(v),
-            None => {
-                load_store_opt(service, STORE_UI_PREFERENCES, password)?.map(|p| p.share_min_level)
-            }
-        };
-        let new_min = prefs.share_min_level;
         self.save_store(
             service,
             |c| &mut c.ui_preferences,
             STORE_UI_PREFERENCES,
             prefs,
             password,
-        )?;
-        if prev_min.is_some_and(|prev| new_min > prev) {
-            crate::services::market_service::bump_own_card_version_for_eviction(
-                self, service, password,
-            );
-        }
-        Ok(())
+        )
     }
 
     pub fn mutate_ui_preferences(

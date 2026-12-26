@@ -122,16 +122,14 @@ describe('SyncServiceSettingsCard Component', () => {
             maxStoredCards: 2000,
             marketSendCardOnPayment: false,
             marketSyncEnabled: true,
-            shareMinLevel: 1,
             marketPollWifiOnly: false,
-            wotShareViaSync: true,
-            postAcceptFromContacts: true,
             mediaAutoLoadMaxHops: 2,
         },
         securityPolicy: {
             sessionTimeoutSeconds: 300,
             privacyDefault: 'public',
             devModeUnlocked: false,
+            autoSyncEnabled: true,
             autoBackupEnabled: true,
             syncBackupEnabled: true,
             backupSyncFolder: null,
@@ -159,7 +157,7 @@ describe('SyncServiceSettingsCard Component', () => {
         }));
     });
 
-    it('renders card header and default connected tab with channel toggles', async () => {
+    it('renders card header with help icon, prominent starter button when empty, and no removed channel toggles', async () => {
         render(
             <UiModeProvider initialMode="expert">
                 <SyncServiceSettingsCard
@@ -170,41 +168,48 @@ describe('SyncServiceSettingsCard Component', () => {
         );
 
         expect(screen.getByText(/^(Online-Postfach|Postbox)$/i)).toBeInTheDocument();
-        expect(screen.getByText(/^(Online-Postfach|Postbox)$/i)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /^(Das Online-Postfach|The Online Postbox|The Postbox|Online-Postfach|Postbox)$/i })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Mehr erfahren|Learn more/i })).not.toBeInTheDocument();
+        expect(screen.getByTestId('starter-postbox-onboarding-box')).toBeInTheDocument();
+        expect(screen.getByTestId('connect-starter-sync-btn')).toBeInTheDocument();
+        expect(screen.queryByTestId('unified-sync-priority-list')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('probe-contact-syncs-btn')).not.toBeInTheDocument();
+
         const tablist = screen.getByRole('tablist');
         expect(tablist).toHaveClass('flex-wrap', 'w-full');
         expect(screen.getByTestId('sync-tab-connected')).toHaveTextContent(/^(Verbunden|Connected)$/i);
         expect(screen.getByTestId('sync-tab-host')).toHaveTextContent(/^(Eigenes Postfach|Own Postbox)$/i);
 
-        // Check channel labels (Allow Backups duplicate removed in APP-UX-09 P6)
-        expect(screen.getByText(/Postfach aktivieren|Enable Digital Postbox/i)).toBeInTheDocument();
-        expect(screen.getByText(/Marktplatz.*synchronisieren|marketplace/i)).toBeInTheDocument();
-        expect(screen.getAllByText(/Vertrauens(liste|einstufungen).*teilen|web of trust|trust ratings/i).length).toBeGreaterThan(0);
-        expect(screen.queryByText(/Backups erlauben|Cloud-Sicherung nutzen|Allow Backups|Use Cloud Backup/i)).not.toBeInTheDocument();
+        // Removed channel toggles must stay gone; Receive & Spam Protection remains
+        expect(screen.queryByText(/Postfach aktivieren|Enable Digital Postbox/i)).not.toBeInTheDocument();
+        expect(screen.queryByText(/Marktplatz.*synchronisieren|Sync marketplace/i)).not.toBeInTheDocument();
+        expect(screen.queryByText(/Vertrauens(liste|einstufungen).*teilen|Share trust ratings/i)).not.toBeInTheDocument();
+        expect(screen.getByText(/Empfang & Spam-Schutz|Receiving & spam protection/i)).toBeInTheDocument();
     });
 
-    it('toggles channel switch and calls settingsService.patchUiPreferences', async () => {
+    it('re-enables autoSyncEnabled notice when refreshed config flips autoSyncEnabled false -> true', async () => {
+        const offCfg = createDefaultConfig();
+        offCfg.securityPolicy.autoSyncEnabled = false;
+        const onCfg = createDefaultConfig();
+        onCfg.securityPolicy.autoSyncEnabled = true;
         const onUpdated = vi.fn();
+
+        vi.mocked(settingsService.getConfig).mockResolvedValueOnce(onCfg);
+
         render(
             <UiModeProvider initialMode="expert">
                 <SyncServiceSettingsCard
-                    config={createDefaultConfig()}
+                    config={offCfg}
                     onConfigUpdated={onUpdated}
                 />
             </UiModeProvider>
         );
 
-        const mailboxToggle = screen.getByLabelText(/Postfach aktivieren|postbox/i);
-        expect(mailboxToggle).toBeChecked();
-
-        fireEvent.click(mailboxToggle);
-
         await waitFor(() => {
-            expect(settingsService.patchUiPreferences).toHaveBeenCalledWith(
-                { postAcceptFromContacts: false },
-                'mock-wallet-pw'
-            );
-            expect(onUpdated).toHaveBeenCalled();
+            expect(onUpdated).toHaveBeenCalledWith(onCfg);
+            expect(
+                screen.getByText(/Automatischer Abgleich wurde wieder aktiviert|Automatic sync has been turned back on/i)
+            ).toBeInTheDocument();
         });
     });
 
@@ -951,33 +956,49 @@ describe('SyncServiceSettingsCard Component', () => {
         });
     });
 
-    it('reverts channel toggle and renders error feedback when patchUiPreferences rejects', async () => {
-        vi.mocked(settingsService.patchUiPreferences).mockRejectedValueOnce({
-            code: 'error.auth.sessionTimeout',
-            message: 'raw session error',
+    it('shows priority title and description only once 2+ postboxes are connected', async () => {
+        const cfg = createDefaultConfig();
+        const mkDrop = (url: string, label: string): FrontendDiscoveredSync => ({
+            descriptor: {
+                writeUrl: url,
+                readUrl: url,
+                dropPub: `pub-${label}`,
+                status: 'active',
+            },
+            kind: 'contact',
+            sourceLabel: label,
+            isAuthorized: true,
+            isSelected: false,
+            isPaused: false,
+            status: 'active',
         });
 
-        render(
+        // With 1 postbox: list visible, no "& Priorität" / position description
+        vi.mocked(marketService.discoverAvailableSyncs).mockResolvedValue([
+            mkDrop('https://one.example/sync.php', 'One'),
+        ]);
+        const { unmount } = render(
             <UiModeProvider initialMode="expert">
-                <SyncServiceSettingsCard
-                    config={createDefaultConfig()}
-                    onConfigUpdated={vi.fn()}
-                />
+                <SyncServiceSettingsCard config={cfg} onConfigUpdated={vi.fn()} />
             </UiModeProvider>
         );
+        expect(await screen.findByTestId('unified-sync-priority-list')).toBeInTheDocument();
+        expect(screen.getByTestId('probe-contact-syncs-btn')).toBeInTheDocument();
+        expect(screen.queryByTestId('starter-postbox-onboarding-box')).not.toBeInTheDocument();
+        expect(screen.queryByText(/Position 1 & 2|positions 1 & 2/i)).not.toBeInTheDocument();
+        unmount();
 
-        const mailboxToggle = screen.getByLabelText(/Postfach aktivieren|postbox/i) as HTMLInputElement;
-        expect(mailboxToggle).toBeChecked();
-
-        fireEvent.click(mailboxToggle);
-
-        await waitFor(() => {
-            expect(mailboxToggle).toBeChecked();
-            expect(
-                screen.getByText('Session timed out. Please provide your password.')
-            ).toBeInTheDocument();
-        });
-        expect(screen.queryByText('raw session error')).not.toBeInTheDocument();
+        // With 2 postboxes: priority description shown
+        vi.mocked(marketService.discoverAvailableSyncs).mockResolvedValue([
+            mkDrop('https://one.example/sync.php', 'One'),
+            mkDrop('https://two.example/sync.php', 'Two'),
+        ]);
+        render(
+            <UiModeProvider initialMode="expert">
+                <SyncServiceSettingsCard config={cfg} onConfigUpdated={vi.fn()} />
+            </UiModeProvider>
+        );
+        expect(await screen.findByText(/Position 1 & 2|positions 1 & 2/i)).toBeInTheDocument();
     });
 
     it('renders unified priority badges, reorders entries, pauses #1, and resets custom priority', async () => {
@@ -1639,7 +1660,22 @@ describe('SyncServiceSettingsCard Component', () => {
     it('renders host:port titleLabel, reports unreachable status on Jetzt pruefen, and broadcasts SYNC_STATUS_UPDATED_EVENT', async () => {
         const cfg = createDefaultConfig();
         vi.mocked(settingsService.getConfig).mockResolvedValue(cfg);
-        vi.mocked(marketService.discoverAvailableSyncs).mockResolvedValue([]);
+        vi.mocked(marketService.discoverAvailableSyncs).mockResolvedValue([
+            {
+                descriptor: {
+                    writeUrl: 'http://127.0.0.1:18081/sync.php',
+                    readUrl: 'http://127.0.0.1:18081/d',
+                    dropPub: 'c'.repeat(64),
+                    status: 'active',
+                    failCount: 0,
+                },
+                isAuthorized: true,
+                isSelected: true,
+                isPaused: false,
+                sourceLabel: 'Alice',
+                status: 'active',
+            },
+        ]);
 
         render(
             <UiModeProvider initialMode="simple">

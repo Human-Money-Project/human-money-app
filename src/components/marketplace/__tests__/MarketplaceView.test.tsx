@@ -249,16 +249,14 @@ describe('MarketplaceView Component', () => {
               maxStoredCards: 2000,
               marketSendCardOnPayment: false,
               marketSyncEnabled: true,
-              shareMinLevel: 1,
               marketPollWifiOnly: false,
-              wotShareViaSync: true,
-              postAcceptFromContacts: true,
               mediaAutoLoadMaxHops: 2,
             },
             securityPolicy: {
               sessionTimeoutSeconds: 600,
               privacyDefault: 'ask',
               devModeUnlocked: false,
+              autoSyncEnabled: true,
               autoBackupEnabled: true,
               syncBackupEnabled: true,
               backupSyncFolder: null,
@@ -584,16 +582,14 @@ describe('MarketplaceView Component', () => {
             maxStoredCards: 2000,
             marketSendCardOnPayment: false,
             marketSyncEnabled: true,
-            shareMinLevel: 1,
             marketPollWifiOnly: false,
-            wotShareViaSync: true,
-            postAcceptFromContacts: true,
             mediaAutoLoadMaxHops: 2,
           },
           securityPolicy: {
             sessionTimeoutSeconds: 600,
             privacyDefault: 'ask',
             devModeUnlocked: false,
+            autoSyncEnabled: true,
             autoBackupEnabled: true,
             syncBackupEnabled: true,
             backupSyncFolder: null,
@@ -613,9 +609,7 @@ describe('MarketplaceView Component', () => {
         return Promise.resolve({
           ownListMaxHops: 2,
           cardMaxHops: 2,
-          shareMinLevel: 1,
           mediaAutoLoadMaxHops: 2,
-          wotShareViaSync: true,
         });
       }
       return Promise.resolve({});
@@ -659,16 +653,14 @@ describe('MarketplaceView Component', () => {
             maxStoredCards: 2000,
             marketSendCardOnPayment: false,
             marketSyncEnabled: true,
-            shareMinLevel: 1,
             marketPollWifiOnly: false,
-            wotShareViaSync: true,
-            postAcceptFromContacts: true,
             mediaAutoLoadMaxHops: 2,
           },
           securityPolicy: {
             sessionTimeoutSeconds: 600,
             privacyDefault: 'ask',
             devModeUnlocked: false,
+            autoSyncEnabled: true,
             autoBackupEnabled: true,
             syncBackupEnabled: true,
             backupSyncFolder: null,
@@ -688,9 +680,7 @@ describe('MarketplaceView Component', () => {
         return Promise.resolve({
           ownListMaxHops: 2,
           cardMaxHops: 2,
-          shareMinLevel: 1,
           mediaAutoLoadMaxHops: 2,
-          wotShareViaSync: true,
         });
       }
       if (cmd === 'patch_ui_preferences') return Promise.resolve({});
@@ -1139,9 +1129,7 @@ describe('MarketplaceView Component', () => {
         return Promise.resolve({
           ownListMaxHops: 2,
           cardMaxHops: 2,
-          shareMinLevel: 1,
           mediaAutoLoadMaxHops: 2,
-          wotShareViaSync: true,
         });
       }
       return baseImpl(cmd, args);
@@ -1228,10 +1216,7 @@ describe('MarketplaceView Component', () => {
             maxStoredCards: 2000,
             marketSendCardOnPayment: false,
             marketSyncEnabled: true,
-            shareMinLevel: 1,
             marketPollWifiOnly: false,
-            wotShareViaSync: true,
-            postAcceptFromContacts: true,
             mediaAutoLoadMaxHops: 2,
             mutedMarketDids: currentMutedDids,
           },
@@ -1239,6 +1224,7 @@ describe('MarketplaceView Component', () => {
             sessionTimeoutSeconds: 900,
             privacyDefault: 'ask',
             devModeUnlocked: false,
+            autoSyncEnabled: true,
             autoBackupEnabled: false,
             syncBackupEnabled: false,
             marketSelectedSyncs: [],
@@ -1262,10 +1248,7 @@ describe('MarketplaceView Component', () => {
           maxStoredCards: 2000,
           marketSendCardOnPayment: false,
           marketSyncEnabled: true,
-          shareMinLevel: 1,
           marketPollWifiOnly: false,
-          wotShareViaSync: true,
-          postAcceptFromContacts: true,
           mediaAutoLoadMaxHops: 2,
           mutedMarketDids: currentMutedDids,
         });
@@ -1352,9 +1335,7 @@ describe('MarketplaceView Component', () => {
         return Promise.resolve({
           ownListMaxHops: 1,
           cardMaxHops: 3,
-          shareMinLevel: 1,
           mediaAutoLoadMaxHops: 2,
-          wotShareViaSync: true,
         });
       }
       return baseImpl(cmd, args);
@@ -1373,36 +1354,60 @@ describe('MarketplaceView Component', () => {
     expect(screen.queryByTestId('reach-open-sync-settings-link')).not.toBeInTheDocument();
   });
 
-  it('shows WoT-sync-disabled mismatch hint with sync settings link when cardMaxHops=3, ownListMaxHops=2, wotShareViaSync=false', async () => {
-    mockNavigateToSettingsSection.mockClear();
+  it('renders market sync toggle and expert foreign listing images select inside MarketplaceOptionsPanel', async () => {
     const baseImpl = (invoke as Mock).getMockImplementation()!;
     (invoke as Mock).mockImplementation((cmd: string, args?: unknown) => {
       if (cmd === 'get_reach_preset') {
         return Promise.resolve({
           ownListMaxHops: 2,
           cardMaxHops: 3,
-          shareMinLevel: 1,
-          mediaAutoLoadMaxHops: 2,
-          wotShareViaSync: false,
+        });
+      }
+      if (cmd === 'patch_ui_preferences') {
+        return Promise.resolve({
+          uiMode: 'expert',
+          balanceViewMode: 'spendable',
+          marketShowUnknown: true,
+          maxStoredCards: 2000,
+          marketSendCardOnPayment: false,
+          marketSyncEnabled: false,
+          marketPollWifiOnly: false,
+          mediaAutoLoadMaxHops: 1,
         });
       }
       return baseImpl(cmd, args);
     });
 
     render(
-      <UiModeProvider initialMode="simple">
+      <UiModeProvider initialMode="expert">
         <MarketplaceView />
       </UiModeProvider>
     );
 
     fireEvent.click(await screen.findByTestId('page-header-more-actions'));
     fireEvent.click(await screen.findByTestId('toggle-marketplace-options-button'));
-    const hint = await screen.findByTestId('reach-marketplace-wot-hint');
-    expect(hint).toHaveTextContent(/Sync-Einstellungen deaktiviert|turned off in your sync settings/i);
 
-    const linkBtn = screen.getByTestId('reach-open-sync-settings-link');
-    fireEvent.click(linkBtn);
-    expect(mockNavigateToSettingsSection).toHaveBeenCalledWith('sync');
+    expect(screen.queryByTestId('reach-marketplace-wot-hint')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('reach-open-sync-settings-link')).not.toBeInTheDocument();
+
+    const marketSyncToggle = await screen.findByTestId('market-sync-enabled-toggle');
+    fireEvent.click(marketSyncToggle);
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('patch_ui_preferences', {
+        patch: { marketSyncEnabled: false },
+        password: undefined,
+      });
+    });
+
+    const inboundSection = screen.getByTestId('marketplace-options-inbound-section');
+    const mediaSelect = within(inboundSection).getByTestId('media-auto-load-select');
+    fireEvent.change(mediaSelect, { target: { value: '1' } });
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('patch_ui_preferences', {
+        patch: { mediaAutoLoadMaxHops: 1 },
+        password: undefined,
+      });
+    });
   });
 
   it('hides mismatch hint when cardMaxHops=3 and ownListMaxHops=2 with wotShareViaSync=true', async () => {
@@ -1412,9 +1417,7 @@ describe('MarketplaceView Component', () => {
         return Promise.resolve({
           ownListMaxHops: 2,
           cardMaxHops: 3,
-          shareMinLevel: 1,
           mediaAutoLoadMaxHops: 2,
-          wotShareViaSync: true,
         });
       }
       return baseImpl(cmd, args);
@@ -1440,9 +1443,7 @@ describe('MarketplaceView Component', () => {
         return Promise.resolve({
           ownListMaxHops: 1,
           cardMaxHops: cardHops,
-          shareMinLevel: 1,
           mediaAutoLoadMaxHops: 2,
-          wotShareViaSync: true,
         });
       }
       if (cmd === 'set_card_max_hops') {

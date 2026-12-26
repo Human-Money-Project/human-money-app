@@ -120,16 +120,14 @@ describe('BackupSettingsCard', () => {
             maxStoredCards: 2000,
             marketSendCardOnPayment: false,
             marketSyncEnabled: true,
-            shareMinLevel: 1,
             marketPollWifiOnly: false,
-            wotShareViaSync: true,
-            postAcceptFromContacts: true,
             mediaAutoLoadMaxHops: 2,
         },
         securityPolicy: {
             sessionTimeoutSeconds: 300,
             privacyDefault: 'public',
             devModeUnlocked: false,
+            autoSyncEnabled: true,
             autoBackupEnabled: true,
             syncBackupEnabled: true,
             backupSyncFolder: null,
@@ -1168,5 +1166,47 @@ describe('BackupSettingsCard', () => {
         } finally {
             window.removeEventListener('humoco:backup-updated', eventListener);
         }
+    });
+
+    it('falls back to local folder backup and explains pause when autoSyncEnabled is false', async () => {
+        const cfg = createDefaultConfig();
+        cfg.securityPolicy.autoSyncEnabled = false;
+        cfg.securityPolicy.syncBackupEnabled = true;
+        cfg.securityPolicy.backupSyncFolder = '/tmp/backup';
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue({
+            status: 'ok',
+            backupMode: 'localFolder',
+            hasUnsavedChanges: true,
+            lastBackupAt: '2026-12-26T10:00:00Z',
+            backupDirty: false,
+            syncFolder: '/tmp/backup',
+            changedBlobs: 1,
+            syncBackupEnabled: true,
+            lastSyncBackupAt: null,
+            hasAuthorizedSyncBackupTarget: true,
+        });
+        vi.mocked(backupService.syncBackupFolder).mockResolvedValue({
+            totalBlobs: 4,
+            changedBlobs: 1,
+            deletedBlobs: 0,
+            uploadBytes: 128,
+            timestamp: '2026-12-26T10:05:00Z',
+            destinationPath: '/tmp/backup',
+            customStandardCount: 0,
+        });
+
+        renderCard(cfg, vi.fn(), 'simple', false);
+
+        const notice = await screen.findByTestId('backup-paused-by-auto-sync-notice');
+        expect(notice).toBeInTheDocument();
+
+        const primaryBtn = screen.getByTestId('backup-now-button');
+        expect(primaryBtn).toHaveTextContent(/Sync Folder Now|Ordner jetzt sichern/i);
+        fireEvent.click(primaryBtn);
+
+        await waitFor(() => {
+            expect(backupService.syncBackupFolder).toHaveBeenCalledTimes(1);
+        });
+        expect(backupService.syncBackup).not.toHaveBeenCalled();
     });
 });

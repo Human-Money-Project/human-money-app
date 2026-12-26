@@ -2,8 +2,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, KeyRound, Shield, X } from 'lucide-react';
-import { ChannelSettingsState } from './syncHelpers';
-import { Advanced } from '../../ui/Advanced';
 import { Button } from '../../ui/Button';
 import { ConfirmationModal } from '../../ui/ConfirmationModal';
 import { Disclosure } from '../../ui/Disclosure';
@@ -18,21 +16,10 @@ import { translateError } from '../../../utils/errorHelper';
 const ROTATION_COOLDOWN_SECS = 600;
 const RECENT_ROTATION_WARN_SECS = 30 * 86400;
 
-export interface SyncChannelPanelProps {
-    channelSettings: ChannelSettingsState;
-    onChannelSettingChange: <K extends keyof ChannelSettingsState>(
-        key: K,
-        value: ChannelSettingsState[K]
-    ) => void;
-}
-
 /**
- * Renders per-channel sync preference toggles without duplicating top-level revocation, reach, or WiFi controls.
+ * Renders receive-protection & spam controls for incoming postbox payments (Expert mode).
  */
-export const SyncChannelPanel: React.FC<SyncChannelPanelProps> = ({
-    channelSettings,
-    onChannelSettingChange,
-}) => {
+export const SyncChannelPanel: React.FC = () => {
     const { t, i18n } = useTranslation();
     const session = useOptionalSession();
     const protectAction =
@@ -237,64 +224,17 @@ export const SyncChannelPanel: React.FC<SyncChannelPanelProps> = ({
         }
     };
 
-    const primaryChannels: Array<{
-        key: 'postAcceptFromContacts' | 'marketSyncEnabled' | 'wotShareViaSync';
-        label: string;
-        desc: string;
-    }> = [
-        {
-            key: 'postAcceptFromContacts',
-            label: t('settings.syncChannelPostLabel'),
-            desc: t('settings.syncChannelPostDesc'),
-        },
-        {
-            key: 'marketSyncEnabled',
-            label: t('settings.syncChannelMarketLabel'),
-            desc: t('settings.syncChannelMarketDesc'),
-        },
-        {
-            key: 'wotShareViaSync',
-            label: t('settings.syncChannelWotLabel'),
-            desc: t('settings.syncChannelWotDesc'),
-        },
-    ];
-
     return (
         <div className="p-4 bg-bg-app rounded-2xl border border-theme-subtle space-y-3">
             <h4 className="text-xs font-bold text-theme-secondary uppercase tracking-wider">
-                {t('settings.syncChannelsTitle')}
+                {t('settings.syncReceiveProtectionTitle', 'Empfang & Spam-Schutz')}
             </h4>
 
-            <div className="space-y-2.5 pt-1">
-                {primaryChannels.map((ch, idx) => (
-                    <label
-                        key={ch.key}
-                        className={`flex items-start gap-3 cursor-pointer group ${
-                            idx > 0 ? 'pt-1 border-t border-theme-subtle/50' : ''
-                        }`}
-                    >
-                        <input
-                            type="checkbox"
-                            checked={channelSettings[ch.key]}
-                            onChange={(e) => onChannelSettingChange(ch.key, e.target.checked)}
-                            className="mt-0.5 shrink-0 rounded border-theme-subtle text-theme-primary focus:ring-theme-primary"
-                        />
-                        <div>
-                            <span className="text-xs font-bold text-theme-primary group-hover:text-theme-accent">
-                                {ch.label}
-                            </span>
-                            <p className="text-[11px] text-theme-light mt-0.5">{ch.desc}</p>
-                        </div>
-                    </label>
-                ))}
-            </div>
-
-            <Advanced>
-                <div
-                    data-testid="sync-channel-expert-mailbox"
-                    className="pt-3 mt-2 border-t border-theme-subtle/70 space-y-3.5"
-                >
-                    <label className="flex items-start gap-3 cursor-pointer group">
+            <div
+                data-testid="sync-channel-expert-mailbox"
+                className="pt-1 space-y-3.5"
+            >
+                <label className="flex items-start gap-3 cursor-pointer group">
                         <input
                             type="checkbox"
                             data-testid="post-intake-policy-toggle"
@@ -325,15 +265,11 @@ export const SyncChannelPanel: React.FC<SyncChannelPanelProps> = ({
                         </div>
                     </label>
 
-                    <div className="pt-2 border-t border-theme-subtle/50 space-y-2">
-                        <h5 className="text-[11px] font-bold text-theme-secondary uppercase tracking-wider">
-                            {t('settings.mutedSenders.title', 'Stummgeschaltete Absender')} ({mutedSenders.length})
-                        </h5>
-                        {mutedSenders.length === 0 ? (
-                            <p className="text-[11px] text-theme-light">
-                                {t('settings.mutedSenders.empty', 'Aktuell sind keine Absender stummgeschaltet.')}
-                            </p>
-                        ) : (
+                    {mutedSenders.length > 0 && (
+                        <div className="pt-2 border-t border-theme-subtle/50 space-y-2">
+                            <h5 className="text-[11px] font-bold text-theme-secondary uppercase tracking-wider">
+                                {t('settings.mutedSenders.title', 'Stummgeschaltete Absender')} ({mutedSenders.length})
+                            </h5>
                             <div className="space-y-1.5" data-testid="muted-post-senders-list">
                                 {mutedSenders.map((did) => (
                                     <div
@@ -356,8 +292,8 @@ export const SyncChannelPanel: React.FC<SyncChannelPanelProps> = ({
                                     </div>
                                 ))}
                             </div>
-                        )}
-                    </div>
+                        </div>
+                    )}
 
                     <div className="pt-2 border-t border-theme-subtle/50 space-y-2">
                         <Disclosure
@@ -471,8 +407,7 @@ export const SyncChannelPanel: React.FC<SyncChannelPanelProps> = ({
                             </p>
                         )}
                     </div>
-                </div>
-            </Advanced>
+            </div>
 
             <ConfirmationModal
                 isOpen={confirmOpen}

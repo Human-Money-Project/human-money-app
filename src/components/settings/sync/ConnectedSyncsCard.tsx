@@ -30,7 +30,6 @@ import { copyToClipboard } from '../../../utils/clipboard';
 import { translateError } from '../../../utils/errorHelper';
 import { Button } from '../../ui/Button';
 import { Input } from '../../ui/Input';
-import { InfoHint } from '../../ui/InfoHint';
 import { Advanced } from '../../ui/Advanced';
 import { ConfirmationModal } from '../../ui/ConfirmationModal';
 import { QrScannerModal } from '../../ui/QrScannerModal';
@@ -38,7 +37,6 @@ import { SyncChannelPanel } from './SyncChannelPanel';
 import { SyncShareModal } from './SyncShareModal';
 import { StarterSyncConfirmModal, type SyncListConnectTarget } from './StarterSyncConfirmModal';
 import {
-    ChannelSettingsState,
     SyncFeedback,
     SyncProbeResult,
     formatAuthorizedChannels,
@@ -60,11 +58,6 @@ export interface ConnectedSyncsCardProps {
     probeResult: SyncProbeResult | null;
     cooldownSeconds: number;
     isCoolingDown: boolean;
-    channelSettings: ChannelSettingsState;
-    onChannelSettingChange: <K extends keyof ChannelSettingsState>(
-        key: K,
-        value: ChannelSettingsState[K]
-    ) => void;
     onProbeAndAdd: () => void;
     onProbeContactSyncs: () => void;
     onToggleDiscoveredDrop?: (drop: FrontendDiscoveredSync) => void;
@@ -107,8 +100,6 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
     probeResult,
     cooldownSeconds,
     isCoolingDown,
-    channelSettings,
-    onChannelSettingChange,
     onProbeAndAdd,
     onProbeContactSyncs,
     onToggleDiscoveredDrop,
@@ -242,95 +233,147 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
         return null;
     };
 
+    const hasNoPostbox = unifiedList.length === 0;
+    const hasMultiplePostboxes = unifiedList.length >= 2;
+    const hasInputUrl = inputUrl.trim().length > 0;
+
+    const urlInputSection = (
+        <div className="flex flex-col gap-2">
+            <div className="flex flex-col sm:flex-row gap-2">
+                <div className="flex items-center gap-2 flex-1 min-w-0">
+                    <Input
+                        value={inputUrl}
+                        onChange={(e) => onInputUrlChange(e.target.value)}
+                        placeholder={t('settings.syncAddPlaceholder')}
+                        className="text-xs flex-1 min-w-0 font-mono"
+                        onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                                e.preventDefault();
+                                onProbeAndAdd();
+                            }
+                        }}
+                    />
+                    <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setIsQrScannerOpen(true)}
+                        title={t('settings.syncScanQrBtn', 'QR-Code scannen')}
+                        aria-label={t('settings.syncScanQrBtn', 'QR-Code scannen')}
+                        data-testid="sync-scan-qr-btn"
+                        className="shrink-0 px-2.5"
+                    >
+                        <QrCode size={15} />
+                    </Button>
+                </div>
+                <Button
+                    type="button"
+                    variant={hasNoPostbox && !hasInputUrl ? 'outline' : 'primary'}
+                    size="sm"
+                    onClick={onProbeAndAdd}
+                    disabled={isProbing || !hasInputUrl || isCoolingDown}
+                    className="gap-1.5 shrink-0"
+                >
+                    <RefreshCw size={13} className={isProbing ? 'animate-spin' : ''} />
+                    <span>
+                        {isCoolingDown
+                            ? t('settings.syncRateLimitWait', { seconds: cooldownSeconds })
+                            : isProbing
+                            ? t('common.testing')
+                            : t('settings.syncAddBtn')}
+                    </span>
+                </Button>
+            </div>
+
+            {hasInputUrl && (
+                <div className="flex items-center gap-1.5 text-[11px] text-theme-light pl-1">
+                    <span className="font-semibold text-theme-secondary">{t('settings.syncDetectedUrl')}</span>
+                    <span className="font-mono text-theme-primary bg-bg-app px-2 py-0.5 rounded-lg border border-theme-subtle break-all">
+                        {normalizeSyncUrlInput(inputUrl)}
+                    </span>
+                </div>
+            )}
+        </div>
+    );
+
     return (
         <div className="space-y-6 animate-in fade-in duration-200">
-            <InfoHint topic="connection" />
-
-            {/* Manual Sync URL Input */}
-            <div className="p-4 bg-white rounded-2xl border border-theme-subtle shadow-xs space-y-3">
-                <div>
-                    <h4 className="text-xs font-bold text-theme-secondary uppercase tracking-wider">
-                        {t('settings.syncAddTitle')}
-                    </h4>
-                    <p className="text-[11px] text-theme-light mt-0.5">{t('settings.syncAddDesc')}</p>
-                </div>
-
-                <div className="flex flex-col gap-2">
-                    <div className="flex flex-col sm:flex-row gap-2">
-                        <div className="flex items-center gap-2 flex-1 min-w-0">
-                            <Input
-                                value={inputUrl}
-                                onChange={(e) => onInputUrlChange(e.target.value)}
-                                placeholder={t('settings.syncAddPlaceholder')}
-                                className="text-xs flex-1 min-w-0 font-mono"
-                                onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                        e.preventDefault();
-                                        onProbeAndAdd();
-                                    }
-                                }}
-                            />
+            {/* Add Postbox Card: State A (no postbox yet) vs State B (>= 1 postbox) */}
+            <div className="p-4 bg-white rounded-2xl border border-theme-subtle shadow-xs space-y-4">
+                {hasNoPostbox ? (
+                    <>
+                        <div className="space-y-2.5" data-testid="starter-postbox-onboarding-box">
+                            <div>
+                                <h4 className="text-xs font-bold text-theme-secondary uppercase tracking-wider">
+                                    {t('settings.syncStarterRecommendedTitle', 'Empfohlen für den Einstieg')}
+                                </h4>
+                                <p className="text-xs text-theme-light mt-1 leading-relaxed">
+                                    {t(
+                                        'settings.syncStarterRecommendedDesc',
+                                        'Noch keine eigene Adresse? Starte sofort mit einem kostenlosen öffentlichen Starthilfe-Postfach.',
+                                    )}
+                                </p>
+                            </div>
                             <Button
                                 type="button"
-                                variant="outline"
-                                size="sm"
-                                onClick={() => setIsQrScannerOpen(true)}
-                                title={t('settings.syncScanQrBtn', 'QR-Code scannen')}
-                                aria-label={t('settings.syncScanQrBtn', 'QR-Code scannen')}
-                                data-testid="sync-scan-qr-btn"
-                                className="shrink-0 px-2.5"
+                                variant="primary"
+                                size="md"
+                                onClick={() => setIsStarterModalOpen(true)}
+                                data-testid="connect-starter-sync-btn"
+                                className="w-full sm:w-auto gap-2"
                             >
-                                <QrCode size={15} />
+                                <Globe size={16} />
+                                <span>{t('settings.syncConnectStarterBtn', 'Starthilfe-Postfach verbinden')}</span>
                             </Button>
+                            <p className="text-[11px] text-theme-light leading-relaxed">
+                                {t(
+                                    'settings.syncStarterRecommendedNote',
+                                    'Ungenutzte Sicherungen werden nach 90 Tagen entfernt – später einfach um ein Gemeinschafts-Postfach ergänzen.',
+                                )}
+                            </p>
                         </div>
-                        <Button
-                            type="button"
-                            variant="primary"
-                            size="sm"
-                            onClick={onProbeAndAdd}
-                            disabled={isProbing || !inputUrl.trim() || isCoolingDown}
-                            className="gap-1.5 shrink-0"
-                        >
-                            <RefreshCw size={13} className={isProbing ? 'animate-spin' : ''} />
-                            <span>
-                                {isCoolingDown
-                                    ? t('settings.syncRateLimitWait', { seconds: cooldownSeconds })
-                                    : isProbing
-                                    ? t('common.testing')
-                                    : t('settings.syncAddBtn')}
-                            </span>
-                        </Button>
-                    </div>
 
-                    <p className="text-[11px] text-theme-light pl-1">
-                        {t('settings.syncInputHint')}
-                    </p>
-
-                    {inputUrl.trim() && (
-                        <div className="flex items-center gap-1.5 text-[11px] text-theme-light pl-1">
-                            <span className="font-semibold text-theme-secondary">{t('settings.syncDetectedUrl')}</span>
-                            <span className="font-mono text-theme-primary bg-bg-app px-2 py-0.5 rounded-lg border border-theme-subtle break-all">
-                                {normalizeSyncUrlInput(inputUrl)}
-                            </span>
+                        <div className="flex items-center gap-3 text-[11px] text-theme-light">
+                            <span className="h-px flex-1 bg-theme-subtle" />
+                            <span>{t('settings.syncOrCustomAddress', 'oder eigene Adresse eingeben')}</span>
+                            <span className="h-px flex-1 bg-theme-subtle" />
                         </div>
-                    )}
 
-                    <div className="flex items-center flex-wrap gap-2 pt-0.5">
-                        <button
-                            type="button"
-                            onClick={() => setIsStarterModalOpen(true)}
-                            data-testid="connect-starter-sync-btn"
-                            className="text-[11px] text-theme-primary hover:underline flex items-center gap-1 font-medium"
-                        >
-                            <Globe size={12} />
-                            <span>
-                                {hasActiveStarterSync
-                                    ? t('settings.syncSwitchStarterBtn', 'Anderen Starthilfe-Sync verbinden')
-                                    : t('settings.syncConnectStarterBtn', 'Starthilfe-Sync verbinden')}
-                            </span>
-                        </button>
+                        <div className="space-y-2">
+                            <p className="text-[11px] text-theme-light leading-relaxed">
+                                {t('settings.syncAddDesc')}
+                            </p>
+                            {urlInputSection}
+                        </div>
+                    </>
+                ) : (
+                    <div className="space-y-3">
+                        <div>
+                            <h4 className="text-xs font-bold text-theme-secondary uppercase tracking-wider">
+                                {t('settings.syncAddTitle')}
+                            </h4>
+                            <p className="text-[11px] text-theme-light mt-0.5">{t('settings.syncAddDesc')}</p>
+                        </div>
+
+                        {urlInputSection}
+
+                        <div className="flex items-center flex-wrap gap-2 pt-0.5">
+                            <button
+                                type="button"
+                                onClick={() => setIsStarterModalOpen(true)}
+                                data-testid="connect-starter-sync-btn"
+                                className="text-[11px] text-theme-primary hover:underline flex items-center gap-1 font-medium"
+                            >
+                                <Globe size={12} />
+                                <span>
+                                    {hasActiveStarterSync
+                                        ? t('settings.syncSwitchStarterBtn', 'Anderes Starthilfe-Postfach verbinden')
+                                        : t('settings.syncConnectStarterBtn', 'Starthilfe-Postfach verbinden')}
+                                </span>
+                            </button>
+                        </div>
                     </div>
-                </div>
+                )}
 
                 {probeResult && (
                     <div
@@ -354,17 +397,24 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                 )}
             </div>
 
-            {/* Unified Ordered Sync Priority List */}
+            {/* Unified Ordered Sync Priority List (shown only once at least 1 postbox exists) */}
+            {!hasNoPostbox && (
             <div className="space-y-3" data-testid="unified-sync-priority-list">
                 <div className="flex items-start justify-between gap-2">
                     <div>
                         <h4 className="text-xs font-bold text-theme-secondary uppercase tracking-wider flex items-center gap-1.5">
                             <Users size={14} className="text-theme-primary" />
-                            <span>{t('settings.syncPriorityListTitle')}</span>
+                            <span>
+                                {hasMultiplePostboxes
+                                    ? t('settings.syncPriorityListTitle')
+                                    : t('settings.syncConnectedListTitle', 'Verbundene Online-Postfächer')}
+                            </span>
                         </h4>
-                        <p className="text-[11px] text-theme-light mt-0.5 leading-snug">
-                            {t('settings.syncPriorityListDesc')}
-                        </p>
+                        {hasMultiplePostboxes && (
+                            <p className="text-[11px] text-theme-light mt-0.5 leading-snug">
+                                {t('settings.syncPriorityListDesc')}
+                            </p>
+                        )}
                     </div>
                     <Button
                         size="xs"
@@ -395,11 +445,6 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                     </Advanced>
                 )}
 
-                {unifiedList.length === 0 ? (
-                    <div className="p-4 bg-bg-app rounded-2xl border border-theme-subtle text-xs text-theme-light text-center leading-relaxed">
-                        {t('settings.syncPriorityListEmpty')}
-                    </div>
-                ) : (
                     <div className="space-y-2">
                         {unifiedList.map((drop, idx) => {
                             const expertBadge = getDiscoveredDropBadge(
@@ -783,14 +828,11 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                             );
                         })}
                     </div>
-                )}
             </div>
+            )}
 
             <Advanced>
-                <SyncChannelPanel
-                    channelSettings={channelSettings}
-                    onChannelSettingChange={onChannelSettingChange}
-                />
+                <SyncChannelPanel />
             </Advanced>
 
             <ConfirmationModal

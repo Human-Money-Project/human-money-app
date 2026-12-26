@@ -890,7 +890,7 @@ pub async fn finalize_sync_setup_impl(
 
     // Atomically persist finalized admin descriptor, selected sync policy, re-signed own card
     // (if published), and verified lock probe cache.
-    let (saved_admin, stats) = state.with_session_required(
+    let (saved_admin, stats, auto_sync_re_enabled, sync_backup_enabled) = state.with_session_required(
         session,
         "Active wallet session changed before sync admin could be saved",
         |service| {
@@ -917,7 +917,7 @@ pub async fn finalize_sync_setup_impl(
             let mut policy = state
                 .get_or_load_security_policy(service, pw)
                 .map_err(FrontendError::from)?;
-            let policy_changed = if policy.market_selected_syncs.len() < 3
+            let mut policy_changed = if policy.market_selected_syncs.len() < 3
                 && !policy
                     .market_selected_syncs
                     .iter()
@@ -928,6 +928,13 @@ pub async fn finalize_sync_setup_impl(
             } else {
                 false
             };
+            let mut auto_sync_re_enabled = false;
+            if !policy.auto_sync_enabled {
+                policy.auto_sync_enabled = true;
+                policy_changed = true;
+                auto_sync_re_enabled = true;
+            }
+            let sync_backup_enabled = policy.sync_backup_enabled;
 
             let updated_profile = if policy_changed {
                 build_resigned_own_card_profile_for_policy(state, service, &policy, pw)
@@ -967,11 +974,21 @@ pub async fn finalize_sync_setup_impl(
 
             let (stats, _) =
                 compute_admin_sync_members_with_stats(state, service, &fresh_admin, "card", pw)?;
-            Ok((fresh_admin, stats))
+            Ok((fresh_admin, stats, auto_sync_re_enabled, sync_backup_enabled))
         },
     )?;
 
     drop(_market_guard);
+    if auto_sync_re_enabled {
+        state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+            seal: true,
+            post: true,
+            market: true,
+            sync_backup: sync_backup_enabled,
+            lock_refresh: true,
+            ..Default::default()
+        });
+    }
     if let Err(e) =
         crate::services::recovery_service::enqueue_guardian_locator_updates_if_configured(
             state, session, pw,

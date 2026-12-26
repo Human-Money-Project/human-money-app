@@ -497,12 +497,11 @@ pub(crate) fn resolve_auto_backup_targets(
         .ok()
         .flatten()
         .is_some_and(|d| !d.write_url.trim().is_empty());
-    let has_active_sync = sp.sync_backup_enabled
-        && backup_service::has_authorized_sync_backup_target(
-            &sp,
-            has_own,
-            state.is_sync_backup_all_targets_unauthorized(),
-        );
+    let has_active_sync = backup_service::is_sync_backup_effective(
+        &sp,
+        has_own,
+        state.is_sync_backup_all_targets_unauthorized(),
+    );
     (has_local_auto, has_active_sync)
 }
 
@@ -558,36 +557,21 @@ pub fn spawn_background_sync_coordinator(app: tauri::AppHandle) {
     });
 }
 
-fn should_run_periodic_post_sync(state: &AppState) -> bool {
+pub(crate) fn is_auto_sync_enabled(state: &AppState) -> bool {
     let Ok((mut service, resolved_pw)) =
         state.authorize_and_lock_secret(crate::state::RequiredAccess::Unlocked, None)
     else {
         return false;
     };
     let pw = resolved_pw.as_deref().map(String::as_str);
-    if crate::services::post_service::load_post_state_with_service(&mut service, pw)
-        .is_ok_and(|ps| !ps.outbox_entries.is_empty())
-    {
-        return true;
-    }
-    let post_accept = state
-        .get_or_load_ui_preferences(&mut service, pw)
-        .map(|u| u.post_accept_from_contacts)
-        .unwrap_or(true);
-    if post_accept {
-        return true;
-    }
-    let now_secs = crate::sync_client::current_unix_timestamp();
-    crate::services::market_service::load_own_market_profile_state(state, &mut service, pw)
-        .ok()
-        .is_some_and(|stored| {
-            stored.published
-                && (stored.allow_inquiries
-                    || stored
-                        .ads
-                        .iter()
-                        .any(|a| a.is_published_active(now_secs) && a.ad.allow_inquiries))
-        })
+    state
+        .get_or_load_security_policy(&mut service, pw)
+        .map(|sp| sp.auto_sync_enabled)
+        .unwrap_or(true)
+}
+
+fn should_run_periodic_post_sync(state: &AppState) -> bool {
+    is_auto_sync_enabled(state)
 }
 
 fn active_session_generation(state: &AppState) -> Option<u64> {
@@ -785,10 +769,13 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
             }
         }
 
+        let auto_sync_on = is_auto_sync_enabled(&state);
+
         // 1b. Lightweight 16 KiB Postbox `seal` live check (independent of backup & wifi_only)
         let ctrl = state.sync_control_snapshot();
         let now_seal_net = Instant::now();
-        if ctrl.is_online
+        if auto_sync_on
+            && ctrl.is_online
             && schedule.next_seal_net_at.is_some_and(|t| now_seal_net >= t)
             && is_session_active_for_generation(&state, generation)
         {
@@ -827,7 +814,8 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
         // 1c. HMNN virtual-voucher wallet state anchor check & 0-stamp hop update
         let ctrl = state.sync_control_snapshot();
         let now_hmnn = Instant::now();
-        if ctrl.is_online
+        if auto_sync_on
+            && ctrl.is_online
             && schedule.next_hmnn_anchor_at.is_some_and(|t| now_hmnn >= t)
             && is_session_active_for_generation(&state, generation)
         {
@@ -899,9 +887,10 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
             }
         }
 
-        // 3. Off-site Sync Backup (requires online; per-origin 429 cooldowns are enforced per mirror)
+        // 3. Off-site Sync Backup (requires online + auto_sync_enabled; per-origin 429 cooldowns are enforced per mirror)
         let ctrl = state.sync_control_snapshot();
-        if ctrl.is_online
+        if auto_sync_on
+            && ctrl.is_online
             && schedule
                 .next_sync_backup_at
                 .is_some_and(|t| Instant::now() >= t)
@@ -997,10 +986,10 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
         // 4. PoST Channel Sync (per-origin 429 cooldowns are enforced per endpoint inside PoST)
         let ctrl = state.sync_control_snapshot();
         let now_post = Instant::now();
-        if ctrl.is_online && schedule.next_post_at.is_some_and(|t| now_post >= t) {
+        if auto_sync_on && ctrl.is_online && schedule.next_post_at.is_some_and(|t| now_post >= t) {
             let forced_post = std::mem::take(&mut schedule.post_forced);
             if !forced_post && !should_run_periodic_post_sync(&state) {
-                log::debug!("PoST periodic sync skipped: background inbox polling disabled");
+                log::debug!("PoST periodic sync skipped: auto_sync_enabled is false");
                 schedule.next_post_at = Some(now_post + POST_BACKGROUND_INTERVAL);
             } else {
                 let respect_cooldown = std::mem::take(&mut schedule.post_respect_cooldown);
@@ -1096,7 +1085,8 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
         // 4b. Background channel members push (serialized before Market sync)
         let ctrl = state.sync_control_snapshot();
         let now_members = Instant::now();
-        if ctrl.is_online
+        if auto_sync_on
+            && ctrl.is_online
             && schedule
                 .next_sync_members_at
                 .is_some_and(|t| now_members >= t)
@@ -1131,7 +1121,7 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
         // 5. Market (`card` + `wot`) Channel Sync
         let ctrl = state.sync_control_snapshot();
         let now_market = Instant::now();
-        if ctrl.is_online && schedule.next_market_at.is_some_and(|t| now_market >= t) {
+        if auto_sync_on && ctrl.is_online && schedule.next_market_at.is_some_and(|t| now_market >= t) {
             let force_upload = schedule.next_market_force_upload;
             schedule.next_market_force_upload = false;
             schedule.next_market_at = Some(
@@ -1183,7 +1173,8 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
         // 6. Sync-Lock probe refresh, silent offline anchor pre-warm & deferred ticket backfill
         let ctrl = state.sync_control_snapshot();
         let now_lock = Instant::now();
-        if ctrl.is_online
+        if auto_sync_on
+            && ctrl.is_online
             && schedule.next_lock_refresh_at.is_some_and(|t| now_lock >= t)
             && is_session_active_for_generation(&state, generation)
         {
@@ -1207,7 +1198,8 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
         }
 
         let ctrl = state.sync_control_snapshot();
-        let next_due = schedule.earliest_due(ctrl.is_online);
+        let auto_sync_on = is_auto_sync_enabled(&state);
+        let next_due = schedule.earliest_due(ctrl.is_online && auto_sync_on);
         wait_for_next_event(next_due, &mut gen_rx, &wake).await;
     }
 }
@@ -1854,7 +1846,7 @@ mod tests {
     }
 
     #[test]
-    fn periodic_post_sync_respects_post_accept_from_contacts_and_manual_wake() {
+    fn periodic_post_sync_respects_auto_sync_enabled_and_manual_wake() {
         let dir = TempDirGuard(crate::test_support::temp_test_dir("coord_post_pref"));
         let pw = "TestPassword123!";
         let mut svc =
@@ -1862,66 +1854,35 @@ mod tests {
         svc.unlock_session(pw, 600).unwrap();
         let state = crate::test_support::create_test_state(svc);
 
-        // Positive baseline: default UI prefs keep periodic background PoST sync enabled
+        // Positive baseline: default security policy keeps periodic background PoST sync enabled
         assert!(should_run_periodic_post_sync(&state));
 
-        // Disabling background inbox acceptance stops periodic coordinator polling
-        let (bob_did, bob_sk) = {
+        // Disabling global auto_sync_enabled stops periodic coordinator polling
+        {
             let mut service = state.lock_service().unwrap();
-            let mut prefs = state
-                .get_or_load_ui_preferences(&mut service, Some(pw))
+            let mut policy = state
+                .get_or_load_security_policy(&mut service, Some(pw))
                 .unwrap();
-            prefs.post_accept_from_contacts = false;
+            policy.auto_sync_enabled = false;
             state
-                .save_ui_preferences(&mut service, prefs, Some(pw))
+                .save_security_policy(&mut service, policy, Some(pw))
                 .unwrap();
-            service
-                .with_wallet_and_identity(|w, id| {
-                    (w.get_user_id().to_string(), id.signing_key.clone())
-                })
-                .unwrap()
-        };
+        }
+        assert!(!is_auto_sync_enabled(&state));
         assert!(!should_run_periodic_post_sync(&state));
 
-        // Pending outgoing PoST outbox entry MUST still trigger periodic retries even when background accept is false
+        // Explicit auto_sync_enabled = true re-enables periodic polling
         {
-            let envelope = humoco_market::PostEnvelope::new_signed(
-                &bob_sk,
-                &bob_did,
-                &bob_sk.verifying_key(),
-                "msg-pending-1".to_string(),
-                1_700_000_000,
-                Vec::new(),
-                None,
-                vec![1u8; 16],
-            )
-            .unwrap();
-            let box_entry =
-                humoco_market::seal_post_box(&bob_sk, &bob_sk.verifying_key(), &envelope).unwrap();
             let mut service = state.lock_service().unwrap();
-            let mut ps =
-                crate::services::post_service::load_post_state_with_service(&mut service, Some(pw))
-                    .unwrap();
-            ps.outbox_entries.push(crate::state::PostOutboxEntry {
-                msg_id: "msg-pending-1".to_string(),
-                recipient_did: bob_did,
-                tag16_hex: hex::encode(box_entry.tag16),
-                bundle_id: None,
-                message_class: crate::state::OutboxMessageClass::Control,
-                entry: box_entry,
-                created_at: 1_700_000_000,
-                deposited_server_count: 0,
-                target_open_token_b64: None,
-                target_syncs: Vec::new(),
-            });
-            crate::services::post_service::save_post_state_with_service(
-                &state,
-                &mut service,
-                &ps,
-                Some(pw),
-            )
-            .unwrap();
+            let mut policy = state
+                .get_or_load_security_policy(&mut service, Some(pw))
+                .unwrap();
+            policy.auto_sync_enabled = true;
+            state
+                .save_security_policy(&mut service, policy, Some(pw))
+                .unwrap();
         }
+        assert!(is_auto_sync_enabled(&state));
         assert!(should_run_periodic_post_sync(&state));
 
         // Explicit wake and Wi-Fi promotion both set post_forced so sends flush cleanly
@@ -1940,6 +1901,30 @@ mod tests {
         sched.post_deferred_for_wifi = true;
         sched.promote_wifi_deferred(true, true, Instant::now());
         assert!(sched.post_forced);
+    }
+
+    #[test]
+    fn earliest_due_ignores_past_remote_timers_when_auto_sync_disabled() {
+        let now = Instant::now();
+        let past = now - Duration::from_secs(60);
+        let future = now + Duration::from_secs(300);
+        let mut sched = CoordinatorSchedule::default();
+        sched.reset_for_session(1, now);
+        sched.next_seal_at = Some(future);
+        sched.next_local_backup_at = Some(future);
+        sched.next_seal_net_at = Some(past);
+        sched.next_hmnn_anchor_at = Some(past);
+        sched.next_post_at = Some(past);
+        sched.next_sync_backup_at = Some(past);
+        sched.next_sync_members_at = Some(past);
+        sched.next_market_at = Some(past);
+        sched.next_lock_refresh_at = Some(past);
+
+        // Positive baseline: online + auto_sync_on wakes immediately for due remote jobs
+        assert_eq!(sched.earliest_due(true), Some(past));
+        // With auto_sync_enabled == false (passing is_online && auto_sync_on == false),
+        // past remote timers must NOT trigger a 100% CPU busy-spin loop.
+        assert_eq!(sched.earliest_due(false), Some(future));
     }
 
     #[test]
