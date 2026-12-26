@@ -15,6 +15,7 @@ import { SeedPhraseInput, SeedPhraseValue } from './SeedPhraseInput';
 import { SocialRecoveryFlow } from './SocialRecoveryFlow';
 import { ActiveRecoverySessionDto, ProfileInfo } from '../../types';
 import { translateError } from '../../utils/errorHelper';
+import { extractHumocoDeepLink } from '../../utils/humocoUri';
 import {
     Users,
     KeyRound,
@@ -54,9 +55,9 @@ export function WalletRecovery({
 
     const [method, setMethod] = useState<'choose' | 'social' | 'words'>(() => {
         if (defaultMethod) return defaultMethod;
-        const lower = initialPayload?.toLowerCase() ?? '';
-        if (lower.includes('humoco://recovery-reply')) return 'social';
-        if (lower.includes('humoco://kit')) return 'words';
+        const normalized = extractHumocoDeepLink(initialPayload)?.toLowerCase() ?? '';
+        if (normalized.startsWith('humoco://recovery-reply')) return 'social';
+        if (normalized.startsWith('humoco://kit')) return 'words';
         return 'choose';
     });
 
@@ -81,10 +82,10 @@ export function WalletRecovery({
     const [isLoading, setIsLoading] = useState(false);
 
     useEffect(() => {
-        const lower = initialPayload?.toLowerCase() ?? '';
-        if (lower.includes('humoco://recovery-reply')) {
+        const normalized = extractHumocoDeepLink(initialPayload)?.toLowerCase() ?? '';
+        if (normalized.startsWith('humoco://recovery-reply')) {
             setMethod('social');
-        } else if (lower.includes('humoco://kit')) {
+        } else if (normalized.startsWith('humoco://kit')) {
             setMethod('words');
         }
     }, [initialPayload]);

@@ -5,6 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { VoucherStandardInfo, AppConfigDto } from '../../../types';
 import { UiModeProvider } from '../../../context/UiModeContext';
+import { normalizeShareLink } from '../../../utils/humocoUri';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -452,13 +453,15 @@ amount_decimal_places = 4`,
     expect(amountInput).not.toBeDisabled();
     fireEvent.change(amountInput, { target: { value: '25' } });
     expect(amountInput.value).toBe('25');
-    expect(screen.getByText(/amount=25/)).toBeInTheDocument();
+    const previewWithAmount = screen.getByText(/https:\/\/hmon\.me\/pay#/).textContent ?? '';
+    expect(normalizeShareLink(previewWithAmount)).toContain('amount=25');
 
     // Switch to "Any Currency" -> amount disabled, cleared, and omitted from URI/text
     fireEvent.change(select, { target: { value: '' } });
     expect(amountInput).toBeDisabled();
     expect(amountInput.value).toBe('');
-    expect(screen.queryByText(/amount=25/)).not.toBeInTheDocument();
+    const previewAnyCurrency = screen.getByText(/https:\/\/hmon\.me\/pay#/).textContent ?? '';
+    expect(normalizeShareLink(previewAnyCurrency)).not.toContain('amount=');
   });
 
   it('auto-switches directly to import tab when droppedFile is provided', async () => {

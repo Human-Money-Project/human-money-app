@@ -16,7 +16,7 @@ import { PrivacyToggle } from '../send/PrivacyToggle';
 import { AssetInventory } from '../send/AssetInventory';
 import { useSendTransfer } from './useSendTransfer';
 import { SendConfirmPanel } from './SendConfirmPanel';
-import { parseHumocoInput } from '../../utils/humocoUri';
+import { extractHumocoDeepLink, parseHumocoInput } from '../../utils/humocoUri';
 import { evaluateWalletSyncAlert } from '../../utils/walletSyncAlert';
 import { formatAmount, getDecimalFractionLength, sumExactDecimalStrings } from '../../utils/format';
 
@@ -210,7 +210,7 @@ export function SendView({
                         onRecipientChange={(e) => {
                             const rawVal = e.target.value;
                             const parsed = parseHumocoInput(rawVal);
-                            if (parsed || rawVal.toLowerCase().includes('humoco://pay')) {
+                            if (parsed || extractHumocoDeepLink(rawVal)?.toLowerCase().startsWith('humoco://pay')) {
                                 void flow.handleApplyRawCode(rawVal);
                                 return;
                             }

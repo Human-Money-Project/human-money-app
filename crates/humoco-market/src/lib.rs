@@ -11,6 +11,7 @@ pub mod post;
 pub mod qr;
 pub mod recovery;
 pub mod sd_card;
+pub mod share_link;
 pub mod slot;
 pub mod sync_access;
 
@@ -25,5 +26,6 @@ pub use post::*;
 pub use qr::*;
 pub use recovery::*;
 pub use sd_card::{extract_card_coordinates, extract_card_post_open_token};
+pub use share_link::*;
 pub use slot::*;
 pub use sync_access::*;

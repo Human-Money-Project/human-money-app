@@ -14,6 +14,35 @@ import { normalizeGeoList } from './geoUtils';
 import { formatShortSyncUrl, isSyncListJsonUrl } from './syncUrl';
 import { isValidSlotHex64 } from './syncCapability';
 
+/** Canonical base URL for messenger-safe, zero-knowledge share links. */
+export const SHARE_LINK_BASE_URL = 'https://hmon.me';
+const SHARE_LINK_HOST = 'hmon.me';
+export const MAX_WEB_SHARE_FRAGMENT_CHARS = 8192;
+export const MAX_MESSENGER_SHARE_LINK_CHARS = 2000;
+export const MAX_SCREEN_QR_BYTES = 550;
+
+/**
+ * Exact 6-path allowlist published on `https://hmon.me`.
+ * `kit` (wallet master key!), `peer` (local RFC1918 LAN), and `card` (size/KISS) are excluded.
+ */
+export const WEB_SHARE_LINK_TYPES = [
+  'contact',
+  'pay',
+  'sync',
+  'cell',
+  'recovery-req',
+  'recovery-reply',
+] as const;
+
+const WEB_SHARE_LINK_TYPE_SET = new Set<string>(WEB_SHARE_LINK_TYPES);
+const ALL_EXTERNAL_HUMOCO_TYPES = new Set<string>([
+  ...WEB_SHARE_LINK_TYPES,
+  'kit',
+  'card',
+  'peer',
+]);
+const BASE64URL_NO_PAD_RE = /^[A-Za-z0-9_-]+$/;
+
 const POST_SLOT_ID_B64_RE = /^[A-Za-z0-9_-]{43}$/;
 const POST_OPEN_TOKEN_B64_RE = /^[A-Za-z0-9_-]{22}$/;
 
@@ -167,6 +196,286 @@ export type ParsedHumocoInput =
 const DEEPLINK_PATTERN =
   /(?<![A-Za-z0-9/._-])(humoco:\/\/(?:cell|recovery-reply|kit|recovery-req|card|pay|contact|sync|peer)[^\s"'`<>„“”‚‘’«»‹›)#]+)/i;
 
+function encodeUtf8ToBase64UrlNoPad(value: string): string | null {
+  if (typeof globalThis.btoa !== 'function') return null;
+  const bytes = new TextEncoder().encode(value);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return globalThis
+    .btoa(bin)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+function isStrictUnpaddedBase64Url(raw: string): boolean {
+  return (
+    raw.length > 0 &&
+    raw.length <= MAX_WEB_SHARE_FRAGMENT_CHARS &&
+    raw.length % 4 !== 1 &&
+    BASE64URL_NO_PAD_RE.test(raw)
+  );
+}
+
+function hasAnyControlOrBidi(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (
+      code <= 0x1f ||
+      code === 0x7f ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function decodeStrictBase64UrlUtf8(raw: string): string | null {
+  if (!isStrictUnpaddedBase64Url(raw) || typeof globalThis.atob !== 'function') {
+    return null;
+  }
+  try {
+    const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (b64.length % 4)) % 4;
+    const binStr = globalThis.atob(b64 + '='.repeat(padLen));
+    if (!binStr) return null;
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i += 1) {
+      bytes[i] = binStr.charCodeAt(i);
+    }
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (!decoded || hasAnyControlOrBidi(decoded)) {
+      return null;
+    }
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+function isBoundaryBeforeScheme(prefix: string): boolean {
+  if (!prefix) return true;
+  const prev = prefix[prefix.length - 1];
+  return !/[A-Za-z0-9/._:-]/.test(prev);
+}
+
+function unwrapShareUriFromIndex(cleaned: string, startIdx: number): string {
+  const slice = cleaned.slice(startIdx);
+  const lines = slice.split(/\r?\n/);
+  let joined = (lines[0] || '').trim();
+  let prevLineLen = joined.length;
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (isWrappedUriContinuationLine(line, prevLineLen)) {
+      joined += line;
+      prevLineLen = line.length;
+    } else {
+      break;
+    }
+  }
+  return joined;
+}
+
+function stripTokenEnd(value: string): string {
+  const cut = value.search(/[\s"'`<>„“”‚‘’«»‹›]/);
+  const sliced = cut >= 0 ? value.slice(0, cut) : value;
+  return stripTrailingPunctuation(sliced);
+}
+
+function parseWebShareCandidate(candidate: string): string | null {
+  const httpsPrefix = 'https://';
+  if (!candidate.toLowerCase().startsWith(httpsPrefix)) {
+    return null;
+  }
+  const rest = candidate.slice(httpsPrefix.length);
+  const hostEnd = rest.indexOf('/');
+  if (hostEnd <= 0) return null;
+  const authority = rest.slice(0, hostEnd);
+  if (authority.toLowerCase() !== SHARE_LINK_HOST) {
+    return null;
+  }
+
+  const pathAndFrag = rest.slice(hostEnd + 1);
+  const hashPos = pathAndFrag.indexOf('#');
+  if (hashPos <= 0) return null;
+  const path = pathAndFrag.slice(0, hashPos);
+  if (path.includes('?') || path.includes('/')) {
+    return null;
+  }
+
+  const kind = path.toLowerCase();
+  if (!WEB_SHARE_LINK_TYPE_SET.has(kind)) {
+    return null;
+  }
+
+  const fragment = pathAndFrag.slice(hashPos + 1);
+  if (fragment.includes('#') || !isStrictUnpaddedBase64Url(fragment)) {
+    return null;
+  }
+
+  if (kind === 'recovery-reply') {
+    if (fragment.length < 32 || typeof globalThis.atob !== 'function') {
+      return null;
+    }
+    try {
+      const b64 = fragment.replace(/-/g, '+').replace(/_/g, '/');
+      const padLen = (4 - (b64.length % 4)) % 4;
+      const bin = globalThis.atob(b64 + '='.repeat(padLen));
+      if (!bin) return null;
+    } catch {
+      return null;
+    }
+    const maybeText = decodeStrictBase64UrlUtf8(fragment);
+    if (maybeText) {
+      const lowerText = maybeText.toLowerCase();
+      if (lowerText.startsWith('v=') && lowerText.includes('&data=')) {
+        return null;
+      }
+    }
+    return `humoco://recovery-reply?v=1&data=${fragment}`;
+  }
+
+  const decodedQuery = decodeStrictBase64UrlUtf8(fragment);
+  if (!decodedQuery || !decodedQuery.includes('=')) {
+    return null;
+  }
+  return `humoco://${kind}?${decodedQuery}`;
+}
+
+function findWebShareLink(cleaned: string): string | null {
+  const lower = cleaned.toLowerCase();
+  const needle = `https://${SHARE_LINK_HOST}/`;
+  let offset = 0;
+  while (true) {
+    const idx = lower.indexOf(needle, offset);
+    if (idx === -1) break;
+    if (isBoundaryBeforeScheme(cleaned.slice(0, idx))) {
+      const unwrapped = unwrapShareUriFromIndex(cleaned, idx);
+      const token = stripTokenEnd(unwrapped);
+      const canonical = parseWebShareCandidate(token);
+      if (canonical) return canonical;
+    }
+    offset = idx + needle.length;
+  }
+  return null;
+}
+
+/**
+ * Normalizes an incoming share link (or chat message containing one) into a canonical
+ * `humoco://<typ>?...` URI. Accepts `https://hmon.me/<allowlisted-6-types>#<base64url>`
+ * (fail-closed) and `humoco://<external-9-types>?...` (offline/fallback coexistence).
+ * Strictly rejects `https://hmon.me/kit#...`, `/peer#...`, `/card#...`, non-HTTPS,
+ * spoofed hosts/ports/userinfo, queries before `#`, invalid/padded/oversized base64url,
+ * and control/bidi characters.
+ */
+export function normalizeShareLink(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const cleaned = normalizeCopiedText(raw).trim();
+  if (!cleaned) return null;
+
+  const web = findWebShareLink(cleaned);
+  if (web) return web;
+
+  const lower = cleaned.toLowerCase();
+  const needle = 'humoco://';
+  let offset = 0;
+  while (true) {
+    const idx = lower.indexOf(needle, offset);
+    if (idx === -1) break;
+    if (isBoundaryBeforeScheme(cleaned.slice(0, idx))) {
+      const unwrapped = unwrapShareUriFromIndex(cleaned, idx);
+      const token = stripTokenEnd(unwrapped);
+      const afterScheme = token.slice(needle.length);
+      const sepMatch = afterScheme.search(/[?#]/);
+      const kindEnd = sepMatch >= 0 ? sepMatch : afterScheme.length;
+      const kind = afterScheme.slice(0, kindEnd).toLowerCase();
+      if (ALL_EXTERNAL_HUMOCO_TYPES.has(kind)) {
+        const rest = afterScheme.slice(kindEnd);
+        const queryPart = rest.includes('#') ? rest.slice(0, rest.indexOf('#')) : rest;
+        const canonical = `humoco://${kind}${queryPart}`;
+        if (!hasAnyControlOrBidi(canonical)) {
+          return canonical;
+        }
+      }
+    }
+    offset = idx + needle.length;
+  }
+  return null;
+}
+
+/**
+ * Wraps a canonical `humoco://<typ>?<query>` URI as `https://hmon.me/<typ>#<payload>`
+ * for the 6 allowlisted types. Returns `null` for excluded types (`kit`, `peer`, `card`).
+ */
+export function wrapShareLink(canonicalHumocoUri: string): string | null {
+  if (!canonicalHumocoUri || typeof canonicalHumocoUri !== 'string') return null;
+  const trimmed = canonicalHumocoUri.trim();
+  const prefix = 'humoco://';
+  if (!trimmed.toLowerCase().startsWith(prefix)) return null;
+  const rest = trimmed.slice(prefix.length);
+  const qPos = rest.indexOf('?');
+  if (qPos <= 0) return null;
+  const kind = rest.slice(0, qPos).toLowerCase();
+  if (!WEB_SHARE_LINK_TYPE_SET.has(kind)) return null;
+  const query = rest.slice(qPos + 1);
+  if (!query || query.includes('#') || hasAnyControlOrBidi(query)) {
+    return null;
+  }
+
+  if (kind === 'recovery-reply') {
+    const params = new URLSearchParams(query);
+    let keys = 0;
+    for (const k of params.keys()) {
+      if (k !== 'v' && k !== 'data') return null;
+      keys += 1;
+    }
+    if (keys !== 2 || params.get('v') !== '1') return null;
+    const data = params.get('data') ?? '';
+    if (!isStrictUnpaddedBase64Url(data) || data.length < 32 || typeof globalThis.atob !== 'function') {
+      return null;
+    }
+    try {
+      const b64 = data.replace(/-/g, '+').replace(/_/g, '/');
+      const padLen = (4 - (b64.length % 4)) % 4;
+      const bin = globalThis.atob(b64 + '='.repeat(padLen));
+      if (!bin) return null;
+    } catch {
+      return null;
+    }
+    const maybeWrapped = decodeStrictBase64UrlUtf8(data);
+    if (maybeWrapped) {
+      const lowerWrapped = maybeWrapped.toLowerCase();
+      if (lowerWrapped.startsWith('v=') && lowerWrapped.includes('&data=')) {
+        return null;
+      }
+    }
+    return `${SHARE_LINK_BASE_URL}/recovery-reply#${data}`;
+  }
+
+  const encoded = encodeUtf8ToBase64UrlNoPad(query);
+  if (!encoded || encoded.length > MAX_WEB_SHARE_FRAGMENT_CHARS) return null;
+  return `${SHARE_LINK_BASE_URL}/${kind}#${encoded}`;
+}
+
+/**
+ * Selects the optimal URI for local QR rendering: prefers `https://hmon.me/<typ>#<payload>`
+ * when it fits within `maxQrBytes`, falling back to compact `humoco://<typ>?...` otherwise.
+ */
+export function selectQrShareUri(
+  canonicalHumocoUri: string,
+  maxQrBytes = MAX_SCREEN_QR_BYTES,
+): string {
+  const web = wrapShareLink(canonicalHumocoUri);
+  if (web && web.length <= maxQrBytes) {
+    return web;
+  }
+  return canonicalHumocoUri;
+}
+
 function hasAllowedSyncSchemeOrHost(raw: string): boolean {
   if (raw.includes('://')) {
     return /^https?:\/\//i.test(raw);
@@ -256,7 +565,12 @@ export function isValidUserIdFormat(id: string): boolean {
 export function parseContactCard(input: string): ParsedContactCard | null {
   if (!input || typeof input !== 'string') return null;
 
-  const unwrapped = unwrapHumocoUriLines(input, 'humoco://contact?');
+  const normalizedShare = normalizeShareLink(input);
+  const effectiveInput =
+    normalizedShare && normalizedShare.toLowerCase().startsWith('humoco://contact?')
+      ? normalizedShare
+      : input;
+  const unwrapped = unwrapHumocoUriLines(effectiveInput, 'humoco://contact?');
   const match = unwrapped.match(CONTACT_URI_REGEX);
   if (match && match[1]) {
     try {
@@ -420,6 +734,7 @@ export function buildPaymentRequestText(params: PaymentRequestParams, t?: TFunct
   const amountStr = hasCurrencySpec ? normalizePaymentAmount(params.amount) ?? undefined : undefined;
 
   const uri = buildPaymentRequestUri(params);
+  const shareUri = wrapShareLink(uri) ?? uri;
 
   const heading = tr('transfer.paymentRequestText.heading', 'Human Money Zahlungsanforderung:');
   const recipientLabel = tr('transfer.paymentRequestText.recipient', 'Empfänger');
@@ -449,7 +764,7 @@ export function buildPaymentRequestText(params: PaymentRequestParams, t?: TFunct
   }
 
   lines.push('');
-  lines.push(uri);
+  lines.push(shareUri);
 
   return lines.join('\n');
 }
@@ -461,7 +776,12 @@ export function buildPaymentRequestText(params: PaymentRequestParams, t?: TFunct
 export function getUnsupportedPaymentRequestVersion(input: string): number | null {
   if (!input || typeof input !== 'string') return null;
 
-  const unwrapped = unwrapHumocoUriLines(input, 'humoco://pay?');
+  const normalizedShare = normalizeShareLink(input);
+  const effectiveInput =
+    normalizedShare && normalizedShare.toLowerCase().startsWith('humoco://pay?')
+      ? normalizedShare
+      : input;
+  const unwrapped = unwrapHumocoUriLines(effectiveInput, 'humoco://pay?');
   const match = unwrapped.match(PAY_URI_REGEX);
   if (!match || !match[1]) return null;
 
@@ -485,7 +805,12 @@ export function getUnsupportedPaymentRequestVersion(input: string): number | nul
 export function parsePaymentRequest(input: string): ParsedPaymentRequest | null {
   if (!input || typeof input !== 'string') return null;
 
-  const unwrapped = unwrapHumocoUriLines(input, 'humoco://pay?');
+  const normalizedShare = normalizeShareLink(input);
+  const effectiveInput =
+    normalizedShare && normalizedShare.toLowerCase().startsWith('humoco://pay?')
+      ? normalizedShare
+      : input;
+  const unwrapped = unwrapHumocoUriLines(effectiveInput, 'humoco://pay?');
   const match = unwrapped.match(PAY_URI_REGEX);
   if (!match || !match[1]) return null;
 
@@ -673,22 +998,16 @@ export function mergeContactSyncDescriptors(
 }
 
 /**
- * Extracts a supported `humoco://` deep link from raw dropped/pasted text,
- * unwrapping hard email line breaks and stripping trailing chat punctuation.
+ * Extracts a supported deep link (`https://hmon.me/<6-types>#...` or `humoco://...`)
+ * from raw dropped/pasted text and normalizes it to canonical `humoco://...`.
  */
 export function extractHumocoDeepLink(rawText?: string | null): string | null {
+  const normalized = normalizeShareLink(rawText);
+  if (normalized) return normalized;
   if (!rawText || typeof rawText !== 'string') return null;
   const trimmed = normalizeCopiedText(rawText).trim();
   if (!trimmed) return null;
-
-  const schemeMatch = trimmed.match(
-    /(?<![A-Za-z0-9/._-])(humoco:\/\/(?:cell|recovery-reply|kit|recovery-req|card|pay|contact|sync|peer)(?=[?#\s]|$))/i
-  );
-  const candidate = schemeMatch?.[1]
-    ? unwrapHumocoUriLines(trimmed, schemeMatch[1])
-    : trimmed;
-
-  const match = candidate.match(DEEPLINK_PATTERN);
+  const match = trimmed.match(DEEPLINK_PATTERN);
   if (match?.[1]) {
     return stripTrailingPunctuation(match[1]);
   }
@@ -812,7 +1131,10 @@ export function parseHumocoInput(raw: string): ParsedHumocoInput | null {
 
   const contact = parseContactCard(trimmed);
   if (contact) {
-    const hasContactUri = CONTACT_URI_REGEX.test(unwrapHumocoUriLines(trimmed, 'humoco://contact?'));
+    const normalizedContact = normalizeShareLink(trimmed);
+    const hasContactUri =
+      Boolean(normalizedContact?.toLowerCase().startsWith('humoco://contact?')) ||
+      CONTACT_URI_REGEX.test(unwrapHumocoUriLines(trimmed, 'humoco://contact?'));
     if (hasContactUri) {
       return { kind: 'contact', contact };
     }
@@ -873,7 +1195,12 @@ function hasControlOrWhitespace(value: string): boolean {
 export function parseSyncUri(input: string): ParsedSyncUri | null {
   if (!input || typeof input !== 'string') return null;
 
-  const unwrapped = unwrapHumocoUriLines(input, 'humoco://sync?');
+  const normalizedShare = normalizeShareLink(input);
+  const effectiveInput =
+    normalizedShare && normalizedShare.toLowerCase().startsWith('humoco://sync?')
+      ? normalizedShare
+      : input;
+  const unwrapped = unwrapHumocoUriLines(effectiveInput, 'humoco://sync?');
   const match = unwrapped.match(SYNC_URI_REGEX);
   if (!match || !match[1]) return null;
 
@@ -931,7 +1258,12 @@ export function buildCellUri(params: ParsedCellUri): string {
 
 export function parseCellUri(input: string): ParsedCellUri | null {
   if (!input || typeof input !== 'string') return null;
-  const unwrapped = unwrapHumocoUriLines(input, 'humoco://cell?');
+  const normalizedShare = normalizeShareLink(input);
+  const effectiveInput =
+    normalizedShare && normalizedShare.toLowerCase().startsWith('humoco://cell?')
+      ? normalizedShare
+      : input;
+  const unwrapped = unwrapHumocoUriLines(effectiveInput, 'humoco://cell?');
   const match = unwrapped.match(CELL_URI_REGEX);
   if (!match || !match[1]) return null;
 

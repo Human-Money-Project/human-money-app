@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Share2, ShieldCheck, Globe } from 'lucide-react';
 import { profileService } from '../../../services/profileService';
-import { buildSyncShareUri } from '../../../utils/humocoUri';
+import { buildSyncShareUri, selectQrShareUri, wrapShareLink } from '../../../utils/humocoUri';
 import { formatShortSyncUrl, isSyncListJsonUrl } from '../../../utils/syncUrl';
 import { Button } from '../../ui/Button';
 import { CopyButton } from '../../ui/CopyButton';
@@ -28,18 +28,20 @@ export const SyncShareModal: React.FC<SyncShareModalProps> = ({
     const [qrSvg, setQrSvg] = useState<string | null>(null);
 
     const shortUrl = formatShortSyncUrl(syncUrl);
-    const deepLinkUri = buildSyncShareUri(syncUrl);
+    const canonicalSyncUri = buildSyncShareUri(syncUrl);
+    const deepLinkUri = (canonicalSyncUri && wrapShareLink(canonicalSyncUri)) || canonicalSyncUri;
+    const qrUri = canonicalSyncUri ? selectQrShareUri(canonicalSyncUri) : '';
     const isList = isSyncListJsonUrl(syncUrl);
 
     useEffect(() => {
-        if (!isOpen || !deepLinkUri) {
+        if (!isOpen || !qrUri) {
             setQrSvg(null);
             return;
         }
         let active = true;
         if (typeof profileService?.encodeTextQrSvg === 'function') {
             profileService
-                .encodeTextQrSvg(deepLinkUri)
+                .encodeTextQrSvg(qrUri)
                 .then((svg) => {
                     if (active && typeof svg === 'string' && svg.includes('<svg')) {
                         setQrSvg(svg);
@@ -52,7 +54,7 @@ export const SyncShareModal: React.FC<SyncShareModalProps> = ({
         return () => {
             active = false;
         };
-    }, [isOpen, deepLinkUri]);
+    }, [isOpen, qrUri]);
 
     const resolvedTitle =
         title ||

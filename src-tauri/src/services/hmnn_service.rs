@@ -238,7 +238,10 @@ pub(crate) async fn join_hmnn_cell_impl(
     let auth = state.authorize_session(RequiredAccess::Full, password.as_deref())?;
     let session = auth.token.clone();
 
-    let parsed = parse_cell_join_uri(&uri).map_err(FrontendError::from)?;
+    let normalized_uri = humoco_market::normalize_share_link(&uri)
+        .filter(|u| u.to_ascii_lowercase().starts_with("humoco://cell?"))
+        .unwrap_or(uri);
+    let parsed = parse_cell_join_uri(&normalized_uri).map_err(FrontendError::from)?;
     crate::sync_client::validate_sync_url(&parsed.bootstrap_url)
         .map_err(|e| FrontendError::from(e.to_string()))?;
     let now_utc_secs = Utc::now().timestamp().max(0) as u64;

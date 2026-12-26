@@ -45,12 +45,12 @@ import { isPublicView, type FrontendPublicSyncInfo, type FrontendUpdateStatusDto
 import type { HelpTopicId } from "./help/helpTopics";
 
 function isPreLoginDeepLink(uri: string): boolean {
-    const lower = uri.trim().toLowerCase();
+    const normalized = (extractHumocoDeepLink(uri) || uri).trim().toLowerCase();
     return (
-        lower.startsWith('humoco://kit?') ||
-        lower.startsWith('humoco://recovery-reply?') ||
-        lower === 'humoco://kit' ||
-        lower === 'humoco://recovery-reply'
+        normalized.startsWith('humoco://kit?') ||
+        normalized.startsWith('humoco://recovery-reply?') ||
+        normalized === 'humoco://kit' ||
+        normalized === 'humoco://recovery-reply'
     );
 }
 
@@ -95,6 +95,7 @@ function AppContent() {
     const reservedLaunchItemRef = useRef<string | null>(null);
     const hasEnteredReceiveViewRef = useRef(false);
     const skippedLaunchItemsRef = useRef<Set<string>>(new Set());
+    const recentDispatchedUrisRef = useRef<Map<string, number>>(new Map());
     const isMountedRef = useRef(true);
     const launchQueueRestartNeededRef = useRef(false);
 
@@ -176,10 +177,14 @@ function AppContent() {
         if (!Array.isArray(items) || items.length === 0) return;
         setLaunchQueue((prev) => {
             const next = [...prev];
+            const seenKeys = new Set(next.map((existing) => extractHumocoDeepLink(existing) || existing));
             let changed = false;
             for (const raw of items) {
                 const item = typeof raw === 'string' ? raw.trim() : '';
-                if (item && !next.includes(item)) {
+                if (!item) continue;
+                const dedupKey = extractHumocoDeepLink(item) || item;
+                if (!seenKeys.has(dedupKey)) {
+                    seenKeys.add(dedupKey);
                     next.push(item);
                     changed = true;
                 }
@@ -236,8 +241,22 @@ function AppContent() {
 
     const dispatchDeepLinkUri = useCallback(async (uri: string): Promise<LaunchDispatchOutcome> => {
         if (!uri) return 'ack';
+        const URI_DEDUP_WINDOW_MS = 5000;
         setDeepLinkFeedback(null);
         const normalizedUri = (extractHumocoDeepLink(uri) || uri).trim();
+        const now = Date.now();
+        for (const [seenUri, seenAt] of recentDispatchedUrisRef.current) {
+            if (now - seenAt > URI_DEDUP_WINDOW_MS) {
+                recentDispatchedUrisRef.current.delete(seenUri);
+            }
+        }
+        if (recentDispatchedUrisRef.current.has(normalizedUri)) {
+            return 'ack';
+        }
+        const recordAndAck = (): LaunchDispatchOutcome => {
+            recentDispatchedUrisRef.current.set(normalizedUri, Date.now());
+            return 'ack';
+        };
         const lowerUri = normalizedUri.toLowerCase();
 
         if (lowerUri.startsWith('humoco://card?')) {
@@ -264,7 +283,7 @@ function AppContent() {
                     setDeepLinkFeedback(translateError(err, t));
                 }
             }
-            return 'ack';
+            return recordAndAck();
         } else if (lowerUri.startsWith('humoco://pay?')) {
             navigate({ view: 'send_vouchers', initialPaymentUri: normalizedUri });
         } else if (lowerUri.startsWith('humoco://contact?')) {
@@ -272,7 +291,7 @@ function AppContent() {
         } else if (lowerUri.startsWith('humoco://recovery-reply?') || lowerUri === 'humoco://recovery-reply') {
             if (isAuthReadyRef.current) {
                 setDeepLinkFeedback(t('backup.recoveryOnlyLoggedOut'));
-                return 'ack';
+                return recordAndAck();
             }
             try {
                 const session = await recoveryService.getActiveRecoverySession();
@@ -287,7 +306,7 @@ function AppContent() {
         } else if (lowerUri.startsWith('humoco://kit?') || lowerUri === 'humoco://kit') {
             if (isAuthReadyRef.current) {
                 setDeepLinkFeedback(t('backup.recoveryOnlyLoggedOut'));
-                return 'ack';
+                return recordAndAck();
             }
             if (appStateViewRef.current === 'needs_recovery') {
                 navigate({ view: 'needs_recovery', initialPayload: normalizedUri });
@@ -315,7 +334,7 @@ function AppContent() {
                 connectUri: normalizedUri,
             });
         }
-        return 'ack';
+        return recordAndAck();
     }, [navigate, protectAction, t]);
 
     const handleConfirmDeepLinkSync = async () => {
@@ -364,11 +383,11 @@ function AppContent() {
         if (cached) return cached;
 
         let resolved: ClassifiedLaunchItem;
-        if (item.toLowerCase().includes('humoco://')) {
-            const uri = extractHumocoDeepLink(item) || item;
-            resolved = isPreLoginDeepLink(uri)
-                ? { kind: 'uri', uri, preLogin: true }
-                : { kind: 'uri', uri, preLogin: false };
+        const directUri = extractHumocoDeepLink(item);
+        if (directUri) {
+            resolved = isPreLoginDeepLink(directUri)
+                ? { kind: 'uri', uri: directUri, preLogin: true }
+                : { kind: 'uri', uri: directUri, preLogin: false };
         } else {
             try {
                 const bytes = await readTauriFileBounded(item);
@@ -558,7 +577,7 @@ function AppContent() {
     useEffect(() => {
         if (typeof window !== 'undefined') {
             const currentUrl = window.location.href;
-            if (currentUrl.toLowerCase().includes('humoco://')) {
+            if (extractHumocoDeepLink(currentUrl)) {
                 enqueueLaunchItems([currentUrl]);
             }
 

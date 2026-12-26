@@ -1533,7 +1533,13 @@ pub fn build_recovery_request_uri(pk_temp: &[u8; 32], ts: u64, name_hint: Option
 }
 
 fn extract_query_from_uri_text(uri: &str, action: &str) -> Option<String> {
-    let trimmed = uri.trim();
+    let normalized_opt = if matches!(action, "recovery-req" | "recovery-reply") {
+        crate::share_link::normalize_share_link(uri)
+    } else {
+        None
+    };
+    let effective = normalized_opt.as_deref().unwrap_or(uri);
+    let trimmed = effective.trim();
     let lower = trimmed.to_ascii_lowercase();
     let full_prefix = format!("humoco://{}?", action);
 

@@ -23,6 +23,7 @@ import {
     SyncBackupProbeResultDto,
 } from '../../../types';
 import { translateError, stringifyError } from '../../../utils/errorHelper';
+import { extractHumocoDeepLink } from '../../../utils/humocoUri';
 import { logger } from '../../../utils/log';
 import {
     EMPTY_SEED_STATE,
@@ -60,9 +61,9 @@ export function useRestoreBackupFlow({
     const [method, setMethod] = useState<TopMethod>(() => {
         if (initialMethod) return initialMethod;
         if (initialBackupPath) return 'file_or_folder';
-        const lower = initialPayload?.toLowerCase() ?? '';
-        if (lower.includes('humoco://recovery-reply')) return 'social';
-        if (lower.includes('humoco://kit')) return 'words_or_sheet';
+        const normalized = extractHumocoDeepLink(initialPayload)?.toLowerCase() ?? '';
+        if (normalized.startsWith('humoco://recovery-reply')) return 'social';
+        if (normalized.startsWith('humoco://kit')) return 'words_or_sheet';
         return 'choose';
     });
 
@@ -131,12 +132,12 @@ export function useRestoreBackupFlow({
     }, [method]);
 
     useEffect(() => {
-        const lower = initialPayload?.toLowerCase() ?? '';
+        const normalized = extractHumocoDeepLink(initialPayload)?.toLowerCase() ?? '';
         if (initialMethod) {
             setMethod(initialMethod);
-        } else if (lower.includes('humoco://recovery-reply')) {
+        } else if (normalized.startsWith('humoco://recovery-reply')) {
             setMethod('social');
-        } else if (lower.includes('humoco://kit')) {
+        } else if (normalized.startsWith('humoco://kit')) {
             setMethod('words_or_sheet');
         }
     }, [initialMethod, initialPayload]);

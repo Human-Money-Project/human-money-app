@@ -7,7 +7,7 @@ import { contactService } from '../../../services/contactService';
 import { postService } from '../../../services/postService';
 import { protectCommandOptions } from '../../../services/commandPolicy';
 import { useOptionalSession } from '../../../context/SessionContext';
-import { buildPaymentRequestText, buildPaymentRequestUri, MAX_PAYMENT_AMOUNT_CHARS, MAX_PAYMENT_NOTE_CHARS, parseContactCard } from '../../../utils/humocoUri';
+import { buildPaymentRequestText, buildPaymentRequestUri, MAX_PAYMENT_AMOUNT_CHARS, MAX_PAYMENT_NOTE_CHARS, parseContactCard, selectQrShareUri } from '../../../utils/humocoUri';
 import { normalizeGeoList } from '../../../utils/geoUtils';
 import { formatGeoChipLabel } from '../../../utils/offlineGeoMap';
 import { translateError } from '../../../utils/errorHelper';
@@ -189,8 +189,9 @@ export function ReceivePaymentRequestCard({
             return;
         }
         let active = true;
+        const qrUri = selectQrShareUri(generatedPaymentUri);
         profileService
-            .encodeTextQrSvg(generatedPaymentUri)
+            .encodeTextQrSvg(qrUri)
             .then((svg) => {
                 if (active) {
                     const valid = typeof svg === 'string' && svg.includes('<svg');

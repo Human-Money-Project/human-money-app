@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { UiModeProvider } from '../../../context/UiModeContext';
+import { normalizeShareLink } from '../../../utils/humocoUri';
 import { ContactViewDialog } from '../ContactViewDialog';
 import { copyToClipboard } from '../../../utils/clipboard';
 import type { Contact } from '../../../types';
@@ -152,9 +153,12 @@ describe('ContactViewDialog', () => {
     await waitFor(() => {
       expect(copyToClipboard).toHaveBeenCalledTimes(1);
     });
-    const copiedUri = vi.mocked(copyToClipboard).mock.calls[0][0];
-    expect(copiedUri.startsWith('humoco://contact?')).toBe(true);
-    const params = new URLSearchParams(copiedUri.slice('humoco://contact?'.length));
+    const copiedShareUri = vi.mocked(copyToClipboard).mock.calls[0][0];
+    expect(copiedShareUri.startsWith('https://hmon.me/contact#')).toBe(true);
+    const copiedUri = normalizeShareLink(copiedShareUri);
+    expect(copiedUri).not.toBeNull();
+    expect(copiedUri!.startsWith('humoco://contact?')).toBe(true);
+    const params = new URLSearchParams(copiedUri!.slice('humoco://contact?'.length));
     expect(params.get('did')).toBe(baseContact.did);
     expect(params.get('name')).toBe('Clara Berg');
     expect(params.getAll('sync')).toEqual([
@@ -199,7 +203,9 @@ describe('ContactViewDialog', () => {
     await waitFor(() => {
       expect(copyToClipboard).toHaveBeenCalledTimes(1);
     });
-    const copiedUri = vi.mocked(copyToClipboard).mock.calls[0][0];
+    const copiedShareUri = vi.mocked(copyToClipboard).mock.calls[0][0];
+    expect(copiedShareUri.startsWith('https://hmon.me/contact#')).toBe(true);
+    const copiedUri = normalizeShareLink(copiedShareUri)!;
     const params = new URLSearchParams(copiedUri.slice('humoco://contact?'.length));
     expect(params.get('did')).toBe(baseContact.did);
     expect(params.has('name')).toBe(false);

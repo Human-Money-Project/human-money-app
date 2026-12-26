@@ -214,7 +214,7 @@ export const HmnnCellsSection: React.FC<HmnnCellsSectionProps> = ({ protectActio
                     type="text"
                     value={joinUri}
                     onChange={(e) => setJoinUri(e.target.value)}
-                    placeholder="humoco://cell?net=...&url=https://..."
+                    placeholder="https://hmon.me/cell#..."
                     data-testid="hmnn-join-uri-input"
                     className="flex-1 px-3 py-2 text-xs rounded-xl border border-theme-subtle bg-white text-theme-primary focus:outline-none focus:ring-2 focus:ring-theme-primary/20"
                 />

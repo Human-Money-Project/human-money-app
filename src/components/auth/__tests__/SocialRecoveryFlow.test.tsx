@@ -5,6 +5,7 @@ import { recoveryService } from '../../../services/recoveryService';
 import { profileService } from '../../../services/profileService';
 import { authService } from '../../../services/authService';
 import { copyToClipboard } from '../../../utils/clipboard';
+import { normalizeShareLink } from '../../../utils/humocoUri';
 import { ActiveRecoverySessionDto } from '../../../types';
 
 vi.mock('../../../utils/clipboard', () => ({
@@ -623,9 +624,10 @@ describe('SocialRecoveryFlow Component', () => {
         fireEvent.click(screen.getByTestId('social-toggle-request-qr-btn'));
 
         await waitFor(() => {
-            expect(profileService.encodeTextQrSvg).toHaveBeenCalledWith(
-                'humoco://recovery-req?v=1&pk=abc'
-            );
+            const calls = vi.mocked(profileService.encodeTextQrSvg).mock.calls;
+            const qrUri = calls[calls.length - 1]?.[0];
+            expect(qrUri?.startsWith('https://hmon.me/recovery-req#')).toBe(true);
+            expect(normalizeShareLink(qrUri)).toBe('humoco://recovery-req?v=1&pk=abc');
             expect(
                 screen.getByTestId('social-request-qr').querySelector('svg rect[width="99"]')
             ).not.toBeNull();

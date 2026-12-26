@@ -181,9 +181,15 @@ pub fn approve_guardian_recovery_request_impl(
         released_at: now_secs,
     };
 
-    let reply_uri =
+    let canonical_reply_uri =
         seal_guardian_release_reply(&link.pk_temp, &payload).map_err(FrontendError::from)?;
-    let reply_qr_svg = encode_qr_svg(reply_uri.as_bytes()).ok();
+    let reply_uri = humoco_market::wrap_share_link(&canonical_reply_uri)
+        .unwrap_or_else(|| canonical_reply_uri.clone());
+    let qr_uri = humoco_market::select_qr_share_uri(
+        &canonical_reply_uri,
+        humoco_market::MAX_SCREEN_QR_BYTES,
+    );
+    let reply_qr_svg = encode_qr_svg(qr_uri.as_bytes()).ok();
 
     Ok(ApproveGuardianRecoveryResultDto {
         reply_uri,

@@ -330,6 +330,35 @@ describe('App FIFO launch queue with deferred ack (H9)', () => {
     });
   });
 
+  it('routes https://hmon.me/recovery-reply pre-login and deduplicates matching humoco:// duplicates', async () => {
+    const replyData = 'D'.repeat(40);
+    const webReplyUri = `https://hmon.me/recovery-reply#${replyData}`;
+    const canonicalReplyUri = `humoco://recovery-reply?v=1&data=${replyData}`;
+    const acked: string[] = [];
+
+    (invoke as Mock).mockImplementation(async (cmd: string, args?: { item?: string }) => {
+      if (cmd === 'peek_startup_launch_items') return [webReplyUri, canonicalReplyUri];
+      if (cmd === 'ack_startup_launch_item' && args?.item) {
+        acked.push(args.item);
+        return true;
+      }
+      return undefined;
+    });
+
+    vi.mocked(recoveryService.getActiveRecoverySession).mockResolvedValueOnce(null);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(acked).toEqual([webReplyUri]);
+    });
+    expect(mockNavigate).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).toHaveBeenCalledWith({
+      view: 'restore_backup',
+      initialMethod: 'social',
+      initialPayload: canonicalReplyUri,
+    });
+  });
+
   it('routes accepted card URI to marketplace, surfaces rejected_offender feedback, and keeps un-acked on auth cancel', async () => {
     const cardUri = 'humoco://card?env=eyJjYXJkX3dpcmUiOiJhLmIuYyJ9';
     const acked: string[] = [];
@@ -538,6 +567,37 @@ describe('App FIFO launch queue with deferred ack (H9)', () => {
     expect(mockNavigate).toHaveBeenCalledWith({
       view: 'marketplace',
       selectedDid: 'did:key:zBobCard',
+    });
+  });
+
+  it('deduplicates a staged Android incoming_launch file against the matching canonical URI', async () => {
+    const stagedPath = '/data/user/0/human.money.app/cache/incoming_launch/1000-contact.humoco';
+    const canonicalContact = 'humoco://contact?did=did:key:zAlice&name=Alice';
+    const webContact = 'https://hmon.me/contact#ZGlkPWRpZDprZXk6ekFsaWNlJm5hbWU9QWxpY2U';
+    const acked: string[] = [];
+
+    (invoke as Mock).mockImplementation(async (cmd: string, args?: { item?: string }) => {
+      if (cmd === 'peek_startup_launch_items') return [stagedPath, canonicalContact];
+      if (cmd === 'ack_startup_launch_item' && args?.item) {
+        acked.push(args.item);
+        return true;
+      }
+      return undefined;
+    });
+    (readFile as Mock).mockResolvedValue(new TextEncoder().encode(webContact));
+
+    mockSessionState.isAuthenticated = true;
+    mockNavState.appState = { view: 'dashboard' };
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(acked).toEqual([stagedPath, canonicalContact]);
+    });
+    expect(mockNavigate).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).toHaveBeenCalledWith({
+      view: 'address_book',
+      initialContactPayload: canonicalContact,
     });
   });
 });

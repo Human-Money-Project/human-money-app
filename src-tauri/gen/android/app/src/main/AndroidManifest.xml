@@ -40,6 +40,18 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="humoco" />
             </intent-filter>
+            <!-- Verified Android App Links for the 6 allowlisted hmon.me share paths (never /kit, /peer, or /card) -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="hmon.me" android:path="/contact" />
+                <data android:scheme="https" android:host="hmon.me" android:path="/pay" />
+                <data android:scheme="https" android:host="hmon.me" android:path="/sync" />
+                <data android:scheme="https" android:host="hmon.me" android:path="/cell" />
+                <data android:scheme="https" android:host="hmon.me" android:path="/recovery-req" />
+                <data android:scheme="https" android:host="hmon.me" android:path="/recovery-reply" />
+            </intent-filter>
             <!-- Receive extensionless content:// / file:// transfers from Bluetooth OPP, Quick Share & file managers -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

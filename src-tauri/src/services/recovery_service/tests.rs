@@ -2356,7 +2356,10 @@ fn test_import_guardian_reply_rejects_sas_code_with_recovery_error_code() {
     let base_dir = TempDirGuard::new("recovery_sas_error_code");
     let session_file = base_dir.join("active_recovery_session.json");
     let sess = start_social_recovery_session_impl(None, None, None, &session_file).unwrap();
-    assert!(sess.request_uri.starts_with("humoco://recovery-req?"));
+    assert!(sess.request_uri.starts_with("https://hmon.me/recovery-req#"));
+    assert!(humoco_market::normalize_share_link(&sess.request_uri)
+        .unwrap()
+        .starts_with("humoco://recovery-req?"));
 
     let res = import_guardian_recovery_reply_impl("232-769".to_string(), &session_file);
     let err = res

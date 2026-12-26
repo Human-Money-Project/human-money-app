@@ -190,8 +190,10 @@ pub fn start_social_recovery_session_impl(
 
     let sas_code = compute_recovery_sas(pk_temp.as_bytes());
     let now_secs = crate::sync_client::current_unix_timestamp();
-    let request_uri =
+    let canonical_request_uri =
         build_recovery_request_uri(pk_temp.as_bytes(), now_secs, name_hint.as_deref());
+    let request_uri = humoco_market::wrap_share_link(&canonical_request_uri)
+        .unwrap_or(canonical_request_uri);
     let resolved_mode = match session_mode.as_deref() {
         Some("reset_local_password") => "reset_local_password".to_string(),
         _ => "restore_new_device".to_string(),

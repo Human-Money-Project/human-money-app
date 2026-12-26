@@ -21,6 +21,7 @@ import {
   extractCardPayload,
   extractPeerUri,
   isValidUserIdFormat,
+  normalizeShareLink,
 } from '../humocoUri';
 import { formatDisplaySyncUrl, formatShortSyncUrl, isSyncListJsonUrl } from '../syncUrl';
 
@@ -142,15 +143,18 @@ describe('humocoUri Utilities', () => {
       expect(text).toContain(`Empfänger: Biogarten Imkerei (${sampleDid})`);
       expect(text).toContain('Betrag: 15.5 Minuten');
       expect(text).toContain('Verwendungszweck: 2 Gläser Honig & Propolis');
-      expect(text).toContain('humoco://pay?');
-      expect(text).toContain(`to=${encodeURIComponent(sampleDid)}`);
-      expect(text).toContain(`name=${encodeURIComponent('Biogarten Imkerei')}`);
-      expect(text).toContain('amount=15.5');
-      expect(text).toContain('unit=Minuten');
-      expect(text).toContain('std=std-minuto-001');
-      expect(text).toContain('stdName=Minuto');
-      expect(text).toContain(`note=${encodeURIComponent('2 Gläser Honig & Propolis')}`);
-      expect(text).toContain('test=true');
+      expect(text).toContain('https://hmon.me/pay#');
+      const canonical = normalizeShareLink(text);
+      expect(canonical).not.toBeNull();
+      expect(canonical!).toContain('humoco://pay?');
+      expect(canonical!).toContain(`to=${encodeURIComponent(sampleDid)}`);
+      expect(canonical!).toContain(`name=${encodeURIComponent('Biogarten Imkerei')}`);
+      expect(canonical!).toContain('amount=15.5');
+      expect(canonical!).toContain('unit=Minuten');
+      expect(canonical!).toContain('std=std-minuto-001');
+      expect(canonical!).toContain('stdName=Minuto');
+      expect(canonical!).toContain(`note=${encodeURIComponent('2 Gläser Honig & Propolis')}`);
+      expect(canonical!).toContain('test=true');
     });
 
     it('builds a minimal payment request', () => {
@@ -162,7 +166,8 @@ describe('humocoUri Utilities', () => {
       expect(text).toContain(`Empfänger: ${sampleDid}`);
       expect(text).not.toContain('Betrag:');
       expect(text).not.toContain('Verwendungszweck:');
-      expect(text).toContain(`humoco://pay?to=${encodeURIComponent(sampleDid)}`);
+      expect(text).toContain('https://hmon.me/pay#');
+      expect(normalizeShareLink(text)).toBe(`humoco://pay?to=${encodeURIComponent(sampleDid)}&v=1`);
     });
   });
 

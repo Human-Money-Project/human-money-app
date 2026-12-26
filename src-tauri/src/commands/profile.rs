@@ -167,24 +167,24 @@ pub fn get_my_quick_contact_impl(
             format!("humoco://contact?{}", serializer.finish())
         };
 
-    let mut uri = build_uri(
+    let mut canonical_uri = build_uri(
         &sync_urls,
         &qr_name,
         post_slot_b64.as_deref(),
         post_token_b64.as_deref(),
     );
-    while sync_urls.len() > 1 && uri.len() > MAX_CONTACT_QR_URI_BYTES {
+    while sync_urls.len() > 1 && canonical_uri.len() > MAX_CONTACT_QR_URI_BYTES {
         sync_urls.pop();
-        uri = build_uri(
+        canonical_uri = build_uri(
             &sync_urls,
             &qr_name,
             post_slot_b64.as_deref(),
             post_token_b64.as_deref(),
         );
     }
-    if uri.len() > MAX_CONTACT_QR_URI_BYTES && !qr_name.is_empty() {
+    if canonical_uri.len() > MAX_CONTACT_QR_URI_BYTES && !qr_name.is_empty() {
         qr_name.clear();
-        uri = build_uri(
+        canonical_uri = build_uri(
             &sync_urls,
             &qr_name,
             post_slot_b64.as_deref(),
@@ -192,13 +192,17 @@ pub fn get_my_quick_contact_impl(
         );
     }
 
-    let qr_svg = humoco_market::encode_qr_svg(uri.as_bytes()).ok();
+    let share_uri =
+        humoco_market::wrap_share_link(&canonical_uri).unwrap_or_else(|| canonical_uri.clone());
+    let qr_uri =
+        humoco_market::select_qr_share_uri(&canonical_uri, humoco_market::MAX_SCREEN_QR_BYTES);
+    let qr_svg = humoco_market::encode_qr_svg(qr_uri.as_bytes()).ok();
 
     Ok(FrontendQuickContact {
         did: own_did,
         name: full_name,
         sync_urls,
-        uri,
+        uri: share_uri,
         qr_svg,
     })
 }
@@ -299,13 +303,16 @@ mod tests {
             ],
             "QuickContact must export compact write_url without https:// and /sync.php"
         );
-        assert!(quick.uri.starts_with("humoco://contact?"));
-        assert!(quick.uri.contains("did=did%3Akey%3A"));
-        assert!(quick.uri.contains("name=Alice+Schnell"));
-        assert!(quick.uri.contains("sync=own.example.com"));
-        assert!(quick.uri.contains("sync=sync.example.com"));
-        assert!(!quick.uri.contains("d-own12345"));
-        assert!(!quick.uri.contains("d-pub67890"));
+        assert!(quick.uri.starts_with("https://hmon.me/contact#"));
+        let canonical = humoco_market::normalize_share_link(&quick.uri)
+            .expect("quick contact web share link must normalize cleanly");
+        assert!(canonical.starts_with("humoco://contact?"));
+        assert!(canonical.contains("did=did%3Akey%3A"));
+        assert!(canonical.contains("name=Alice+Schnell"));
+        assert!(canonical.contains("sync=own.example.com"));
+        assert!(canonical.contains("sync=sync.example.com"));
+        assert!(!canonical.contains("d-own12345"));
+        assert!(!canonical.contains("d-pub67890"));
         let svg = quick.qr_svg.expect("quick contact must produce QR SVG");
         assert!(svg.contains("<svg") && svg.contains("</svg>"));
     }
@@ -591,10 +598,12 @@ mod tests {
         let state = crate::test_support::create_test_state(root_service);
         let quick = get_my_quick_contact_impl(&state, None, false).unwrap();
         assert_eq!(quick.name, "Alice Fallback");
+        assert!(quick.uri.starts_with("https://hmon.me/contact#"));
+        let canonical = humoco_market::normalize_share_link(&quick.uri).unwrap();
         assert!(
-            quick.uri.contains("name=Alice+Fallback"),
+            canonical.contains("name=Alice+Fallback"),
             "Expected fallback profile_name in URI, got {}",
-            quick.uri
+            canonical
         );
     }
 
@@ -628,7 +637,9 @@ mod tests {
         }
 
         let without_pt = get_my_quick_contact_impl(&state, None, false).unwrap();
-        let parsed_no_pt = url::Url::parse(&without_pt.uri).unwrap();
+        assert!(without_pt.uri.starts_with("https://hmon.me/contact#"));
+        let canonical_no_pt = humoco_market::normalize_share_link(&without_pt.uri).unwrap();
+        let parsed_no_pt = url::Url::parse(&canonical_no_pt).unwrap();
         let ps_no_pt = parsed_no_pt
             .query_pairs()
             .find(|(k, _)| k == "ps")
@@ -641,7 +652,9 @@ mod tests {
         );
 
         let with_pt = get_my_quick_contact_impl(&state, None, true).unwrap();
-        let parsed_with_pt = url::Url::parse(&with_pt.uri).unwrap();
+        assert!(with_pt.uri.starts_with("https://hmon.me/contact#"));
+        let canonical_with_pt = humoco_market::normalize_share_link(&with_pt.uri).unwrap();
+        let parsed_with_pt = url::Url::parse(&canonical_with_pt).unwrap();
         let ps_with_pt = parsed_with_pt
             .query_pairs()
             .find(|(k, _)| k == "ps")
@@ -694,7 +707,9 @@ mod tests {
             state.save_security_policy(&mut s, pol, Some(pw)).unwrap();
         }
         let qc = get_my_quick_contact_impl(&state, None, false).unwrap();
-        let parsed = url::Url::parse(&qc.uri).unwrap();
+        assert!(qc.uri.starts_with("https://hmon.me/contact#"));
+        let canonical = humoco_market::normalize_share_link(&qc.uri).unwrap();
+        let parsed = url::Url::parse(&canonical).unwrap();
         let ps = parsed
             .query_pairs()
             .find(|(k, _)| k == "ps")

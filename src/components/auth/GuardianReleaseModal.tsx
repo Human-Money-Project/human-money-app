@@ -14,6 +14,7 @@ import { postService } from '../../services/postService';
 import { GuardianRecoveryRequestInspectionDto, ApproveGuardianRecoveryResultDto } from '../../types';
 import { copyToClipboard } from '../../utils/clipboard';
 import { translateError } from '../../utils/errorHelper';
+import { extractHumocoDeepLink } from '../../utils/humocoUri';
 import { openFileAsBytes, saveBytesToFile } from '../../utils/fileIo';
 import {
     CheckCircle2,
@@ -148,7 +149,7 @@ export const GuardianReleaseModal: React.FC<GuardianReleaseModalProps> = ({
         setCopied(false);
         setCopiedReplyChat(false);
 
-        if (uri.toLowerCase().includes('humoco://recovery-req?')) {
+        if (extractHumocoDeepLink(uri)?.toLowerCase().startsWith('humoco://recovery-req?')) {
             inspectUriRef.current(uri, true);
         }
     }, [isOpen, initialRequestUri, initialOwnerDid]);
@@ -407,7 +408,7 @@ export const GuardianReleaseModal: React.FC<GuardianReleaseModalProps> = ({
                                             data-testid="guardian-request-uri-input"
                                             value={requestUri}
                                             onChange={(e) => setRequestUri(e.target.value)}
-                                            placeholder="humoco://recovery-req?v=1&..."
+                                            placeholder="https://hmon.me/recovery-req#..."
                                             className="text-xs font-mono"
                                         />
                                     </div>

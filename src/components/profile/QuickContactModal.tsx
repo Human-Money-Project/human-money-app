@@ -23,7 +23,7 @@ import { profileService } from '../../services/profileService';
 import { marketService } from '../../services/marketService';
 import { backupService } from '../../services/backupService';
 import { useOptionalSession } from '../../context/SessionContext';
-import { buildContactUri, parseContactCard } from '../../utils/humocoUri';
+import { buildContactUri, parseContactCard, wrapShareLink } from '../../utils/humocoUri';
 import { readFromClipboard } from '../../utils/clipboard';
 import { openFileAsBytes } from '../../utils/fileIo';
 import {
@@ -330,7 +330,7 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
     ];
 
     const parsedQuickContactUri = quickContact?.uri ? parseContactCard(quickContact.uri) : null;
-    const quickContactCopyText = quickContact
+    const canonicalQuickContactUri = quickContact
         ? buildContactUri({
               did: quickContact.did,
               name: quickContact.name || undefined,
@@ -338,6 +338,9 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
               postSlotIdB64: parsedQuickContactUri?.postSlotIdB64,
               postOpenTokenB64: allowOpenToken ? parsedQuickContactUri?.postOpenTokenB64 : undefined,
           })
+        : '';
+    const quickContactCopyText = canonicalQuickContactUri
+        ? wrapShareLink(canonicalQuickContactUri) ?? canonicalQuickContactUri
         : '';
 
     const handleToggleAllowOpenToken = async (checked: boolean) => {

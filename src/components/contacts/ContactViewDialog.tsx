@@ -19,7 +19,7 @@ import {
 import type { Contact, FrontendKnownCardSummary } from '../../types';
 import type { ResolvedCreatorBalance } from '../../hooks/useCreatorBalances';
 import { copyToClipboard } from '../../utils/clipboard';
-import { buildContactUri, normalizeSyncUrlInput } from '../../utils/humocoUri';
+import { buildContactUri, normalizeSyncUrlInput, wrapShareLink } from '../../utils/humocoUri';
 import { hasContactPostSync } from '../../utils/syncCapability';
 import { CreatorBalanceBadge } from '../common/CreatorBalanceBadge';
 import { Advanced } from '../ui/Advanced';
@@ -114,7 +114,8 @@ export const ContactViewDialog: React.FC<ContactViewDialogProps> = ({
 
     const handleShareContact = async () => {
         const uri = buildPublicContactShareUri(contact);
-        const ok = await copyToClipboard(uri);
+        const shareUri = wrapShareLink(uri) ?? uri;
+        const ok = await copyToClipboard(shareUri);
         if (!mountedRef.current || !ok) return;
         setShareCopied(true);
         if (copyResetTimerRef.current) {

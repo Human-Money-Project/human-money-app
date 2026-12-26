@@ -53,7 +53,6 @@ class MainActivity : TauriActivity() {
       "hmcbackup",
       "hmcrec"
     )
-    private val HUMOCO_URI_REGEX = Regex("""humoco://[^\s<>"']+""", RegexOption.IGNORE_CASE)
   }
 
   private fun applyScreenshotPolicy() {
@@ -219,7 +218,18 @@ class MainActivity : TauriActivity() {
     when (action) {
       Intent.ACTION_VIEW -> {
         incomingIntent.data?.let { uri ->
-          if (!"humoco".equals(uri.scheme, ignoreCase = true)) {
+          if (
+            "https".equals(uri.scheme, ignoreCase = true) &&
+            "hmon.me".equals(uri.host, ignoreCase = true) &&
+            uri.port == -1 &&
+            uri.userInfo == null &&
+            uri.encodedQuery == null &&
+            !uri.encodedFragment.isNullOrEmpty()
+          ) {
+            if (stageTextUriToIncomingLaunch(uri.toString())) {
+              stagedAny = true
+            }
+          } else if (!"humoco".equals(uri.scheme, ignoreCase = true)) {
             uris.add(uri)
           }
         }
@@ -228,9 +238,13 @@ class MainActivity : TauriActivity() {
         getParcelableStreamExtra(incomingIntent)?.let { uris.add(it) }
         collectClipDataUris(incomingIntent.clipData, uris)
         val sharedText = incomingIntent.getStringExtra(Intent.EXTRA_TEXT)
-        if (!sharedText.isNullOrBlank()) {
-          val match = HUMOCO_URI_REGEX.find(sharedText)
-          if (match != null && stageTextUriToIncomingLaunch(match.value)) {
+        if (
+          !sharedText.isNullOrBlank() &&
+          (sharedText.contains("https://hmon.me/", ignoreCase = true) ||
+            sharedText.contains("humoco://", ignoreCase = true))
+        ) {
+          // Stage full bounded text so multi-line wrapped base64url links stay intact for TS/Rust unwrapping.
+          if (stageTextUriToIncomingLaunch(sharedText)) {
             stagedAny = true
           }
         }

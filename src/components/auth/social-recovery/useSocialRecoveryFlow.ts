@@ -7,6 +7,7 @@ import { recoveryService } from '../../../services/recoveryService';
 import type { ActiveRecoverySessionDto, RecoveryCompletionResultDto } from '../../../types';
 import { copyToClipboard } from '../../../utils/clipboard';
 import { isBackendError, stringifyError, translateError } from '../../../utils/errorHelper';
+import { extractHumocoDeepLink, selectQrShareUri } from '../../../utils/humocoUri';
 
 export const QUESTION_CATALOG = RECOVERY_QUESTION_MAP;
 
@@ -136,7 +137,8 @@ export function useSocialRecoveryFlow({
                 setIsSubmitting(false);
                 return;
             }
-            if (/humoco:\/\/kit\b/i.test(uri) && !/humoco:\/\/recovery-reply\b/i.test(uri)) {
+            const normalizedUri = extractHumocoDeepLink(uri)?.toLowerCase() ?? '';
+            if (normalizedUri.startsWith('humoco://kit') && !normalizedUri.startsWith('humoco://recovery-reply')) {
                 setErrorMsg(
                     t(
                         'backup.replyWrongLinkKit',
@@ -197,7 +199,8 @@ export function useSocialRecoveryFlow({
 
     useEffect(() => {
         if (
-            !initialPayload?.toLowerCase().includes('humoco://recovery-reply') ||
+            !initialPayload ||
+            !extractHumocoDeepLink(initialPayload)?.toLowerCase().startsWith('humoco://recovery-reply') ||
             isLoadingSession ||
             autoImportedRef.current === initialPayload
         ) {
@@ -297,7 +300,9 @@ export function useSocialRecoveryFlow({
         }
         if (!requestQrSvg && session?.requestUri) {
             try {
-                const svg = await profileService.encodeTextQrSvg(session.requestUri);
+                const canonicalReq = extractHumocoDeepLink(session.requestUri) || session.requestUri;
+                const qrUri = selectQrShareUri(canonicalReq);
+                const svg = await profileService.encodeTextQrSvg(qrUri);
                 setRequestQrSvg(svg);
             } catch {
                 return;

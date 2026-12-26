@@ -108,14 +108,10 @@ pub(crate) fn classify_native_drop_paths(
     for path in paths.iter().take(MAX_NATIVE_DROP_PATHS) {
         if let Some(raw) = path.to_str() {
             let trimmed = raw.trim();
-            if trimmed
-                .as_bytes()
-                .get(..9)
-                .is_some_and(|p| p.eq_ignore_ascii_case(b"humoco://"))
-            {
+            if let Some(canonical) = humoco_market::normalize_share_link(trimmed) {
                 return Some(NativeFileDropEvent::Drop {
                     path: None,
-                    deep_link: Some(trimmed.to_string()),
+                    deep_link: Some(canonical),
                     rejection: None,
                 });
             }
@@ -269,7 +265,9 @@ pub(crate) fn delete_staged_incoming_launch_file(cache_dir: &std::path::Path, it
 }
 
 fn allow_launch_file_in_fs_scope(app: &AppHandle, item: &str) {
-    if item.to_ascii_lowercase().starts_with("humoco://") {
+    if item.to_ascii_lowercase().starts_with("humoco://")
+        || humoco_market::normalize_share_link(item).is_some()
+    {
         return;
     }
     let path = std::path::Path::new(item);
@@ -301,8 +299,8 @@ where
                 return None;
             }
             let lower = trimmed.to_ascii_lowercase();
-            if lower.starts_with("humoco://") {
-                return Some(trimmed.to_string());
+            if lower.starts_with("https://hmon.me/") || lower.starts_with("humoco://") {
+                return humoco_market::normalize_share_link(trimmed);
             }
             if lower.starts_with("file://") {
                 if let Ok(parsed) = url::Url::parse(trimmed) {
@@ -1203,7 +1201,7 @@ mod launch_tests {
 
         assert_eq!(extracted.len(), 6);
         assert_eq!(extracted[0], "humoco://pay?to=did:key:abc&amount=5");
-        assert_eq!(extracted[1], "HUMOCO://RECOVERY-REPLY?v=1&data=xyz");
+        assert_eq!(extracted[1], "humoco://recovery-reply?v=1&data=xyz");
         assert_eq!(extracted[2], file_path.to_string_lossy());
         assert_eq!(extracted[3], file_path.to_string_lossy());
         assert_eq!(extracted[4], upper_path.to_string_lossy());
@@ -1583,14 +1581,41 @@ mod launch_tests {
             })
         );
 
-        // humoco:// URI-list forwarded as deep link
+        // humoco:// URI-list forwarded as normalized canonical deep link
         let deep = std::path::PathBuf::from("  HUMOCO://pay?to=did:key:abc  ");
         assert_eq!(
             super::classify_native_drop_paths(std::slice::from_ref(&deep), MAX_LAUNCH_FILE_BYTES),
             Some(super::NativeFileDropEvent::Drop {
                 path: None,
-                deep_link: Some("HUMOCO://pay?to=did:key:abc".to_string()),
+                deep_link: Some("humoco://pay?to=did:key:abc".to_string()),
                 rejection: None,
+            })
+        );
+        // Valid hmon.me share link normalizes to canonical humoco://; excluded /kit is rejected.
+        let web_sync = std::path::PathBuf::from(
+            "https://hmon.me/sync#dXJsPWh0dHBzJTNBJTJGJTJGcG9zdGZhY2guZXhhbXBsZS5vcmc",
+        );
+        assert_eq!(
+            super::classify_native_drop_paths(
+                std::slice::from_ref(&web_sync),
+                MAX_LAUNCH_FILE_BYTES
+            ),
+            Some(super::NativeFileDropEvent::Drop {
+                path: None,
+                deep_link: Some("humoco://sync?url=https%3A%2F%2Fpostfach.example.org".to_string()),
+                rejection: None,
+            })
+        );
+        let excluded_kit = std::path::PathBuf::from("https://hmon.me/kit#dj0xJmVudD0wMA");
+        assert_eq!(
+            super::classify_native_drop_paths(
+                std::slice::from_ref(&excluded_kit),
+                MAX_LAUNCH_FILE_BYTES
+            ),
+            Some(super::NativeFileDropEvent::Drop {
+                path: None,
+                deep_link: None,
+                rejection: Some("unreadable"),
             })
         );
     }

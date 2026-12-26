@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { readFile, writeFile } from '@tauri-apps/plugin-fs';
+import { normalizeShareLink } from '../../../utils/humocoUri';
 import { QuickContactModal } from '../QuickContactModal';
 import { UiModeProvider } from '../../../context/UiModeContext';
 import { profileService } from '../../../services/profileService';
@@ -136,10 +137,13 @@ describe('QuickContactModal Component', () => {
         fireEvent.click(copyBtn);
 
         await waitFor(() => {
-            expect(clipboard.copyToClipboard).toHaveBeenCalledWith(
-                expect.stringContaining('humoco://contact?did=did%3Akey%3Az6MkpTHR8VNsBxYqzFoH1oMrY')
-            );
+            expect(clipboard.copyToClipboard).toHaveBeenCalledTimes(1);
         });
+        const copied = vi.mocked(clipboard.copyToClipboard).mock.calls[0][0];
+        expect(copied.startsWith('https://hmon.me/contact#')).toBe(true);
+        expect(normalizeShareLink(copied)).toContain(
+            'humoco://contact?did=did%3Akey%3Az6MkpTHR8VNsBxYqzFoH1oMrY',
+        );
     });
 
     it('switches to business card tab and lets unpublished users publish deliberately', async () => {
@@ -638,7 +642,10 @@ describe('QuickContactModal Component', () => {
             expect(clipboard.copyToClipboard).toHaveBeenCalledTimes(1);
         });
         const copied = vi.mocked(clipboard.copyToClipboard).mock.calls[0][0];
-        const parsed = new URL(copied);
+        expect(copied.startsWith('https://hmon.me/contact#')).toBe(true);
+        const canonical = normalizeShareLink(copied);
+        expect(canonical).not.toBeNull();
+        const parsed = new URL(canonical!);
         expect(parsed.searchParams.get('ps')).toBe(ps);
         expect(parsed.searchParams.get('pt')).toBeNull();
     });

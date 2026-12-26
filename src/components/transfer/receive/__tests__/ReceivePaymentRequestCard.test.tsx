@@ -4,6 +4,7 @@ import { ReceivePaymentRequestCard } from '../ReceivePaymentRequestCard';
 import { contactService } from '../../../../services/contactService';
 import { postService } from '../../../../services/postService';
 import { profileService } from '../../../../services/profileService';
+import { normalizeShareLink } from '../../../../utils/humocoUri';
 import type { Contact, PublicProfile, VoucherStandardInfo } from '../../../../types';
 
 vi.mock('../../../../services/profileService', () => ({
@@ -126,7 +127,9 @@ allowed_t_types = ["init", "transfer"]
 
         await waitFor(() => {
             const calls = vi.mocked(profileService.encodeTextQrSvg).mock.calls;
-            expect(calls[calls.length - 1]?.[0]).toContain('geo=51.11%3A10.93%3A5%2C52.52%3A13.4%3A20');
+            const qrArg = calls[calls.length - 1]?.[0];
+            expect(qrArg?.startsWith('https://hmon.me/pay#')).toBe(true);
+            expect(normalizeShareLink(qrArg)).toContain('geo=51.11%3A10.93%3A5%2C52.52%3A13.4%3A20');
         });
 
         fireEvent.click(geoCheckbox);
@@ -134,7 +137,8 @@ allowed_t_types = ["init", "transfer"]
 
         await waitFor(() => {
             const calls = vi.mocked(profileService.encodeTextQrSvg).mock.calls;
-            expect(calls[calls.length - 1]?.[0]).not.toContain('geo=');
+            const qrArg = calls[calls.length - 1]?.[0];
+            expect(normalizeShareLink(qrArg)).not.toContain('geo=');
         });
     });
 
