@@ -7,10 +7,12 @@ import { profileService } from '../../services/profileService';
 import { authService } from '../../services/authService';
 import { recoveryService } from '../../services/recoveryService';
 import { ActiveRecoverySessionDto, MnemonicLanguage } from '../../types';
-import { translateError } from '../../utils/errorHelper';
+import { isBackendError, translateError } from '../../utils/errorHelper';
 import { logger } from '../../utils/log';
 import { cleanSeedText, pickControlWordIndices } from '../../utils/seedUtils';
+import { isAndroidPlatform } from '../../utils/platform';
 import { Button } from '../ui/Button';
+import { Input } from '../ui/Input';
 import { AuthLayout } from './AuthLayout';
 import {
     ExpertDeviceSettingsCard,
@@ -25,7 +27,7 @@ import {
 import { ResumeSocialRecoveryBanner } from './ResumeSocialRecoveryBanner';
 import { detectSystemMnemonicLanguage } from './SeedPhraseInput';
 
-type WizardStep = 'display_seed' | 'confirm_seed' | 'set_password';
+type WizardStep = 'display_seed' | 'confirm_seed' | 'set_password' | 'post_create_quick_access';
 
 interface CreateNewProfileProps {
     onProfileCreated: (profileName?: string, folderName?: string) => void;
@@ -74,6 +76,16 @@ export function CreateNewProfile({
     const [profileName, setProfileName] = useState('');
     const [password, setPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
+    const [createdProfileInfo, setCreatedProfileInfo] = useState<{
+        profileName: string;
+        folderName?: string;
+        biometricAvailable: boolean;
+    } | null>(null);
+    const [quickPinMode, setQuickPinMode] = useState(false);
+    const [quickPin, setQuickPin] = useState('');
+    const [quickPinConfirm, setQuickPinConfirm] = useState('');
+    const [quickAccessBusy, setQuickAccessBusy] = useState(false);
+    const [quickAccessError, setQuickAccessError] = useState('');
     const passwordInputRef = useRef<HTMLInputElement>(null);
     const confirmTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const createTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -230,7 +242,23 @@ export function CreateNewProfile({
                     ? listed.find((p) => p.profileName === trimmedName)
                     : undefined;
                 setFeedbackMsg('');
-                onProfileCreated(trimmedName, created?.folderName);
+                if (isAndroidPlatform() && created?.folderName) {
+                    const pinDto = await authService
+                        .getProfilePinStatus(created.folderName)
+                        .catch(() => null);
+                    setCreatedProfileInfo({
+                        profileName: trimmedName,
+                        folderName: created.folderName,
+                        biometricAvailable: Boolean(pinDto?.biometricAvailable),
+                    });
+                    setQuickAccessError('');
+                    setQuickPinMode(false);
+                    setWizardStep('post_create_quick_access');
+                } else {
+                    setPassword('');
+                    setConfirmPassword('');
+                    onProfileCreated(trimmedName, created?.folderName);
+                }
             } catch (err) {
                 setFeedbackType('error');
                 setFeedbackMsg(`${t('profile.errorPrefix')}: ${translateError(err, t)}`);
@@ -240,7 +268,173 @@ export function CreateNewProfile({
         }, 150);
     };
 
+    const finishPostCreateQuickAccess = () => {
+        const info = createdProfileInfo;
+        setPassword('');
+        setConfirmPassword('');
+        setQuickPin('');
+        setQuickPinConfirm('');
+        setQuickAccessError('');
+        setCreatedProfileInfo(null);
+        onProfileCreated(info?.profileName, info?.folderName);
+    };
+
+    const handleEnablePostCreateBiometric = async () => {
+        if (!createdProfileInfo?.folderName || quickAccessBusy) return;
+        setQuickAccessBusy(true);
+        setQuickAccessError('');
+        try {
+            await authService.enableProfileBiometric(password, createdProfileInfo.folderName, {
+                promptTitle: t('auth.biometricPromptTitle'),
+                promptSubtitle: t('auth.biometricPromptSubtitle'),
+                promptNegative: t('common.cancel'),
+            });
+            finishPostCreateQuickAccess();
+        } catch (err) {
+            if (isBackendError(err) && err.code === 'error.auth.biometricCancelled') {
+                setQuickAccessError('');
+            } else {
+                setQuickAccessError(translateError(err, t));
+            }
+        } finally {
+            setQuickAccessBusy(false);
+        }
+    };
+
+    const handleEnablePostCreatePin = async (e: FormEvent) => {
+        e.preventDefault();
+        if (!createdProfileInfo?.folderName || quickAccessBusy) return;
+        if (!/^\d{6,8}$/.test(quickPin)) {
+            setQuickAccessError(t('settings.pinValidationDigits'));
+            return;
+        }
+        if (quickPin !== quickPinConfirm) {
+            setQuickAccessError(t('settings.pinValidationMismatch'));
+            return;
+        }
+        setQuickAccessBusy(true);
+        setQuickAccessError('');
+        try {
+            await authService.enableProfilePin(
+                password,
+                quickPin,
+                'dailyPay',
+                createdProfileInfo.folderName
+            );
+            finishPostCreateQuickAccess();
+        } catch (err) {
+            setQuickAccessError(translateError(err, t));
+        } finally {
+            setQuickAccessBusy(false);
+        }
+    };
+
     const renderContent = () => {
+        if (wizardStep === 'post_create_quick_access' && createdProfileInfo) {
+            return (
+                <div className="space-y-5 text-center" data-testid="post-create-quick-access">
+                    <div className="mx-auto w-14 h-14 rounded-2xl bg-theme-primary/10 text-theme-primary flex items-center justify-center">
+                        <Fingerprint size={28} />
+                    </div>
+                    <div className="space-y-1.5">
+                        <h2 className="text-xl font-black text-theme-secondary">
+                            {t('auth.postCreateQuickAccessTitle')}
+                        </h2>
+                        <p className="text-xs text-theme-light leading-relaxed">
+                            {t('auth.postCreateQuickAccessDesc')}
+                        </p>
+                    </div>
+                    {quickAccessError && (
+                        <div
+                            role="alert"
+                            className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700"
+                        >
+                            {quickAccessError}
+                        </div>
+                    )}
+                    {!quickPinMode ? (
+                        <div className="space-y-3">
+                            {createdProfileInfo.biometricAvailable && (
+                                <Button
+                                    type="button"
+                                    disabled={quickAccessBusy}
+                                    data-testid="post-create-biometric-btn"
+                                    onClick={() => void handleEnablePostCreateBiometric()}
+                                    className="w-full py-3.5 rounded-2xl gap-2"
+                                >
+                                    <Fingerprint size={18} />
+                                    <span>{t('auth.postCreateEnableFingerprint')}</span>
+                                </Button>
+                            )}
+                            <Button
+                                type="button"
+                                variant={createdProfileInfo.biometricAvailable ? 'secondary' : 'primary'}
+                                disabled={quickAccessBusy}
+                                data-testid="post-create-pin-open-btn"
+                                onClick={() => {
+                                    setQuickAccessError('');
+                                    setQuickPinMode(true);
+                                }}
+                                className="w-full py-3.5 rounded-2xl gap-2"
+                            >
+                                <Lock size={16} />
+                                <span>{t('auth.postCreateEnablePin')}</span>
+                            </Button>
+                            <button
+                                type="button"
+                                disabled={quickAccessBusy}
+                                data-testid="post-create-skip-btn"
+                                onClick={finishPostCreateQuickAccess}
+                                className="text-xs font-semibold text-theme-light hover:text-theme-primary transition-colors cursor-pointer pt-1"
+                            >
+                                {t('auth.postCreateSkipLater')}
+                            </button>
+                        </div>
+                    ) : (
+                        <form onSubmit={(e) => void handleEnablePostCreatePin(e)} className="space-y-3 text-left">
+                            <Input
+                                type="password"
+                                inputMode="numeric"
+                                maxLength={8}
+                                value={quickPin}
+                                onChange={(e) => setQuickPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                                placeholder={t('settings.pinInputPlaceholder')}
+                                data-testid="post-create-pin-input"
+                            />
+                            <Input
+                                type="password"
+                                inputMode="numeric"
+                                maxLength={8}
+                                value={quickPinConfirm}
+                                onChange={(e) => setQuickPinConfirm(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                                placeholder={t('settings.pinConfirmPlaceholder')}
+                                data-testid="post-create-pin-confirm-input"
+                            />
+                            <div className="flex justify-between gap-2 pt-1">
+                                <Button
+                                    type="button"
+                                    variant="secondary"
+                                    size="sm"
+                                    disabled={quickAccessBusy}
+                                    onClick={() => setQuickPinMode(false)}
+                                >
+                                    {t('common.back')}
+                                </Button>
+                                <Button
+                                    type="submit"
+                                    size="sm"
+                                    disabled={quickAccessBusy || quickPin.length < 6 || quickPinConfirm.length < 6}
+                                    data-testid="post-create-pin-save-btn"
+                                >
+                                    {t('settings.pinSaveButton')}
+                                </Button>
+                            </div>
+                        </form>
+                    )}
+                </div>
+            );
+        }
+
         if (!isExpertMode) {
             return (
                 <StandardQuickCreateStep

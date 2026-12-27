@@ -10,10 +10,14 @@ import { ConfirmationModal } from '../ui/ConfirmationModal';
 import { GuardianSetupModal } from '../auth/GuardianSetupModal';
 import { EmergencyKitModal } from '../auth/EmergencyKitModal';
 import { useSession } from '../../context/SessionContext';
+import { authService } from '../../services/authService';
 import { recoveryService } from '../../services/recoveryService';
 import { translateError } from '../../utils/errorHelper';
 import { openFileAsBytes, saveBytesToFile } from '../../utils/fileIo';
 import { isAndroidPlatform } from '../../utils/platform';
+import { pickControlWordIndices } from '../../utils/seedUtils';
+import { Input } from '../ui/Input';
+import { ModalShell } from '../ui/ModalShell';
 
 export const IdentityRecoveryCard: React.FC = () => {
     const { t } = useTranslation();
@@ -29,6 +33,49 @@ export const IdentityRecoveryCard: React.FC = () => {
     const [revokeFeedback, setRevokeFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
     const [exportingGuardianDid, setExportingGuardianDid] = useState<string | null>(null);
     const [isImportingRecoveryFile, setIsImportingRecoveryFile] = useState(false);
+
+    // Purge locally retained recovery words (requires explicit master password + 3 control words)
+    const [isPurgeModalOpen, setIsPurgeModalOpen] = useState(false);
+    const [purgeIndices, setPurgeIndices] = useState<[number, number, number]>([2, 6, 10]);
+    const [purgeWords, setPurgeWords] = useState<Record<number, string>>({});
+    const [purgePassword, setPurgePassword] = useState('');
+    const [purgeError, setPurgeError] = useState('');
+    const [isPurgingWords, setIsPurgingWords] = useState(false);
+
+    const openPurgeModal = () => {
+        setPurgeIndices(pickControlWordIndices(12));
+        setPurgeWords({});
+        setPurgePassword('');
+        setPurgeError('');
+        setIsPurgeModalOpen(true);
+    };
+
+    const handlePurgeRetainedMnemonic = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (isPurgingWords) return;
+        const confirmed = purgeIndices.map((idx) => ({
+            index: idx + 1,
+            word: (purgeWords[idx] || '').trim(),
+        }));
+        if (confirmed.some((c) => !c.word) || !purgePassword) {
+            setPurgeError(t('backup.purgeWordsMissingFields'));
+            return;
+        }
+        setIsPurgingWords(true);
+        setPurgeError('');
+        try {
+            await authService.purgeRetainedMnemonic(purgePassword, confirmed);
+            setIsPurgeModalOpen(false);
+            setPurgePassword('');
+            setPurgeWords({});
+            setRevokeFeedback({ type: 'success', text: t('backup.purgeWordsSuccess') });
+            await loadProtectionStatus();
+        } catch (err) {
+            setPurgeError(translateError(err, t));
+        } finally {
+            setIsPurgingWords(false);
+        }
+    };
 
     const loadProtectionStatus = useCallback(async () => {
         if (typeof recoveryService?.getRecoveryProtectionStatus !== 'function') return;
@@ -277,6 +324,24 @@ export const IdentityRecoveryCard: React.FC = () => {
                                         : t('backup.emergencyKitPrintButton')}
                                 </span>
                             </Button>
+                            {protectionStatus?.hasRetainedMnemonic === true && (
+                                <button
+                                    type="button"
+                                    data-testid="purge-retained-mnemonic-open-btn"
+                                    onClick={openPurgeModal}
+                                    className="w-full text-center text-[11px] font-semibold text-rose-700 hover:underline cursor-pointer pt-1"
+                                >
+                                    {t('backup.purgeWordsOpenButton')}
+                                </button>
+                            )}
+                            {protectionStatus?.hasRetainedMnemonic === false && (
+                                <p
+                                    data-testid="purge-retained-mnemonic-removed-badge"
+                                    className="text-center text-[11px] font-medium text-emerald-700 pt-1"
+                                >
+                                    {t('backup.purgeWordsRemovedBadge')}
+                                </p>
+                            )}
                         </div>
 
                         {/* Social Recovery / Guardians Card */}
@@ -504,6 +569,99 @@ export const IdentityRecoveryCard: React.FC = () => {
                     loadProtectionStatus();
                 }}
             />
+
+            <ModalShell
+                isOpen={isPurgeModalOpen}
+                onClose={() => {
+                    if (!isPurgingWords) setIsPurgeModalOpen(false);
+                }}
+                maxWidth="md"
+                title={t('backup.purgeWordsModalTitle')}
+                description={t('backup.purgeWordsModalDesc')}
+            >
+                <form onSubmit={(e) => void handlePurgeRetainedMnemonic(e)} className="space-y-4">
+                    <AlertBanner variant="warning">
+                        <span className="text-xs leading-relaxed">
+                            {t('backup.purgeWordsWarning')}
+                        </span>
+                    </AlertBanner>
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setIsPurgeModalOpen(false);
+                            setIsEmergencyKitOpen(true);
+                        }}
+                        className="text-xs font-bold text-theme-primary hover:underline cursor-pointer"
+                    >
+                        {t('backup.purgeWordsShowSheetFirst')}
+                    </button>
+                    {purgeError && <AlertBanner variant="error">{purgeError}</AlertBanner>}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        {purgeIndices.map((idx) => (
+                            <div key={idx} className="space-y-1">
+                                <label
+                                    htmlFor={`purge-word-${idx}`}
+                                    className="block text-[11px] font-bold text-theme-secondary"
+                                >
+                                    {t('backup.purgeWordsIndexLabel', { index: idx + 1 })}
+                                </label>
+                                <Input
+                                    id={`purge-word-${idx}`}
+                                    data-testid={`purge-word-input-${idx + 1}`}
+                                    autoComplete="off"
+                                    value={purgeWords[idx] || ''}
+                                    disabled={isPurgingWords}
+                                    onChange={(e) =>
+                                        setPurgeWords((prev) => ({ ...prev, [idx]: e.target.value }))
+                                    }
+                                />
+                            </div>
+                        ))}
+                    </div>
+                    <div className="space-y-1">
+                        <label
+                            htmlFor="purge-words-master-pw"
+                            className="block text-xs font-bold text-theme-secondary"
+                        >
+                            {t('settings.pinMasterPasswordLabel')}
+                        </label>
+                        <Input
+                            id="purge-words-master-pw"
+                            data-testid="purge-words-password-input"
+                            type="password"
+                            showToggle
+                            value={purgePassword}
+                            disabled={isPurgingWords}
+                            onChange={(e) => setPurgePassword(e.target.value)}
+                            placeholder={t('auth.enterAccessPassword')}
+                        />
+                    </div>
+                    <div className="flex justify-end gap-2 pt-1">
+                        <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={isPurgingWords}
+                            onClick={() => setIsPurgeModalOpen(false)}
+                        >
+                            {t('common.cancel')}
+                        </Button>
+                        <Button
+                            type="submit"
+                            variant="danger"
+                            size="sm"
+                            disabled={
+                                isPurgingWords ||
+                                !purgePassword ||
+                                purgeIndices.some((idx) => !(purgeWords[idx] || '').trim())
+                            }
+                            data-testid="purge-words-confirm-btn"
+                        >
+                            {isPurgingWords ? t('common.saving') : t('backup.purgeWordsConfirmButton')}
+                        </Button>
+                    </div>
+                </form>
+            </ModalShell>
 
             <ConfirmationModal
                 isOpen={isRevokeModalOpen}

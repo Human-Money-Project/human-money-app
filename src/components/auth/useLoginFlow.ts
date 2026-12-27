@@ -29,7 +29,7 @@ export function useLoginFlow({
     const [selectedProfile, setSelectedProfile] = useState<string>('');
     const [password, setPassword] = useState('');
     const [pinStatus, setPinStatus] = useState<ProfilePinStatusDto | null>(null);
-    const [authMethod, setAuthMethod] = useState<'pin' | 'password'>('password');
+    const [authMethod, setAuthMethod] = useState<'pin' | 'biometric' | 'password'>('password');
     const [pin, setPin] = useState('');
     const [feedbackMsg, setFeedbackMsg] = useState(initialNotice ?? '');
     const [feedbackType, setFeedbackType] = useState<'error' | 'success' | 'info' | null>(
@@ -131,7 +131,7 @@ export function useLoginFlow({
                 if (!active) return;
                 if (dto && dto.enabled) {
                     setPinStatus(dto);
-                    setAuthMethod('pin');
+                    setAuthMethod(dto.method === 'biometric' ? 'biometric' : 'pin');
                 } else {
                     setPinStatus(dto ?? null);
                     setAuthMethod('password');
@@ -252,6 +252,48 @@ export function useLoginFlow({
                 setIsLoggingIn(false);
             }
         }, 150);
+    };
+
+    const handleBiometricLogin = async () => {
+        if (!selectedProfile || isLoggingIn) return;
+        setIsLoggingIn(true);
+        setFeedback('', null);
+        const profileToLogin = selectedProfile;
+        try {
+            const localInstanceId = await authService.getLocalInstanceId();
+            await authService.loginWithBiometric({
+                folderName: profileToLogin,
+                cleanupOnLogin: true,
+                localInstanceId,
+                promptTitle: t('auth.biometricPromptTitle'),
+                promptSubtitle: t('auth.biometricPromptSubtitle'),
+                promptNegative: t('common.cancel'),
+            });
+            const loggedInProfile = profiles.find((p) => p.folderName === profileToLogin);
+            if (loggedInProfile) {
+                onLoginSuccess(loggedInProfile.profileName, loggedInProfile.folderName);
+            }
+        } catch (e) {
+            const code = isBackendError(e) ? e.code : '';
+            if (
+                code === 'error.auth.biometricInvalidated' ||
+                code === 'error.auth.biometricWipedLockout' ||
+                code === 'error.auth.biometricUnavailable'
+            ) {
+                setPinStatus((prev) =>
+                    prev ? { ...prev, enabled: false, method: 'none' } : null
+                );
+                setAuthMethod('password');
+                setFeedback(translateError(e, t), 'error');
+                passwordInputRef.current?.focus();
+            } else if (code === 'error.auth.biometricCancelled') {
+                setFeedback('', null);
+            } else {
+                handleSharedLoginError(e);
+            }
+        } finally {
+            setIsLoggingIn(false);
+        }
     };
 
     const handleLogin = async () => {
@@ -485,6 +527,7 @@ export function useLoginFlow({
         passwordInputRef,
         pinInputRef,
         handlePinLogin,
+        handleBiometricLogin,
         handleLogin,
         handleHandover,
         handleVerifyDeletePassword,

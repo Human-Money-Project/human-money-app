@@ -65,10 +65,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const [autoLogoutNotice, setAutoLogoutNotice] = useState<AutoLogoutReason>(null);
     const [clockDriftDetected, setClockDriftDetected] = useState(false);
     const [forwardClockDriftDetected, setForwardClockDriftDetected] = useState(false);
+    const [dailyAuthMethod, setDailyAuthMethod] = useState<'none' | 'pin' | 'biometric'>('none');
 
     const lastHeartbeatRef = useRef(0);
     const accessModeRef = useRef<SessionAccessMode>('full');
     const baseAccessModeRef = useRef<SessionAccessMode>('full');
+    const dailyAuthMethodRef = useRef<'none' | 'pin' | 'biometric'>('none');
     const hasCachedSessionRef = useRef(false);
     const isAuthenticatedRef = useRef(false);
     const folderNameRef = useRef<string>('');
@@ -305,6 +307,22 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         } catch {
             // Non-blocking
         }
+        const activeFolder = folderNameRef.current;
+        if (activeFolder && typeof authService.getProfilePinStatus === 'function') {
+            try {
+                const pinDto = await authService.getProfilePinStatus(activeFolder);
+                if (sessionGenRef.current !== expectedGen || !isAuthenticatedRef.current) return;
+                const method: 'none' | 'pin' | 'biometric' = pinDto?.enabled
+                    ? pinDto.method === 'biometric'
+                        ? 'biometric'
+                        : 'pin'
+                    : 'none';
+                dailyAuthMethodRef.current = method;
+                setDailyAuthMethod(method);
+            } catch {
+                // Non-blocking
+            }
+        }
     }, [applySessionStatus]);
 
     const notifyLogin = useCallback(
@@ -315,8 +333,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             isAuthenticatedRef.current = true;
             accessModeRef.current = 'full';
             baseAccessModeRef.current = 'full';
+            dailyAuthMethodRef.current = 'none';
             setAccessMode('full');
             setBaseAccessMode('full');
+            setDailyAuthMethod('none');
             setIsScreenLocked(false);
             setSessionTimeoutSeconds(null);
             setAutoLogoutSeconds(null);
@@ -366,6 +386,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                     }
                 })
                 .catch(() => {});
+
+            if (folder && typeof authService.getProfilePinStatus === 'function') {
+                Promise.resolve(authService.getProfilePinStatus(folder))
+                    .then((pinDto) => {
+                        if (!isCurrent()) return;
+                        const method: 'none' | 'pin' | 'biometric' = pinDto?.enabled
+                            ? pinDto.method === 'biometric'
+                                ? 'biometric'
+                                : 'pin'
+                            : 'none';
+                        dailyAuthMethodRef.current = method;
+                        setDailyAuthMethod(method);
+                    })
+                    .catch(() => {});
+            }
         },
         [applySessionStatus, checkIntegrity],
     );
@@ -379,8 +414,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             hasCachedSessionRef.current = false;
             accessModeRef.current = 'full';
             baseAccessModeRef.current = 'full';
+            dailyAuthMethodRef.current = 'none';
             setAccessMode('full');
             setBaseAccessMode('full');
+            setDailyAuthMethod('none');
             setIsScreenLocked(false);
             setSessionTimeoutSeconds(null);
             setAutoLogoutSeconds(null);
@@ -468,8 +505,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                         (accessModeRef.current !== 'full' ||
                             (timeout === 0 && baseAccessModeRef.current !== 'full')),
                 );
-                const sessionCredentialKind: 'password' | 'pin' =
-                    baseAccessModeRef.current === 'dailyPay' ? 'pin' : 'password';
+                const sessionCredentialKind: 'password' | 'pin' | 'biometric' =
+                    baseAccessModeRef.current === 'dailyPay'
+                        ? dailyAuthMethodRef.current === 'biometric'
+                            ? 'biometric'
+                            : 'pin'
+                        : 'password';
 
                 // Mode A: Always prompt per action (timeout = 0)
                 if (timeout === 0) {
@@ -492,7 +533,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                         if (e instanceof Error && e.message === 'SESSION_EXPIRED_RETRY') {
                             return enqueuePendingRequest<T>(
                                 'session',
-                                baseAccessModeRef.current === 'dailyPay' ? 'pin' : 'password',
+                                sessionCredentialKind,
                                 action,
                             );
                         }
@@ -575,7 +616,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                 <SessionLockScreen
                     profileName={displayProfileName || profileName}
                     folderName={folderName}
-                    credentialKind={baseAccessMode === 'dailyPay' ? 'pin' : 'password'}
+                    credentialKind={
+                        baseAccessMode === 'dailyPay'
+                            ? dailyAuthMethod === 'biometric'
+                                ? 'biometric'
+                                : 'pin'
+                            : 'password'
+                    }
                     onUnlocked={(status) => {
                         applySessionStatus(status);
                         setIsScreenLocked(false);
@@ -594,7 +641,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                 credentialKind={activePending?.credentialKind ?? 'password'}
                 isSubmitting={isModalSubmitting}
                 canSwitchToPassword={
-                    activePending?.mode === 'session' && activePending?.credentialKind === 'pin'
+                    activePending?.mode === 'session' &&
+                    (activePending?.credentialKind === 'pin' ||
+                        activePending?.credentialKind === 'biometric')
                 }
                 onSwitchToPassword={() => switchActivePendingToPassword()}
                 title={activePending?.mode === 'stepUp' ? t('auth.stepUpTitle') : undefined}

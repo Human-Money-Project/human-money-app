@@ -7,6 +7,7 @@ import {
     Lock,
     CheckCircle2,
     Trash2,
+    Fingerprint,
 } from 'lucide-react';
 import { Card } from '../ui/Card';
 import { Button } from '../ui/Button';
@@ -38,8 +39,9 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
     const [status, setStatus] = useState<ProfilePinStatusDto | null>(null);
     const [isLoading, setIsLoading] = useState(true);
 
-    // Enable / update PIN form
+    // Enable / update PIN or Biometric form
     const [isConfiguring, setIsConfiguring] = useState(false);
+    const [targetMethod, setTargetMethod] = useState<'pin' | 'biometric'>('pin');
     const [scope, setScope] = useState<PinScope>('dailyPay');
     const [pin, setPin] = useState('');
     const [confirmPin, setConfirmPin] = useState('');
@@ -87,6 +89,39 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
         e.preventDefault();
         setErrorMsg('');
         setSuccessMsg('');
+
+        if (targetMethod === 'biometric') {
+            if (!masterPassword) {
+                setErrorMsg(t('settings.pinMasterPasswordRequired'));
+                return;
+            }
+            setIsSaving(true);
+            try {
+                const updated = await authService.enableProfileBiometric(
+                    masterPassword,
+                    folderName || undefined,
+                    {
+                        promptTitle: t('auth.biometricPromptTitle'),
+                        promptSubtitle: t('auth.biometricPromptSubtitle'),
+                        promptNegative: t('common.cancel'),
+                    }
+                );
+                setStatus(updated);
+                onPinStatusChange?.(Boolean(updated?.enabled));
+                if (accessMode !== 'full' && elevateSession) {
+                    await elevateSession(masterPassword).catch(() => undefined);
+                }
+                await refreshSessionStatus?.();
+                setIsConfiguring(false);
+                setMasterPassword('');
+                setSuccessMsg(t('settings.biometricEnabledSuccess'));
+            } catch (err) {
+                setErrorMsg(translateError(err, t));
+            } finally {
+                setIsSaving(false);
+            }
+            return;
+        }
 
         if (!/^\d{6,8}$/.test(pin)) {
             setErrorMsg(t('settings.pinValidationDigits'));
@@ -139,9 +174,15 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
 
         setIsDisabling(true);
         try {
-            await authService.disableProfilePin(disablePassword, folderName || undefined);
+            if (status?.method === 'biometric') {
+                await authService.disableProfileBiometric(disablePassword, folderName || undefined);
+            } else {
+                await authService.disableProfilePin(disablePassword, folderName || undefined);
+            }
             setStatus({
                 enabled: false,
+                method: 'none',
+                biometricAvailable: Boolean(status?.biometricAvailable),
                 scope: null,
                 failedAttempts: 0,
                 maxAttempts: status?.maxAttempts ?? 5,
@@ -151,7 +192,11 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
             await refreshSessionStatus?.();
             setIsDisablingOpen(false);
             setDisablePassword('');
-            setSuccessMsg(t('settings.pinDisabledSuccess'));
+            setSuccessMsg(
+                status?.method === 'biometric'
+                    ? t('settings.biometricDisabledSuccess')
+                    : t('settings.pinDisabledSuccess')
+            );
         } catch (err) {
             setErrorMsg(translateError(err, t));
         } finally {
@@ -179,7 +224,9 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
                             }`}
                         >
                             {status?.enabled
-                                ? t('settings.pinBadgeDailyPay')
+                                ? status.method === 'biometric'
+                                    ? t('settings.biometricBadgeActive')
+                                    : t('settings.pinBadgeDailyPay')
                                 : t('settings.pinBadgeDisabled')}
                         </span>
                     )}
@@ -203,13 +250,38 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
 
                 {!isConfiguring && !isDisablingOpen && (
                     <div className="flex flex-wrap items-center gap-3 pt-1">
+                        {status?.biometricAvailable && (
+                            <Button
+                                type="button"
+                                variant={status?.method === 'biometric' ? 'secondary' : 'primary'}
+                                size="sm"
+                                onClick={() => {
+                                    setErrorMsg('');
+                                    setSuccessMsg('');
+                                    setTargetMethod('biometric');
+                                    setIsConfiguring(true);
+                                }}
+                                data-testid="biometric-configure-btn"
+                                className="gap-2"
+                            >
+                                <Fingerprint size={15} />
+                                <span>
+                                    {status?.method === 'biometric'
+                                        ? t('settings.biometricReenrollButton')
+                                        : t('settings.biometricSetupButton')}
+                                </span>
+                            </Button>
+                        )}
                         <Button
                             type="button"
-                            variant={status?.enabled ? 'secondary' : 'primary'}
+                            variant={
+                                status?.enabled || status?.biometricAvailable ? 'secondary' : 'primary'
+                            }
                             size="sm"
                             onClick={() => {
                                 setErrorMsg('');
                                 setSuccessMsg('');
+                                setTargetMethod('pin');
                                 setIsConfiguring(true);
                             }}
                             data-testid="quick-pin-configure-btn"
@@ -217,7 +289,7 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
                         >
                             <KeyRound size={15} />
                             <span>
-                                {status?.enabled
+                                {status?.enabled && status.method !== 'biometric'
                                     ? t('settings.pinChangeButton')
                                     : t('settings.pinSetupButton')}
                             </span>
@@ -237,7 +309,11 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
                                 className="gap-2"
                             >
                                 <Trash2 size={15} />
-                                <span>{t('settings.pinDisableButton')}</span>
+                                <span>
+                                    {status.method === 'biometric'
+                                        ? t('settings.biometricDisableButton')
+                                        : t('settings.pinDisableButton')}
+                                </span>
                             </Button>
                         )}
                     </div>
@@ -260,6 +336,11 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
                             </div>
                         </div>
 
+                        {targetMethod === 'biometric' ? (
+                            <p className="text-xs text-theme-light leading-relaxed">
+                                {t('settings.biometricSetupReplaceHint')}
+                            </p>
+                        ) : (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
                                 <label htmlFor="quick-pin-input" className="text-xs font-bold text-theme-secondary block mb-1">
@@ -294,6 +375,7 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
                                 />
                             </div>
                         </div>
+                        )}
 
                         <div>
                             <label htmlFor="quick-pin-master-pw" className="text-xs font-bold text-theme-secondary flex items-center gap-1.5 mb-1">
@@ -330,7 +412,11 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
                                 type="submit"
                                 variant="primary"
                                 size="sm"
-                                disabled={isSaving || pin.length < 6 || confirmPin.length < 6 || !masterPassword}
+                                disabled={
+                                    isSaving ||
+                                    !masterPassword ||
+                                    (targetMethod === 'pin' && (pin.length < 6 || confirmPin.length < 6))
+                                }
                                 data-testid="quick-pin-save-btn"
                             >
                                 {isSaving ? t('common.saving') : t('settings.pinSaveButton')}
@@ -342,7 +428,9 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
                 {isDisablingOpen && (
                     <form onSubmit={handleDisablePin} className="space-y-3 pt-2 border-t border-theme-subtle">
                         <p className="text-xs text-theme-light">
-                            {t('settings.pinDisableDesc')}
+                            {status?.method === 'biometric'
+                                ? t('settings.biometricDisableDesc')
+                                : t('settings.pinDisableDesc')}
                         </p>
                         <div>
                             <label htmlFor="quick-pin-disable-pw" className="text-xs font-bold text-theme-secondary block mb-1">
@@ -378,7 +466,9 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
                                 disabled={isDisabling || !disablePassword}
                                 data-testid="quick-pin-disable-confirm-btn"
                             >
-                                {t('settings.pinDisableButton')}
+                                {status?.method === 'biometric'
+                                    ? t('settings.biometricDisableButton')
+                                    : t('settings.pinDisableButton')}
                             </Button>
                         </div>
                     </form>

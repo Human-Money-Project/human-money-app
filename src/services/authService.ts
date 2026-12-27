@@ -1,8 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ProfileInfo } from "../types";
+import { withBackgroundLogoutSuppressed } from "../utils/backgroundLogoutGuard";
 
 export type SessionAccessMode = 'full' | 'dailyPay';
 export type PinScope = 'dailyPay';
+export type DailyAuthMethod = 'none' | 'pin' | 'biometric';
+
+export interface BiometricPromptStrings {
+    promptTitle?: string;
+    promptSubtitle?: string;
+    promptNegative?: string;
+}
+
+export interface ConfirmedMnemonicWord {
+    index: number;
+    word: string;
+}
 
 export interface SessionStatusDto {
     isUnlocked: boolean;
@@ -16,6 +29,8 @@ export interface SessionStatusDto {
 
 export interface ProfilePinStatusDto {
     enabled: boolean;
+    method?: DailyAuthMethod;
+    biometricAvailable?: boolean;
     scope: PinScope | null;
     failedAttempts: number;
     maxAttempts: number;
@@ -153,6 +168,75 @@ export const authService = {
             pin: args.pin,
             cleanupOnLogin: args.cleanupOnLogin ?? true,
             localInstanceId: args.localInstanceId,
+        });
+    },
+
+    enableProfileBiometric: async (
+        masterPassword: string,
+        folderName?: string,
+        prompt?: BiometricPromptStrings
+    ): Promise<ProfilePinStatusDto> => {
+        return await withBackgroundLogoutSuppressed(() =>
+            invoke<ProfilePinStatusDto>("enable_profile_biometric", {
+                masterPassword,
+                folderName: folderName ?? null,
+                promptTitle: prompt?.promptTitle ?? null,
+                promptSubtitle: prompt?.promptSubtitle ?? null,
+                promptNegative: prompt?.promptNegative ?? null,
+            })
+        );
+    },
+
+    disableProfileBiometric: async (
+        masterPassword: string,
+        folderName?: string
+    ): Promise<SessionStatusDto> => {
+        return await invoke<SessionStatusDto>("disable_profile_biometric", {
+            masterPassword,
+            folderName: folderName ?? null,
+        });
+    },
+
+    loginWithBiometric: async (
+        args: {
+            folderName: string;
+            cleanupOnLogin?: boolean;
+            localInstanceId?: string;
+        } & BiometricPromptStrings
+    ): Promise<SessionAccessMode> => {
+        return await withBackgroundLogoutSuppressed(() =>
+            invoke<SessionAccessMode>("login_with_biometric", {
+                folderName: args.folderName,
+                cleanupOnLogin: args.cleanupOnLogin ?? true,
+                localInstanceId: args.localInstanceId,
+                promptTitle: args.promptTitle ?? null,
+                promptSubtitle: args.promptSubtitle ?? null,
+                promptNegative: args.promptNegative ?? null,
+            })
+        );
+    },
+
+    unlockSessionWithBiometric: async (
+        folderName?: string,
+        prompt?: BiometricPromptStrings
+    ): Promise<SessionStatusDto> => {
+        return await withBackgroundLogoutSuppressed(() =>
+            invoke<SessionStatusDto>("unlock_session_with_biometric", {
+                folderName: folderName ?? null,
+                promptTitle: prompt?.promptTitle ?? null,
+                promptSubtitle: prompt?.promptSubtitle ?? null,
+                promptNegative: prompt?.promptNegative ?? null,
+            })
+        );
+    },
+
+    purgeRetainedMnemonic: async (
+        masterPassword: string,
+        confirmedWords: ConfirmedMnemonicWord[]
+    ): Promise<boolean> => {
+        return await invoke<boolean>("purge_retained_mnemonic", {
+            masterPassword,
+            confirmedWords,
         });
     },
 

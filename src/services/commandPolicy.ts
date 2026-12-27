@@ -15,6 +15,7 @@ export const COMMAND_ACCESS_POLICY = {
     rename_profile: "public",
     login: "public",
     login_with_pin: "public",
+    login_with_biometric: "public",
     recover_wallet_and_set_new_password: "public",
     verify_profile_password: "public",
     lock_session: "public",
@@ -61,6 +62,7 @@ export const COMMAND_ACCESS_POLICY = {
     // Unlocked (session unlocked, read-only or session-lifecycle operations)
     unlock_session: "unlocked",
     unlock_session_with_pin: "unlocked",
+    unlock_session_with_biometric: "unlocked",
     elevate_session_with_password: "unlocked",
     get_user_id: "unlocked",
     get_user_profile: "unlocked",
@@ -185,6 +187,9 @@ export const COMMAND_ACCESS_POLICY = {
     // Full (requires master password or elevated Full session)
     enable_profile_pin: "full",
     disable_profile_pin: "full",
+    enable_profile_biometric: "full",
+    disable_profile_biometric: "full",
+    purge_retained_mnemonic: "full",
     change_profile_password: "full",
     delete_profile: "full",
     confirm_forward_clock_advance: "full",
@@ -232,6 +237,7 @@ export type RegisteredTauriCommand = keyof typeof COMMAND_ACCESS_POLICY;
 export const EXPLICIT_PASSWORD_REAUTH_COMMANDS: ReadonlySet<RegisteredTauriCommand> = new Set([
     "delete_profile",
     "change_profile_password",
+    "purge_retained_mnemonic",
 ]);
 
 export function protectCommandOptions(

@@ -1,8 +1,20 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { IdentityRecoveryCard } from '../IdentityRecoveryCard';
+import { authService } from '../../../services/authService';
 import { recoveryService } from '../../../services/recoveryService';
 import { openFileAsBytes, saveBytesToFile } from '../../../utils/fileIo';
+
+vi.mock('../../../services/authService', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../../../services/authService')>();
+    return {
+        ...actual,
+        authService: {
+            ...actual.authService,
+            purgeRetainedMnemonic: vi.fn(),
+        },
+    };
+});
 
 vi.mock('../../../context/SessionContext', () => ({
     useSession: () => ({
@@ -141,5 +153,53 @@ describe('IdentityRecoveryCard (.hmcrec offline packages)', () => {
         } finally {
             uaSpy.mockRestore();
         }
+    });
+
+    it('opens mnemonic purge modal when retained, submits 3 control words + master password, and displays removed badge afterwards', async () => {
+        const baseStatus = {
+            hasVoucher: true,
+            hasIdentityRecovery: true,
+            confirmedGuardiansCount: 0,
+            requiredThreshold: 2,
+            emergencySheetConfirmedAt: 1700000000,
+            syncBackupCount: 0,
+            hasSyncBackup: false,
+            hasLocalBackup: false,
+            hasVoucherBackup: false,
+            guardianWards: [],
+            guardians: [],
+        };
+        vi.mocked(recoveryService.getRecoveryProtectionStatus)
+            .mockResolvedValueOnce({ ...baseStatus, hasRetainedMnemonic: true })
+            .mockResolvedValueOnce({ ...baseStatus, hasRetainedMnemonic: false });
+        vi.mocked(authService.purgeRetainedMnemonic).mockResolvedValueOnce(true);
+
+        render(<IdentityRecoveryCard />);
+        fireEvent.click(await screen.findByTestId('identity-recovery-manage-toggle'));
+        fireEvent.click(await screen.findByTestId('purge-retained-mnemonic-open-btn'));
+
+        const wordInputs = screen.getAllByTestId(/^purge-word-input-/);
+        expect(wordInputs).toHaveLength(3);
+        const testWords = ['abandon', 'ability', 'able'];
+        wordInputs.forEach((input, idx) => {
+            fireEvent.change(input, { target: { value: testWords[idx] } });
+        });
+        fireEvent.change(screen.getByTestId('purge-words-password-input'), {
+            target: { value: 'StrongMasterPw!' },
+        });
+        fireEvent.click(screen.getByTestId('purge-words-confirm-btn'));
+
+        await waitFor(() => {
+            expect(authService.purgeRetainedMnemonic).toHaveBeenCalledWith(
+                'StrongMasterPw!',
+                expect.arrayContaining([
+                    expect.objectContaining({ word: 'abandon' }),
+                    expect.objectContaining({ word: 'ability' }),
+                    expect.objectContaining({ word: 'able' }),
+                ]),
+            );
+        });
+        expect(await screen.findByTestId('purge-retained-mnemonic-removed-badge')).toBeInTheDocument();
+        expect(screen.queryByTestId('purge-retained-mnemonic-open-btn')).not.toBeInTheDocument();
     });
 });

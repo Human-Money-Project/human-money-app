@@ -2,11 +2,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-use human_money_core::services::crypto;
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use human_money_core::SecondaryScope;
-use rand::rngs::OsRng;
+use human_money_core::services::crypto;
 use rand::RngCore;
+use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -66,11 +66,70 @@ impl std::fmt::Display for PinAttemptError {
 impl std::error::Error for PinAttemptError {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PinKeystoreEntry {
-    pub encrypted_pepper_b64: String,
-    pub failed_attempts: u8,
-    pub scope: SecondaryScope,
+#[serde(tag = "method", rename_all = "camelCase")]
+pub enum PinKeystoreEntry {
+    Pin {
+        #[serde(rename = "encryptedPepperB64")]
+        encrypted_pepper_b64: String,
+        #[serde(rename = "failedAttempts")]
+        failed_attempts: u8,
+        scope: SecondaryScope,
+    },
+    Biometric {
+        #[serde(rename = "keyAlias")]
+        key_alias: String,
+        #[serde(rename = "ivB64")]
+        iv_b64: String,
+        #[serde(rename = "ciphertextB64")]
+        ciphertext_b64: String,
+        #[serde(rename = "failedAttempts")]
+        failed_attempts: u8,
+        scope: SecondaryScope,
+    },
+}
+
+impl PinKeystoreEntry {
+    pub fn failed_attempts(&self) -> u8 {
+        match self {
+            Self::Pin {
+                failed_attempts, ..
+            }
+            | Self::Biometric {
+                failed_attempts, ..
+            } => *failed_attempts,
+        }
+    }
+
+    pub fn set_failed_attempts(&mut self, value: u8) {
+        match self {
+            Self::Pin {
+                failed_attempts, ..
+            }
+            | Self::Biometric {
+                failed_attempts, ..
+            } => *failed_attempts = value,
+        }
+    }
+
+    pub fn scope(&self) -> SecondaryScope {
+        match self {
+            Self::Pin { scope, .. } | Self::Biometric { scope, .. } => *scope,
+        }
+    }
+
+    pub fn method_str(&self) -> &'static str {
+        match self {
+            Self::Pin { .. } => "pin",
+            Self::Biometric { .. } => "biometric",
+        }
+    }
+
+    pub fn biometric_alias(&self) -> Option<&str> {
+        match self {
+            Self::Biometric { key_alias, .. } => Some(key_alias.as_str()),
+            Self::Pin { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -83,10 +142,32 @@ struct PinKeystoreFile {
 #[serde(rename_all = "camelCase")]
 pub struct ProfilePinStatusDto {
     pub enabled: bool,
+    pub method: String,
+    pub biometric_available: bool,
     pub scope: Option<String>,
     pub failed_attempts: u8,
     pub max_attempts: u8,
     pub remaining_attempts: u8,
+}
+
+impl ProfilePinStatusDto {
+    pub fn disabled(biometric_available: bool) -> Self {
+        Self {
+            enabled: false,
+            method: "none".to_string(),
+            biometric_available,
+            scope: None,
+            failed_attempts: 0,
+            max_attempts: MAX_PIN_ATTEMPTS,
+            remaining_attempts: MAX_PIN_ATTEMPTS,
+        }
+    }
+}
+
+/// Deterministic per-profile Android Keystore alias (`humoco_bio_v1_<32-hex>`).
+pub fn biometric_key_alias(folder_name: &str) -> String {
+    let hash = blake3::hash(folder_name.as_bytes()).to_hex().to_string();
+    format!("humoco_bio_v1_{}", &hash[..32])
 }
 
 pub fn scope_to_str(scope: SecondaryScope) -> &'static str {
@@ -212,7 +293,7 @@ pub fn create_and_store_pepper(
         let mut store = load_keystore_file(keystore_dir)?;
         store.entries.insert(
             folder_name.to_string(),
-            PinKeystoreEntry {
+            PinKeystoreEntry::Pin {
                 encrypted_pepper_b64: B64.encode(encrypted),
                 failed_attempts: 0,
                 scope,
@@ -233,6 +314,89 @@ pub fn get_entry(
         let store = load_keystore_file(keystore_dir)?;
         Ok(store.entries.get(folder_name).cloned())
     })
+}
+
+pub fn store_biometric_entry(
+    keystore_dir: &Path,
+    folder_name: &str,
+    key_alias: String,
+    iv_b64: String,
+    ciphertext_b64: String,
+    scope: SecondaryScope,
+) -> Result<(), String> {
+    with_keystore_lock::<_, String>(keystore_dir, || {
+        let mut store = load_keystore_file(keystore_dir)?;
+        store.entries.insert(
+            folder_name.to_string(),
+            PinKeystoreEntry::Biometric {
+                key_alias,
+                iv_b64,
+                ciphertext_b64,
+                failed_attempts: 0,
+                scope,
+            },
+        );
+        save_keystore_file(keystore_dir, &store)
+    })
+}
+
+pub fn begin_biometric_attempt(
+    keystore_dir: &Path,
+    folder_name: &str,
+) -> Result<(String, String, String, u8), PinAttemptError> {
+    with_keystore_lock::<_, PinAttemptError>(keystore_dir, || {
+        let mut store = load_keystore_file(keystore_dir).map_err(PinAttemptError::Storage)?;
+        let entry = store.entries.get_mut(folder_name).ok_or_else(|| {
+            PinAttemptError::NotEnabled(
+                "Biometric unlock is not enabled for this profile on this device.".to_string(),
+            )
+        })?;
+        let PinKeystoreEntry::Biometric {
+            key_alias,
+            iv_b64,
+            ciphertext_b64,
+            failed_attempts,
+            ..
+        } = entry
+        else {
+            return Err(PinAttemptError::NotEnabled(
+                "Biometric unlock is not enabled for this profile on this device.".to_string(),
+            ));
+        };
+        if *failed_attempts >= MAX_PIN_ATTEMPTS {
+            return Err(PinAttemptError::MaxAttemptsReached);
+        }
+        *failed_attempts = failed_attempts.saturating_add(1);
+        let attempt = *failed_attempts;
+        let out = (
+            key_alias.clone(),
+            iv_b64.clone(),
+            ciphertext_b64.clone(),
+            attempt,
+        );
+        save_keystore_file(keystore_dir, &store).map_err(PinAttemptError::Storage)?;
+        Ok(out)
+    })
+}
+
+/// Canonical single wipe helper for ALL daily-access credentials of a profile
+/// (PIN pepper, biometric keystore blob, Android hardware Keystore alias, and one-shot grant).
+pub fn wipe_daily_auth_for_profile(
+    backend: &dyn crate::biometric::BiometricBackend,
+    keystore_dir: &Path,
+    folder_name: &str,
+    state: Option<&crate::state::AppState>,
+) {
+    let alias = get_entry(keystore_dir, folder_name)
+        .ok()
+        .flatten()
+        .and_then(|e| e.biometric_alias().map(str::to_string))
+        .unwrap_or_else(|| biometric_key_alias(folder_name));
+    let _ = remove_entry(keystore_dir, folder_name);
+    backend.wipe_key(&alias);
+    if let Some(st) = state {
+        st.clear_one_shot_pin_grant();
+    }
 }
 
 pub fn remove_entry(keystore_dir: &Path, folder_name: &str) -> Result<(), String> {
@@ -281,14 +445,24 @@ pub fn begin_pin_attempt(
                     "PIN is not enabled for this profile on this device.".to_string(),
                 )
             })?;
+            let PinKeystoreEntry::Pin {
+                encrypted_pepper_b64,
+                failed_attempts,
+                ..
+            } = entry
+            else {
+                return Err(PinAttemptError::NotEnabled(
+                    "PIN is not enabled for this profile on this device.".to_string(),
+                ));
+            };
 
-            if entry.failed_attempts >= MAX_PIN_ATTEMPTS {
+            if *failed_attempts >= MAX_PIN_ATTEMPTS {
                 return Err(PinAttemptError::MaxAttemptsReached);
             }
 
-            entry.failed_attempts = entry.failed_attempts.saturating_add(1);
-            let current_attempt = entry.failed_attempts;
-            let enc_b64 = entry.encrypted_pepper_b64.clone();
+            *failed_attempts = failed_attempts.saturating_add(1);
+            let current_attempt = *failed_attempts;
+            let enc_b64 = encrypted_pepper_b64.clone();
             save_keystore_file(keystore_dir, &store).map_err(PinAttemptError::Storage)?;
             Ok((current_attempt, enc_b64))
         })?;
@@ -320,20 +494,21 @@ pub fn reset_failed_attempts(keystore_dir: &Path, folder_name: &str) -> Result<(
     with_keystore_lock::<_, String>(keystore_dir, || {
         let mut store = load_keystore_file(keystore_dir)?;
         if let Some(entry) = store.entries.get_mut(folder_name) {
-            entry.failed_attempts = 0;
+            entry.set_failed_attempts(0);
             save_keystore_file(keystore_dir, &store)?;
         }
         Ok(())
     })
 }
 
-/// Atomically rolls back one failed PIN attempt under the keystore file lock when verification
+/// Atomically rolls back one failed daily-auth attempt under the keystore file lock when verification
 /// failed for a non-authentication reason (e.g. fork lock or I/O error), never resetting to `0`.
 pub fn revert_last_attempt(keystore_dir: &Path, folder_name: &str) -> Result<(), String> {
     with_keystore_lock::<_, String>(keystore_dir, || {
         let mut store = load_keystore_file(keystore_dir)?;
         if let Some(entry) = store.entries.get_mut(folder_name) {
-            entry.failed_attempts = entry.failed_attempts.saturating_sub(1);
+            let next = entry.failed_attempts().saturating_sub(1);
+            entry.set_failed_attempts(next);
             save_keystore_file(keystore_dir, &store)?;
         }
         Ok(())
@@ -399,8 +574,9 @@ mod tests {
         let entry = get_entry(&dir.0, folder)
             .unwrap()
             .expect("entry must exist");
-        assert_eq!(entry.failed_attempts, 0);
-        assert_eq!(entry.scope, SecondaryScope::DailyPay);
+        assert_eq!(entry.failed_attempts(), 0);
+        assert_eq!(entry.scope(), SecondaryScope::DailyPay);
+        assert_eq!(entry.method_str(), "pin");
 
         // Strike 1
         let (derived, attempt) = begin_pin_attempt(&dir.0, dev, folder, pin).unwrap();
@@ -425,7 +601,7 @@ mod tests {
         // Lockdown / success recovery resets failed_attempts without wiping entry
         reset_failed_attempts(&dir.0, folder).unwrap();
         let after_reset = get_entry(&dir.0, folder).unwrap().unwrap();
-        assert_eq!(after_reset.failed_attempts, 0);
+        assert_eq!(after_reset.failed_attempts(), 0);
 
         // Remove entry cleans keystore slot
         remove_entry(&dir.0, folder).unwrap();
@@ -511,14 +687,14 @@ mod tests {
 
         restore_entry(&dir.0, folder, Some(saved.clone())).unwrap();
         let restored = get_entry(&dir.0, folder).unwrap().unwrap();
-        assert_eq!(restored.encrypted_pepper_b64, saved.encrypted_pepper_b64);
-        assert_eq!(restored.failed_attempts, saved.failed_attempts);
-        assert_eq!(restored.scope, saved.scope);
+        assert_eq!(restored.method_str(), saved.method_str());
+        assert_eq!(restored.failed_attempts(), saved.failed_attempts());
+        assert_eq!(restored.scope(), saved.scope());
 
         restore_entry(
             &dir.0,
             folder,
-            Some(PinKeystoreEntry {
+            Some(PinKeystoreEntry::Pin {
                 encrypted_pepper_b64: "!!!not-base64!!!".to_string(),
                 failed_attempts: 0,
                 scope: SecondaryScope::DailyPay,
@@ -537,7 +713,7 @@ mod tests {
         restore_entry(
             &dir.0,
             folder,
-            Some(PinKeystoreEntry {
+            Some(PinKeystoreEntry::Pin {
                 encrypted_pepper_b64: B64.encode(short_wrapped),
                 failed_attempts: 0,
                 scope: SecondaryScope::DailyPay,
@@ -600,13 +776,19 @@ mod tests {
             assert_eq!(attempt, expected);
         }
         assert_eq!(
-            get_entry(&dir.0, folder).unwrap().unwrap().failed_attempts,
+            get_entry(&dir.0, folder)
+                .unwrap()
+                .unwrap()
+                .failed_attempts(),
             3
         );
 
         revert_last_attempt(&dir.0, folder).unwrap();
         assert_eq!(
-            get_entry(&dir.0, folder).unwrap().unwrap().failed_attempts,
+            get_entry(&dir.0, folder)
+                .unwrap()
+                .unwrap()
+                .failed_attempts(),
             2,
             "F23: revert_last_attempt must decrement by exactly 1, never reset to 0"
         );
@@ -614,7 +796,10 @@ mod tests {
         revert_last_attempt(&dir.0, folder).unwrap();
         revert_last_attempt(&dir.0, folder).unwrap();
         assert_eq!(
-            get_entry(&dir.0, folder).unwrap().unwrap().failed_attempts,
+            get_entry(&dir.0, folder)
+                .unwrap()
+                .unwrap()
+                .failed_attempts(),
             0,
             "F23: revert_last_attempt must saturate cleanly at 0"
         );

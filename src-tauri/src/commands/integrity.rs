@@ -412,6 +412,7 @@ pub(crate) mod tests {
                 mnemonic_entropy: None,
                 mnemonic_language: None,
                 has_bip39_passphrase: false,
+                mnemonic_retained: false,
             };
             sybil_list.push(
                 create_and_sign_resolution_endorsement(proof_id, &id, Some(format!("sybil {idx}")))

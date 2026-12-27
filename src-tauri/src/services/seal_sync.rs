@@ -13,25 +13,25 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::Utc;
 use human_money_core::models::seal::{
-    RemoteSealClassification, SealLockReason, SEAL_CHANNEL_PADDED_BYTES,
+    RemoteSealClassification, SEAL_CHANNEL_PADDED_BYTES, SealLockReason,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 
 use crate::models::FrontendError;
 use crate::services::common::{
-    normalize_sync_url, own_sync_to_frontend_descriptor, DropChannelSigner,
+    DropChannelSigner, normalize_sync_url, own_sync_to_frontend_descriptor,
 };
 use crate::services::sync_endpoints::resolve_active_prioritized_sync_descriptors;
 use crate::session::SessionToken;
 use crate::settings::WalletSyncAlert;
 use crate::state::{
-    load_store_or_default, save_store, AppState, RequiredAccess, StoredSealSyncState,
-    STORE_SEAL_SYNC_STATE,
+    AppState, RequiredAccess, STORE_SEAL_SYNC_STATE, StoredSealSyncState, load_store_or_default,
+    save_store,
 };
 use crate::sync_client::{
-    create_sync_http_client, create_sync_probe_client, current_unix_timestamp, generate_sync_nonce,
-    get_slot_bounded, head_slot_capability, put_slot, PutSlotOutcome, SlotFetchResult,
+    PutSlotOutcome, SlotFetchResult, create_sync_http_client, create_sync_probe_client,
+    current_unix_timestamp, generate_sync_nonce, get_slot_bounded, head_slot_capability, put_slot,
 };
 
 pub const SECURITY_LOCKDOWN_EVENT: &str = "humoco://security-lockdown";
@@ -197,7 +197,13 @@ fn execute_atomic_security_lockdown(
 
     if let (Some(app_handle), Some(folder)) = (app, folder_name.as_deref()) {
         if let Ok(config_dir) = app_handle.path().app_config_dir() {
-            let _ = crate::pin_keystore::remove_entry(&config_dir, folder);
+            let backend = crate::biometric::SystemBiometricBackend::new(app);
+            crate::pin_keystore::wipe_daily_auth_for_profile(
+                &backend,
+                &config_dir,
+                folder,
+                Some(state),
+            );
         }
     }
     if let Some(app_handle) = app {
@@ -479,7 +485,7 @@ async fn fetch_and_inspect_remote_seal(
                 None,
                 None,
                 false,
-            ))
+            ));
         }
     };
 
@@ -1012,7 +1018,9 @@ mod tests {
                                     Some(etag) => format!(
                                         "Content-Type: application/octet-stream\r\nETag: \"{etag}\"\r\n"
                                     ),
-                                    None => "Content-Type: application/octet-stream\r\n".to_string(),
+                                    None => {
+                                        "Content-Type: application/octet-stream\r\n".to_string()
+                                    }
                                 };
                                 ("200 OK", hdrs, blob.clone())
                             } else {

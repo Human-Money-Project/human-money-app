@@ -81,6 +81,7 @@ export interface RecoveryProtectionStatusDto {
     questionIds?: [number, number, number] | null;
     rehearsalStage?: number;
     nextRehearsalAt?: number | null;
+    hasRetainedMnemonic?: boolean;
 }
 
 export interface RehearsalCheckResultDto {

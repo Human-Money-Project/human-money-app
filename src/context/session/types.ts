@@ -55,7 +55,7 @@ export interface SessionContextType {
 export interface PendingModalRequest {
     id: number;
     mode: 'session' | 'stepUp';
-    credentialKind: 'password' | 'pin';
+    credentialKind: 'password' | 'pin' | 'biometric';
     resolve: (value: unknown) => void;
     reject: (reason: unknown) => void;
     action: (password: string | null) => Promise<unknown>;

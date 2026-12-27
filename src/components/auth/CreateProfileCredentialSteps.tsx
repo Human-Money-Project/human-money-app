@@ -75,6 +75,13 @@ export const ProfileCredentialsCard: React.FC<ProfileCredentialsCardProps> = ({
                     showToggle
                     required
                 />
+                <div
+                    data-testid="master-password-daily-tip"
+                    className="rounded-xl bg-theme-primary/5 border border-theme-primary/15 px-3 py-2 text-[11px] text-theme-secondary leading-relaxed flex items-start gap-2"
+                >
+                    <Info size={14} className="text-theme-primary shrink-0 mt-0.5" />
+                    <span>{t('auth.masterPasswordDailyHint')}</span>
+                </div>
             </div>
         </Card>
     );

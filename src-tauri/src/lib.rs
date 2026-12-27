@@ -12,6 +12,7 @@ pub(crate) mod intent_reconciliation;
 pub mod l2_lifecycle;
 pub mod logging;
 pub mod models;
+pub mod biometric;
 pub mod pin_keystore;
 pub mod services;
 pub mod session;
@@ -651,7 +652,7 @@ fn register_os_url_scheme_best_effort() {
 pub fn run() {
     crate::logging::install_panic_hook();
 
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .setup(|app| {
             let raw_args: Vec<String> = std::env::args().skip(1).collect();
             let allow_multiple = has_allow_multiple_flag(&raw_args);
@@ -788,17 +789,25 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_opener::init());
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(crate::biometric::init_plugin());
+    let app = builder
         .invoke_handler(tauri::generate_handler![
             list_profiles,
             create_profile,
             login,
             login_with_pin,
+            login_with_biometric,
             get_profile_pin_status,
             get_session_status,
             unlock_session_with_pin,
+            unlock_session_with_biometric,
             enable_profile_pin,
             disable_profile_pin,
+            enable_profile_biometric,
+            disable_profile_biometric,
+            purge_retained_mnemonic,
             elevate_session_with_password,
             change_profile_password,
             recover_wallet_and_set_new_password,

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { Fingerprint } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from './Button';
 import { Input } from './Input';
@@ -11,7 +12,7 @@ interface AuthModalProps {
     title?: string;
     description?: string;
     errorMsg?: string;
-    credentialKind?: 'password' | 'pin';
+    credentialKind?: 'password' | 'pin' | 'biometric';
     canSwitchToPassword?: boolean;
     onSwitchToPassword?: () => void;
     isSubmitting?: boolean;
@@ -32,6 +33,7 @@ export function AuthModal({
     const { t } = useTranslation();
     const [password, setPassword] = useState('');
     const isPin = credentialKind === 'pin';
+    const isBiometric = credentialKind === 'biometric';
 
     // Reset credential field when modal opens/closes or switches between PIN and password
     useEffect(() => {
@@ -41,11 +43,23 @@ export function AuthModal({
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         if (isSubmitting) return;
-        onConfirm(password);
+        onConfirm(isBiometric ? '__biometric__' : password);
     };
 
-    const resolvedTitle = title || (isPin ? t('auth.pinReauthTitle') : t('auth.authenticationRequired'));
-    const resolvedDescription = description || (isPin ? t('auth.pinReauthDesc') : t('auth.enterPasswordToContinue'));
+    const resolvedTitle =
+        title ||
+        (isBiometric
+            ? t('auth.biometricReauthTitle')
+            : isPin
+              ? t('auth.pinReauthTitle')
+              : t('auth.authenticationRequired'));
+    const resolvedDescription =
+        description ||
+        (isBiometric
+            ? t('auth.biometricReauthDesc')
+            : isPin
+              ? t('auth.pinReauthDesc')
+              : t('auth.enterPasswordToContinue'));
 
     return (
         <ModalShell
@@ -67,22 +81,34 @@ export function AuthModal({
                 )}
 
                 <form onSubmit={handleSubmit} className="space-y-4">
-                    <Input
-                        type="password"
-                        inputMode={isPin ? 'numeric' : undefined}
-                        maxLength={isPin ? 8 : undefined}
-                        value={password}
-                        disabled={isSubmitting}
-                        onChange={(e) => {
-                            const val = e.target.value;
-                            setPassword(isPin ? val.replace(/\D/g, '').slice(0, 8) : val);
-                        }}
-                        placeholder={isPin ? t('auth.enterQuickPinPlaceholder') : t('auth.walletPasswordPlaceholder')}
-                        autoFocus
-                    />
+                    {!isBiometric ? (
+                        <Input
+                            type="password"
+                            inputMode={isPin ? 'numeric' : undefined}
+                            maxLength={isPin ? 8 : undefined}
+                            value={password}
+                            disabled={isSubmitting}
+                            onChange={(e) => {
+                                const val = e.target.value;
+                                setPassword(isPin ? val.replace(/\D/g, '').slice(0, 8) : val);
+                            }}
+                            placeholder={isPin ? t('auth.enterQuickPinPlaceholder') : t('auth.walletPasswordPlaceholder')}
+                            autoFocus
+                        />
+                    ) : (
+                        <Button
+                            type="submit"
+                            data-testid="auth-modal-biometric-btn"
+                            disabled={isSubmitting}
+                            className="w-full py-3.5 gap-2"
+                        >
+                            <Fingerprint size={18} />
+                            <span>{t('auth.unlockWithFingerprint')}</span>
+                        </Button>
+                    )}
                     <div className="flex items-center justify-between gap-3 pt-2">
                         <div>
-                            {isPin && canSwitchToPassword && onSwitchToPassword && (
+                            {(isPin || isBiometric) && canSwitchToPassword && onSwitchToPassword && (
                                 <button
                                     type="button"
                                     data-testid="auth-modal-switch-password"
@@ -96,7 +122,9 @@ export function AuthModal({
                         </div>
                         <div className="flex justify-end gap-3">
                             <Button type="button" variant="secondary" disabled={isSubmitting} onClick={onCancel}>{t('common.cancel')}</Button>
-                            <Button type="submit" disabled={isSubmitting || (isPin ? password.length < 6 : !password)}>{t('common.confirm')}</Button>
+                            {!isBiometric && (
+                                <Button type="submit" disabled={isSubmitting || (isPin ? password.length < 6 : !password)}>{t('common.confirm')}</Button>
+                            )}
                         </div>
                     </div>
                 </form>

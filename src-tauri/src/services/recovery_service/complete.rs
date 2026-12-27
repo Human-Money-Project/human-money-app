@@ -6,7 +6,7 @@ use tauri::Manager;
 
 use human_money_core::models::backup::BackupRestoreCredentials;
 use humoco_market::{
-    recover_master_payload_from_shares, DropDescriptor, GuardianVaultEntry, RecoveryMasterPayload,
+    DropDescriptor, GuardianVaultEntry, RecoveryMasterPayload, recover_master_payload_from_shares,
 };
 
 use crate::models::{
@@ -190,7 +190,13 @@ fn complete_local_password_reset(
 
         if let Some(app) = app_opt {
             if let Ok(config_dir) = app.path().app_config_dir() {
-                let _ = crate::pin_keystore::remove_entry(&config_dir, &target_folder);
+                let backend = crate::biometric::SystemBiometricBackend::new(app_opt);
+                crate::pin_keystore::wipe_daily_auth_for_profile(
+                    &backend,
+                    &config_dir,
+                    &target_folder,
+                    Some(state),
+                );
             }
         }
         if let Some(lock_reason) = preserved_lock_reason {

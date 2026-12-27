@@ -54,7 +54,7 @@ export function useSessionModalQueue({
     const enqueuePendingRequest = useCallback(
         <T,>(
             mode: 'session' | 'stepUp',
-            credentialKind: 'password' | 'pin',
+            credentialKind: 'password' | 'pin' | 'biometric',
             action: (password: string | null) => Promise<T>,
             retriedExpired = false,
         ): Promise<T> => {
@@ -217,12 +217,22 @@ export function useSessionModalQueue({
                 const folderArg = folderNameRef.current || undefined;
 
                 if (timeout > 0) {
-                    if (currentPending.credentialKind === 'pin') {
+                    if (
+                        currentPending.credentialKind === 'pin' ||
+                        currentPending.credentialKind === 'biometric'
+                    ) {
+                        const isBio = currentPending.credentialKind === 'biometric';
                         try {
-                            const status = await authService.unlockSessionWithPin(
-                                credential,
-                                folderArg,
-                            );
+                            const status = isBio
+                                ? await authService.unlockSessionWithBiometric(folderArg, {
+                                      promptTitle: t('auth.biometricPromptTitle'),
+                                      promptSubtitle: t('auth.biometricPromptSubtitle'),
+                                      promptNegative: t('common.cancel'),
+                                  })
+                                : await authService.unlockSessionWithPin(
+                                      credential,
+                                      folderArg,
+                                  );
                             if (!isAttemptCurrent()) return;
                             applySessionStatus(status);
                             setModalErrorMsg('');
@@ -230,10 +240,13 @@ export function useSessionModalQueue({
                             if (!isAttemptCurrent()) return;
                             const code = isBackendError(err) ? err.code : '';
                             const msg = stringifyError(err);
-                            const isPinWiped =
+                            const shouldSwitch =
                                 code === 'error.auth.pinWipedMaxAttempts' ||
-                                msg.includes('pinWipedMaxAttempts');
-                            if (isPinWiped) {
+                                msg.includes('pinWipedMaxAttempts') ||
+                                code === 'error.auth.biometricInvalidated' ||
+                                code === 'error.auth.biometricWipedLockout' ||
+                                code === 'error.auth.biometricUnavailable';
+                            if (shouldSwitch) {
                                 switchActivePendingToPassword(translateError(err, t));
                             } else {
                                 setModalErrorMsg(translateError(err, t));
@@ -298,20 +311,33 @@ export function useSessionModalQueue({
                     setIsModalSubmitting(false);
                     await Promise.all(toRun.map((entry) => runPendingEntry(entry, null)));
                 } else {
-                    // Mode A (timeout === 0): prompt per action; PIN uses a single-use backend grant token
-                    if (currentPending.credentialKind === 'pin') {
+                    // Mode A (timeout === 0): prompt per action; PIN/biometric uses a single-use backend grant token
+                    if (
+                        currentPending.credentialKind === 'pin' ||
+                        currentPending.credentialKind === 'biometric'
+                    ) {
+                        const isBio = currentPending.credentialKind === 'biometric';
                         let status: Awaited<ReturnType<typeof authService.unlockSessionWithPin>>;
                         try {
-                            status = await authService.unlockSessionWithPin(credential, folderArg);
+                            status = isBio
+                                ? await authService.unlockSessionWithBiometric(folderArg, {
+                                      promptTitle: t('auth.biometricPromptTitle'),
+                                      promptSubtitle: t('auth.biometricPromptSubtitle'),
+                                      promptNegative: t('common.cancel'),
+                                  })
+                                : await authService.unlockSessionWithPin(credential, folderArg);
                             if (!isAttemptCurrent()) return;
                         } catch (err) {
                             if (!isAttemptCurrent()) return;
                             const code = isBackendError(err) ? err.code : '';
                             const msg = stringifyError(err);
-                            const isPinWiped =
+                            const shouldSwitch =
                                 code === 'error.auth.pinWipedMaxAttempts' ||
-                                msg.includes('pinWipedMaxAttempts');
-                            if (isPinWiped) {
+                                msg.includes('pinWipedMaxAttempts') ||
+                                code === 'error.auth.biometricInvalidated' ||
+                                code === 'error.auth.biometricWipedLockout' ||
+                                code === 'error.auth.biometricUnavailable';
+                            if (shouldSwitch) {
                                 switchActivePendingToPassword(translateError(err, t));
                             } else {
                                 setModalErrorMsg(translateError(err, t));

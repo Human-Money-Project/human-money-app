@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Lock, LogOut } from 'lucide-react';
+import { Fingerprint, Lock, LogOut } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { authService, SessionStatusDto } from '../../services/authService';
 import { isBackendError, stringifyError, translateError } from '../../utils/errorHelper';
@@ -11,7 +11,7 @@ import { Input } from './Input';
 interface SessionLockScreenProps {
     profileName: string;
     folderName?: string;
-    credentialKind: 'password' | 'pin';
+    credentialKind: 'password' | 'pin' | 'biometric';
     onUnlocked: (status: SessionStatusDto) => void;
     onLogout: () => void;
 }
@@ -27,7 +27,7 @@ export function SessionLockScreen({
     onLogout,
 }: SessionLockScreenProps) {
     const { t } = useTranslation();
-    const [activeKind, setActiveKind] = useState<'password' | 'pin'>(credentialKind);
+    const [activeKind, setActiveKind] = useState<'password' | 'pin' | 'biometric'>(credentialKind);
     const [credential, setCredential] = useState('');
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [errorMsg, setErrorMsg] = useState('');
@@ -41,6 +41,7 @@ export function SessionLockScreen({
     useEffect(() => registerBackHandler(() => true), []);
 
     const isPin = activeKind === 'pin';
+    const isBiometric = activeKind === 'biometric';
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -49,10 +50,16 @@ export function SessionLockScreen({
         setErrorMsg('');
         try {
             let status: SessionStatusDto;
-            if (isPin) {
+            if (isBiometric) {
+                status = await authService.unlockSessionWithBiometric(folderName, {
+                    promptTitle: t('auth.biometricPromptTitle'),
+                    promptSubtitle: t('auth.biometricPromptSubtitle'),
+                    promptNegative: t('common.cancel'),
+                });
+            } else if (isPin) {
                 status = await authService.unlockSessionWithPin(credential, folderName);
-            } else if (credentialKind === 'pin') {
-                // Quick-PIN sessions have baseAccessMode !== 'full', so password unlock must elevate.
+            } else if (credentialKind === 'pin' || credentialKind === 'biometric') {
+                // DailyPay sessions have baseAccessMode !== 'full', so password unlock must elevate.
                 status = await authService.elevateSessionWithPassword(credential);
             } else {
                 status = await authService.unlockSession(credential);
@@ -65,9 +72,13 @@ export function SessionLockScreen({
                 onLogout();
                 return;
             }
-            const isPinWiped =
-                code === 'error.auth.pinWipedMaxAttempts' || msg.includes('pinWipedMaxAttempts');
-            if (isPinWiped) {
+            const shouldSwitchToPassword =
+                code === 'error.auth.pinWipedMaxAttempts' ||
+                msg.includes('pinWipedMaxAttempts') ||
+                code === 'error.auth.biometricInvalidated' ||
+                code === 'error.auth.biometricWipedLockout' ||
+                code === 'error.auth.biometricUnavailable';
+            if (shouldSwitchToPassword) {
                 setActiveKind('password');
                 setCredential('');
             }
@@ -106,7 +117,11 @@ export function SessionLockScreen({
                             </p>
                         )}
                         <p className="text-xs text-theme-light">
-                            {isPin ? t('auth.pinReauthDesc') : t('auth.enterPasswordToContinue')}
+                            {isBiometric
+                                ? t('auth.biometricReauthDesc')
+                                : isPin
+                                  ? t('auth.pinReauthDesc')
+                                  : t('auth.enterPasswordToContinue')}
                         </p>
                     </div>
                 </div>
@@ -121,25 +136,38 @@ export function SessionLockScreen({
                 )}
 
                 <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
-                    <Input
-                        type="password"
-                        showToggle={!isPin}
-                        inputMode={isPin ? 'numeric' : undefined}
-                        maxLength={isPin ? 8 : undefined}
-                        value={credential}
-                        disabled={isSubmitting}
-                        data-testid="session-lock-credential-input"
-                        onChange={(e) => {
-                            const val = e.target.value;
-                            setCredential(isPin ? val.replace(/\D/g, '').slice(0, 8) : val);
-                        }}
-                        placeholder={
-                            isPin ? t('auth.enterQuickPinPlaceholder') : t('auth.walletPasswordPlaceholder')
-                        }
-                        autoFocus
-                    />
+                    {!isBiometric ? (
+                        <Input
+                            type="password"
+                            showToggle={!isPin}
+                            inputMode={isPin ? 'numeric' : undefined}
+                            maxLength={isPin ? 8 : undefined}
+                            value={credential}
+                            disabled={isSubmitting}
+                            data-testid="session-lock-credential-input"
+                            onChange={(e) => {
+                                const val = e.target.value;
+                                setCredential(isPin ? val.replace(/\D/g, '').slice(0, 8) : val);
+                            }}
+                            placeholder={
+                                isPin ? t('auth.enterQuickPinPlaceholder') : t('auth.walletPasswordPlaceholder')
+                            }
+                            autoFocus
+                        />
+                    ) : (
+                        <Button
+                            type="submit"
+                            variant="primary"
+                            data-testid="session-lock-biometric-btn"
+                            disabled={isSubmitting}
+                            className="w-full py-3.5 gap-2"
+                        >
+                            <Fingerprint size={18} />
+                            <span>{t('auth.unlockWithFingerprint')}</span>
+                        </Button>
+                    )}
 
-                    {isPin && (
+                    {(isPin || isBiometric) && (
                         <div className="text-center">
                             <button
                                 type="button"
@@ -167,15 +195,17 @@ export function SessionLockScreen({
                             <span>{t('auth.logout')}</span>
                         </Button>
 
-                        <Button
-                            type="submit"
-                            variant="primary"
-                            size="sm"
-                            data-testid="session-lock-unlock-btn"
-                            disabled={isSubmitting || (isPin ? credential.length < 6 : !credential)}
-                        >
-                            {t('common.confirm')}
-                        </Button>
+                        {!isBiometric && (
+                            <Button
+                                type="submit"
+                                variant="primary"
+                                size="sm"
+                                data-testid="session-lock-unlock-btn"
+                                disabled={isSubmitting || (isPin ? credential.length < 6 : !credential)}
+                            >
+                                {t('common.confirm')}
+                            </Button>
+                        )}
                     </div>
                 </form>
             </div>

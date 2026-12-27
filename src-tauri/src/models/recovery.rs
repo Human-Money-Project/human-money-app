@@ -117,6 +117,7 @@ pub struct RecoveryProtectionStatusDto {
     pub question_ids: Option<[u8; 3]>,
     pub rehearsal_stage: u8,
     pub next_rehearsal_at: Option<u64>,
+    pub has_retained_mnemonic: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

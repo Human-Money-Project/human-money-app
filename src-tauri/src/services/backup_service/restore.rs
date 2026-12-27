@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    AppState,
     models::{
         FrontendBackupProbeDto, FrontendRestoreOutcomeDto, FrontendRestoreReconcileResultDto,
         MnemonicLanguage,
@@ -8,7 +9,6 @@ use crate::{
         is_canonical_child_of, record_profile_metadata_in_dir,
         remove_profile_metadata_entry_in_dir, restore_custom_standards_to_dir,
     },
-    AppState,
 };
 use human_money_core::{app_service::AppService, models::backup::EncryptedBackupManifest};
 
@@ -182,9 +182,19 @@ pub(crate) async fn finalize_restored_wallet_and_reconcile_l2(
                     replace_local_profile_with_restored(&mut service, wallet_data_dir, old_folder)?;
                 if let Some(app) = app_opt {
                     if let Ok(config_dir) = app.path().app_config_dir() {
-                        let _ = crate::pin_keystore::remove_entry(&config_dir, old_folder);
-                        let _ =
-                            crate::pin_keystore::remove_entry(&config_dir, &outcome.folder_name);
+                        let backend = crate::biometric::SystemBiometricBackend::new(app_opt);
+                        crate::pin_keystore::wipe_daily_auth_for_profile(
+                            &backend,
+                            &config_dir,
+                            old_folder,
+                            Some(state),
+                        );
+                        crate::pin_keystore::wipe_daily_auth_for_profile(
+                            &backend,
+                            &config_dir,
+                            &outcome.folder_name,
+                            Some(state),
+                        );
                     }
                 }
                 if old_folder != outcome.folder_name {
@@ -599,7 +609,13 @@ fn finalize_local_password_reset_session(
 ) -> Result<crate::session::SessionToken, FrontendError> {
     if let Some(app) = app_opt {
         if let Ok(config_dir) = app.path().app_config_dir() {
-            let _ = crate::pin_keystore::remove_entry(&config_dir, target_folder_name);
+            let backend = crate::biometric::SystemBiometricBackend::new(app_opt);
+            crate::pin_keystore::wipe_daily_auth_for_profile(
+                &backend,
+                &config_dir,
+                target_folder_name,
+                Some(state),
+            );
         }
     }
     if let Some(lock_reason) = preserved_lock_reason {

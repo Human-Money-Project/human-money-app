@@ -223,7 +223,9 @@ export function Login({
                                     void flow.handleHandover();
                                     return;
                                 }
-                                if (flow.authMethod === 'pin' && flow.pinStatus?.enabled) {
+                                if (flow.authMethod === 'biometric' && flow.pinStatus?.enabled) {
+                                    void flow.handleBiometricLogin();
+                                } else if (flow.authMethod === 'pin' && flow.pinStatus?.enabled) {
                                     void flow.handlePinLogin();
                                 } else {
                                     void flow.handleLogin();

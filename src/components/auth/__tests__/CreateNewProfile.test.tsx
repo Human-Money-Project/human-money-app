@@ -718,5 +718,76 @@ describe('CreateNewProfile Component', () => {
         expect(mockOnProfileCreated).toHaveBeenCalled();
       });
     });
+
+    it('offers optional Android post-create biometric setup, stays calm on cancel, and finishes on skip', async () => {
+      const uaSpy = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(
+        'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 Mobile Safari/537.36'
+      );
+      (invoke as Mock).mockImplementation((cmd: string) => {
+        if (cmd === 'generate_mnemonic') return Promise.resolve(mockSeed12);
+        if (cmd === 'get_local_instance_id') return Promise.resolve('test-instance-id');
+        if (cmd === 'create_profile') return Promise.resolve(undefined);
+        if (cmd === 'list_profiles') {
+          return Promise.resolve([{ profileName: 'Alice', folderName: 'alice_folder' }]);
+        }
+        if (cmd === 'get_profile_pin_status') {
+          return Promise.resolve({
+            enabled: false,
+            method: 'none',
+            biometricAvailable: true,
+            scope: null,
+            failedAttempts: 0,
+            maxAttempts: 5,
+            remainingAttempts: 5,
+          });
+        }
+        if (cmd === 'enable_profile_biometric') {
+          return Promise.reject({
+            code: 'error.auth.biometricCancelled',
+            message: 'Cancelled',
+            details: {},
+          });
+        }
+        return Promise.resolve(undefined);
+      });
+
+      try {
+        render(
+          <CreateNewProfile
+            onProfileCreated={mockOnProfileCreated}
+            onSwitchToLogin={mockOnSwitchToLogin}
+          />
+        );
+
+        const nameInput = await screen.findByPlaceholderText(/My Secure Profile/i);
+        const passwordInputs = screen.getAllByPlaceholderText('••••••••');
+        fireEvent.change(nameInput, { target: { value: 'Alice' } });
+        fireEvent.change(passwordInputs[0], { target: { value: 'strong-pass-1' } });
+        fireEvent.change(passwordInputs[1], { target: { value: 'strong-pass-1' } });
+        fireEvent.click(screen.getByTestId('onboarding-finish-button'));
+
+        expect(await screen.findByTestId('post-create-quick-access')).toBeInTheDocument();
+        expect(mockOnProfileCreated).not.toHaveBeenCalled();
+
+        // Cancel stays quietly on the optional step without rendering an error alert
+        fireEvent.click(screen.getByTestId('post-create-biometric-btn'));
+        await waitFor(() => {
+          expect(invoke).toHaveBeenCalledWith(
+            'enable_profile_biometric',
+            expect.objectContaining({
+              masterPassword: 'strong-pass-1',
+              folderName: 'alice_folder',
+            })
+          );
+        });
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+        // Skip finishes onboarding cleanly
+        fireEvent.click(screen.getByTestId('post-create-skip-btn'));
+        expect(mockOnProfileCreated).toHaveBeenCalledWith('Alice', 'alice_folder');
+      } finally {
+        uaSpy.mockRestore();
+      }
+    });
   });
 });

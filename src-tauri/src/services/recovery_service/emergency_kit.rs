@@ -3,9 +3,9 @@ use super::*;
 use std::path::Path;
 
 use humoco_market::{
-    build_emergency_kit_uri, canonicalize_owner_account_id, code_to_mnemonic_language,
-    encode_qr_svg_print, mnemonic_language_to_code, parse_emergency_kit_uri, RecoveryKdfParams,
-    MAX_RECOVERY_SYNC_DESCRIPTORS,
+    MAX_RECOVERY_SYNC_DESCRIPTORS, RecoveryKdfParams, build_emergency_kit_uri,
+    canonicalize_owner_account_id, code_to_mnemonic_language, encode_qr_svg_print,
+    mnemonic_language_to_code, parse_emergency_kit_uri,
 };
 
 use crate::models::{
@@ -235,6 +235,7 @@ pub fn get_recovery_protection_status_impl(
 
     let (
         has_voucher,
+        has_retained_mnemonic,
         owner_state,
         guardian_vault,
         contacts,
@@ -245,6 +246,7 @@ pub fn get_recovery_protection_status_impl(
         let (mut service, resolved_pw) =
             state.authorize_and_lock_secret(crate::state::RequiredAccess::Unlocked, password)?;
         let pw = resolved_pw.as_deref().map(String::as_str);
+        let has_retained_mnemonic = service.has_retained_mnemonic().unwrap_or(false);
         let has_voucher = service
             .with_wallet(|w| !w.voucher_store.vouchers.is_empty())
             .unwrap_or_else(|_| {
@@ -274,6 +276,7 @@ pub fn get_recovery_protection_status_impl(
         )?;
         (
             has_voucher,
+            has_retained_mnemonic,
             owner,
             vault,
             contacts,
@@ -373,6 +376,7 @@ pub fn get_recovery_protection_status_impl(
         question_ids,
         rehearsal_stage,
         next_rehearsal_at,
+        has_retained_mnemonic,
     })
 }
 

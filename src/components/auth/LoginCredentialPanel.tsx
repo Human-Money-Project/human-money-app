@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import {
     ArrowRight,
     CheckCircle2,
+    Fingerprint,
     Info,
     Key,
     KeyRound,
@@ -81,8 +82,8 @@ export interface LoginCredentialPanelProps {
     onSelectProfile: (folderName: string) => void;
     onRequestRename: () => void;
     onRequestDelete: () => void;
-    authMethod: 'pin' | 'password';
-    onSwitchAuthMethod: (method: 'pin' | 'password') => void;
+    authMethod: 'pin' | 'biometric' | 'password';
+    onSwitchAuthMethod: (method: 'pin' | 'biometric' | 'password') => void;
     pinStatus: ProfilePinStatusDto | null;
     pin: string;
     onPinChange: (value: string) => void;
@@ -133,7 +134,16 @@ export const LoginCredentialPanel: React.FC<LoginCredentialPanelProps> = ({
     feedbackType,
 }) => {
     const { t } = useTranslation();
-    const isPinMode = authMethod === 'pin' && Boolean(pinStatus?.enabled) && !showHandoverUI;
+    const isPinMode =
+        authMethod === 'pin' &&
+        Boolean(pinStatus?.enabled) &&
+        pinStatus?.method !== 'biometric' &&
+        !showHandoverUI;
+    const isBiometricMode =
+        authMethod === 'biometric' &&
+        Boolean(pinStatus?.enabled) &&
+        pinStatus?.method === 'biometric' &&
+        !showHandoverUI;
 
     return (
         <form
@@ -176,7 +186,40 @@ export const LoginCredentialPanel: React.FC<LoginCredentialPanelProps> = ({
                 </div>
             </div>
 
-            {isPinMode && pinStatus ? (
+            {isBiometricMode && pinStatus ? (
+                <div className="space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1.5">
+                            <Fingerprint size={12} /> {t('auth.biometricLabel')}
+                        </span>
+                        <span
+                            data-testid="login-biometric-scope-badge"
+                            className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-800 border border-sky-200"
+                        >
+                            {t('auth.quickPinModeBadge')}
+                        </span>
+                    </div>
+                    <Button
+                        type="submit"
+                        data-testid="login-biometric-btn"
+                        disabled={isLoggingIn}
+                        className="w-full py-4 rounded-3xl shadow-premium-lg text-base gap-3"
+                    >
+                        {isLoggingIn ? <RefreshCw className="animate-spin" size={20} /> : <Fingerprint size={22} />}
+                        <span>{t('auth.unlockWithFingerprint')}</span>
+                    </Button>
+                    <div className="text-center">
+                        <button
+                            type="button"
+                            onClick={() => onSwitchAuthMethod('password')}
+                            data-testid="switch-to-password-btn"
+                            className="text-[11px] font-bold text-theme-primary hover:underline cursor-pointer"
+                        >
+                            {t('auth.useMasterPasswordInstead')}
+                        </button>
+                    </div>
+                </div>
+            ) : isPinMode && pinStatus ? (
                 <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2">
                         <label
@@ -231,11 +274,17 @@ export const LoginCredentialPanel: React.FC<LoginCredentialPanelProps> = ({
                         {pinStatus?.enabled && !showHandoverUI && (
                             <button
                                 type="button"
-                                onClick={() => onSwitchAuthMethod('pin')}
+                                onClick={() =>
+                                    onSwitchAuthMethod(
+                                        pinStatus.method === 'biometric' ? 'biometric' : 'pin'
+                                    )
+                                }
                                 data-testid="switch-to-pin-btn"
                                 className="text-[11px] font-bold text-theme-primary hover:underline cursor-pointer"
                             >
-                                {t('auth.useQuickPinInstead')}
+                                {pinStatus.method === 'biometric'
+                                    ? t('auth.useFingerprintInstead')
+                                    : t('auth.useQuickPinInstead')}
                             </button>
                         )}
                     </div>
@@ -315,7 +364,7 @@ export const LoginCredentialPanel: React.FC<LoginCredentialPanelProps> = ({
                     </div>
                 )}
 
-                {!showHandoverUI && (
+                {!showHandoverUI && !isBiometricMode && (
                     <Button
                         type="submit"
                         disabled={

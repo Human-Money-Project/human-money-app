@@ -1,5 +1,6 @@
-import React, { useId } from 'react';
+import React, { useId, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { evaluatePasswordStrength } from '../../utils/passwordStrength';
 import { Input } from './Input';
 
 export interface PasswordPairFieldsProps {
@@ -47,6 +48,8 @@ export interface PasswordPairFieldsProps {
     confirmTestId?: string;
     /** Optional ref forwarded to the primary password input. */
     passwordRef?: React.Ref<HTMLInputElement>;
+    /** Render the local motivational strength meter. Defaults to `minLength === 8`. */
+    showStrengthMeter?: boolean;
     /** Additional CSS classes for the outer wrapper. */
     className?: string;
 }
@@ -78,6 +81,7 @@ export const PasswordPairFields: React.FC<PasswordPairFieldsProps> = ({
     passwordTestId,
     confirmTestId,
     passwordRef,
+    showStrengthMeter,
     className = '',
 }) => {
     const { t } = useTranslation();
@@ -88,6 +92,37 @@ export const PasswordPairFields: React.FC<PasswordPairFieldsProps> = ({
 
     const isMismatch = showMismatch ?? (confirmPassword.length > 0 && password !== confirmPassword);
     const isBelowMinLength = minLength !== undefined && minLength > 0 && password.length > 0 && password.length < minLength;
+    const renderStrengthMeter = showStrengthMeter ?? minLength === 8;
+    const strength = useMemo(
+        () => (renderStrengthMeter ? evaluatePasswordStrength(password) : null),
+        [renderStrengthMeter, password],
+    );
+    const strengthBarColors: Record<number, string> = {
+        0: 'bg-rose-400',
+        1: 'bg-rose-500',
+        2: 'bg-amber-500',
+        3: 'bg-emerald-500',
+        4: 'bg-emerald-600',
+    };
+    const strengthLabels: Record<string, string> = {
+        too_short: t('auth.passwordStrength.too_short'),
+        weak: t('auth.passwordStrength.weak'),
+        fair: t('auth.passwordStrength.fair'),
+        strong: t('auth.passwordStrength.strong'),
+        very_strong: t('auth.passwordStrength.very_strong'),
+    };
+    const strengthTips: Record<string, string> = {
+        usePassphrase: t('auth.passwordStrength.tip_usePassphrase'),
+        avoidPhoneCode: t('auth.passwordStrength.tip_avoidPhoneCode'),
+        addLength: t('auth.passwordStrength.tip_addLength'),
+    };
+    const strengthLabelColors: Record<string, string> = {
+        too_short: 'text-rose-700',
+        weak: 'text-rose-700',
+        fair: 'text-amber-700',
+        strong: 'text-emerald-700',
+        very_strong: 'text-emerald-800',
+    };
 
     const resolvedHint =
         minLengthHint !== undefined
@@ -131,6 +166,35 @@ export const PasswordPairFields: React.FC<PasswordPairFieldsProps> = ({
                         >
                             {resolvedHint}
                         </p>
+                    )}
+                    {strength && strength.level !== 'empty' && (
+                        <div className="space-y-1 pt-0.5" data-testid="password-strength-meter">
+                            <div className="flex items-center gap-1" aria-hidden="true">
+                                {[1, 2, 3, 4].map((segment) => (
+                                    <span
+                                        key={segment}
+                                        className={`h-1 flex-1 rounded-full transition-colors ${
+                                            strength.score >= segment
+                                                ? strengthBarColors[strength.score]
+                                                : 'bg-slate-200'
+                                        }`}
+                                    />
+                                ))}
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-x-2 text-[11px] leading-snug">
+                                <span
+                                    data-testid="password-strength-label"
+                                    className={`font-semibold ${strengthLabelColors[strength.level] ?? 'text-theme-light'}`}
+                                >
+                                    {strengthLabels[strength.level]}
+                                </span>
+                                {strength.tips.length > 0 && (
+                                    <span className="text-theme-light">
+                                        {strengthTips[strength.tips[0]]}
+                                    </span>
+                                )}
+                            </div>
+                        </div>
                     )}
                 </div>
 
