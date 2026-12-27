@@ -21723,7 +21723,7 @@
     "ai_hint": "PLAN-10 unified backup status and UX"
   },
   "settings.syncBackupPausedByAutoSync": {
-    "source_text": "Paused while \"Sync automatically\" is turned off under Connection.",
+    "source_text": "Paused while \"Sync automatically\" is turned off under \"Sync & Visibility\".",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",

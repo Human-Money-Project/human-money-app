@@ -983,7 +983,7 @@ export const BackupSettingsCard: React.FC<BackupSettingsCardProps> = ({
                                     >
                                         {t(
                                             'settings.syncBackupPausedByAutoSync',
-                                            'Pausiert, solange „Automatisch abgleichen“ unter Verbindung ausgeschaltet ist.',
+                                            'Pausiert, solange „Automatisch abgleichen“ unter „Abgleich & Sichtbarkeit“ ausgeschaltet ist.',
                                         )}
                                     </p>
                                 )}

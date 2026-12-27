@@ -2249,7 +2249,7 @@
   "settings.syncBackupLogoutAndRestoreBtn": "Log out & restore from backup",
   "settings.syncBackupNowButton": "Back up to postbox now",
   "settings.syncBackupOutdatedStatus": "Backup outdated",
-  "settings.syncBackupPausedByAutoSync": "Paused while \"Sync automatically\" is turned off under Connection.",
+  "settings.syncBackupPausedByAutoSync": "Paused while \"Sync automatically\" is turned off under \"Sync & Visibility\".",
   "settings.syncBackupStaleLocal": "Backup rejected: A newer state already exists on the postbox. Please check whether you are running an outdated local copy.",
   "settings.syncBackupSuccess": "Backup successfully updated in {{count}} postbox(es).",
   "settings.syncBackupTitle": "Postbox Backup (Recommended)",

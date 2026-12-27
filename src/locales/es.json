@@ -2249,7 +2249,7 @@
   "settings.syncBackupLogoutAndRestoreBtn": "Cerrar sesión y restaurar desde copia",
   "settings.syncBackupNowButton": "Guardar en buzón ahora",
   "settings.syncBackupOutdatedStatus": "Copia desactualizada",
-  "settings.syncBackupPausedByAutoSync": "En pausa mientras «Sincronizar automáticamente» esté desactivado en Conexión.",
+  "settings.syncBackupPausedByAutoSync": "En pausa mientras «Sincronizar automáticamente» esté desactivado en «Sincronización y visibilidad».",
   "settings.syncBackupStaleLocal": "Copia rechazada: Ya existe un estado más reciente en el servicio Sync. Comprueba si estás usando una versión local desactualizada.",
   "settings.syncBackupSuccess": "Copia de seguridad actualizada con éxito en {{count}} buzón(es).",
   "settings.syncBackupTitle": "Copia en buzón en línea (recomendado)",

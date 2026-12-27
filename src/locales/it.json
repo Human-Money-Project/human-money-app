@@ -2249,7 +2249,7 @@
   "settings.syncBackupLogoutAndRestoreBtn": "Disconnetti e ripristina dal backup",
   "settings.syncBackupNowButton": "Salva nel deposito adesso",
   "settings.syncBackupOutdatedStatus": "Backup obsoleto",
-  "settings.syncBackupPausedByAutoSync": "In pausa finché «Sincronizza automaticamente» è disattivato in Connessione.",
+  "settings.syncBackupPausedByAutoSync": "In pausa finché «Sincronizza automaticamente» è disattivato in «Sincronizzazione e visibilità».",
   "settings.syncBackupStaleLocal": "Backup rifiutato: Sul servizio Sync è già presente uno stato più recente. Verifica se stai usando una copia locale obsoleta.",
   "settings.syncBackupSuccess": "Backup aggiornato con successo su {{count}} deposito/i.",
   "settings.syncBackupTitle": "Backup su casella online (consigliato)",

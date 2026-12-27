@@ -2249,7 +2249,7 @@
   "settings.syncBackupLogoutAndRestoreBtn": "Abmelden & aus Sicherung wiederherstellen",
   "settings.syncBackupNowButton": "Jetzt im Online-Postfach sichern",
   "settings.syncBackupOutdatedStatus": "Sicherung veraltet",
-  "settings.syncBackupPausedByAutoSync": "Pausiert, solange „Automatisch abgleichen“ unter Verbindung ausgeschaltet ist.",
+  "settings.syncBackupPausedByAutoSync": "Pausiert, solange „Automatisch abgleichen“ unter „Abgleich & Sichtbarkeit“ ausgeschaltet ist.",
   "settings.syncBackupStaleLocal": "Sicherung abgelehnt: Auf dem Online-Postfach liegt bereits ein neuerer Stand vor. Bitte prüfe, ob du eine veraltete lokale Version nutzt.",
   "settings.syncBackupSuccess": "Sicherung erfolgreich in {{count}} Online-Postfach(en) aktualisiert.",
   "settings.syncBackupTitle": "Online-Postfach-Sicherung (empfohlen)",

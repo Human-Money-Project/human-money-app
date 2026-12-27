@@ -2249,7 +2249,7 @@
   "settings.syncBackupLogoutAndRestoreBtn": "Se déconnecter et restaurer depuis une sauvegarde",
   "settings.syncBackupNowButton": "Sauvegarder sur le dépôt maintenant",
   "settings.syncBackupOutdatedStatus": "Sauvegarde obsolète",
-  "settings.syncBackupPausedByAutoSync": "En pause tant que « Synchroniser automatiquement » est désactivé dans Connexion.",
+  "settings.syncBackupPausedByAutoSync": "En pause tant que « Synchroniser automatiquement » est désactivé dans « Synchronisation et visibilité ».",
   "settings.syncBackupStaleLocal": "Sauvegarde refusée : Un état plus récent existe déjà sur la boîte en ligne. Vérifiez si vous utilisez une copie locale obsolète.",
   "settings.syncBackupSuccess": "Sauvegarde mise à jour avec succès sur {{count}} dépôt(s).",
   "settings.syncBackupTitle": "Sauvegarde en boîte en ligne (recommandé)",
