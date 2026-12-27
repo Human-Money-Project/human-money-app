@@ -6,7 +6,8 @@ import { CardFieldVisibility, FrontendUserProfile } from '../../types';
 import { Advanced } from '../ui/Advanced';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
-import { CoordinatePrecision } from '../../utils/geoUtils';
+import { CoordinatePrecision, GeoLocationError } from '../../utils/geoUtils';
+import { LocationErrorNotice } from '../geo/LocationErrorNotice';
 import { FieldVisibilityIndicator } from './ProfileCardVisibilitySection';
 import type { CoordNotice } from './useProfileCardEditor';
 import type { ReachHops } from '../settings/ReachChainSelector';
@@ -19,7 +20,7 @@ export interface ProfileCardContactSectionProps {
     coordPrecision: CoordinatePrecision;
     coordNotice?: CoordNotice | null;
     isLocating: boolean;
-    geoError: string | null;
+    geoError: string | GeoLocationError | null;
     onProfileChange: React.Dispatch<React.SetStateAction<FrontendUserProfile>>;
     onCycleVisibility: (key: keyof CardFieldVisibility) => void;
     onPrecisionChange: (precision: CoordinatePrecision) => void;
@@ -150,14 +151,7 @@ export const ProfileCardContactSection: React.FC<ProfileCardContactSectionProps>
                     </p>
                 )}
 
-                {geoError && (
-                    <p
-                        data-testid="profile-coords-error"
-                        className="text-xs text-rose-600 bg-rose-50 p-2 rounded-lg border border-rose-200"
-                    >
-                        {geoError}
-                    </p>
-                )}
+                <LocationErrorNotice error={geoError} testId="profile-coords-error" />
 
                 <Advanced>
                     <div className="space-y-2">

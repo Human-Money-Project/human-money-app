@@ -161,6 +161,12 @@ describe('GeoRegionEditor', () => {
         fireEvent.click(screen.getByTestId('geo-gps-btn'));
         await waitFor(() => {
             expect(gpsSpy).toHaveBeenCalledTimes(1);
+            expect(gpsSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    mode: 'region',
+                    signal: expect.any(AbortSignal),
+                }),
+            );
             const entries = JSON.parse(screen.getByTestId('controlled-geo-output').textContent || '[]') as string[];
             expect(entries).toHaveLength(2);
             const second = geoUtils.parseGeoCircle(entries[1])!;
@@ -168,6 +174,41 @@ describe('GeoRegionEditor', () => {
                 0.5 * 5 + 1.6,
             );
         });
+    });
+
+    it('renders translated GeoLocationError and settings button on Android when location is disabled', async () => {
+        const originalUa = navigator.userAgent;
+        const openSpy = vi.fn(() => true);
+        Object.defineProperty(navigator, 'userAgent', {
+            value: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36',
+            configurable: true,
+        });
+        window.HumocoAndroidBridge = {
+            isAvailable: () => true,
+            requestDeviceLocation: vi.fn(() => true),
+            openAndroidSettings: openSpy,
+        };
+        vi.spyOn(geoUtils, 'getCurrentDeviceCoordinates').mockRejectedValueOnce(
+            new geoUtils.GeoLocationError('locationDisabled'),
+        );
+
+        try {
+            render(
+                <UiModeProvider initialMode="simple">
+                    <ControlledEditor />
+                </UiModeProvider>,
+            );
+            fireEvent.click(screen.getByTestId('geo-gps-btn'));
+            expect(await screen.findByTestId('profile-geo-error')).toBeInTheDocument();
+            fireEvent.click(screen.getByTestId('location-open-settings-btn'));
+            expect(openSpy).toHaveBeenCalledWith('location');
+        } finally {
+            delete window.HumocoAndroidBridge;
+            Object.defineProperty(navigator, 'userAgent', {
+                value: originalUa,
+                configurable: true,
+            });
+        }
     });
 
     it('supports exact centering banner without random offset only when explicitly enabled in Expert mode', async () => {

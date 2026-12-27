@@ -7,6 +7,9 @@ export interface HumocoAndroidBridge {
     isScreenshotProtectionEnabled?: () => boolean;
     setScreenshotProtectionEnabled?: (enabled: boolean) => boolean;
     setSensitiveScreenActive?: (active: boolean) => void;
+    requestDeviceLocation?: (requestId: string, mode: 'region' | 'exact') => boolean;
+    cancelDeviceLocation?: (requestId: string) => void;
+    openAndroidSettings?: (target: 'location' | 'app_permissions') => boolean;
 }
 
 declare global {

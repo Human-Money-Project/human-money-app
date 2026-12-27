@@ -22,6 +22,7 @@ import java.util.UUID
 
 class MainActivity : TauriActivity() {
   private var tauriWebView: WebView? = null
+  private val locationHelper = LocationHelper(this) { tauriWebView }
   @Volatile private var alwaysBlockScreenshots: Boolean = false
   @Volatile private var sensitiveScreenActive: Boolean = false
 
@@ -99,6 +100,19 @@ class MainActivity : TauriActivity() {
       sensitiveScreenActive = active
       applyScreenshotPolicy()
     }
+
+    @JavascriptInterface
+    fun requestDeviceLocation(requestId: String, mode: String): Boolean =
+      locationHelper.requestLocation(requestId, mode)
+
+    @JavascriptInterface
+    fun cancelDeviceLocation(requestId: String) {
+      locationHelper.cancelLocation(requestId)
+    }
+
+    @JavascriptInterface
+    fun openAndroidSettings(target: String): Boolean =
+      locationHelper.openSettings(target)
 
     @JavascriptInterface
     fun shareStagedFile(relativePath: String, chooserTitle: String): Boolean {
@@ -201,6 +215,11 @@ class MainActivity : TauriActivity() {
     applyScreenshotPolicyNow()
     tauriWebView = webView
     webView.addJavascriptInterface(HumocoAndroidBridge(), "HumocoAndroidBridge")
+  }
+
+  override fun onDestroy() {
+    locationHelper.destroy()
+    super.onDestroy()
   }
 
   private fun handleIncomingIntent(incomingIntent: Intent?) {

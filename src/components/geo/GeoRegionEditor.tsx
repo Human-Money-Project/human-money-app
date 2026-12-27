@@ -26,7 +26,10 @@ import {
     formatGeoCircle,
     GEO_RADIUS_PRESETS,
     GeoCircle,
+    GeoLocationError,
     getCurrentDeviceCoordinates,
+    isAbortError,
+    isGeoLocationError,
     isValidGeoEntry,
     MAX_GEO_ENTRIES,
     MAX_GEO_RADIUS_KM,
@@ -44,6 +47,7 @@ import {
     searchOfflineCities,
 } from '../../utils/offlineGeoMap';
 import { translateError } from '../../utils/errorHelper';
+import { LocationErrorNotice } from './LocationErrorNotice';
 import { GEO_CIRCLE_PALETTE, OfflineGeoMapPreview } from './OfflineGeoMapPreview';
 
 export interface GeoRegionEditorProps {
@@ -96,7 +100,7 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
         publicLabel?: string;
     } | null>(null);
     const [isSearching, setIsSearching] = useState(false);
-    const [localError, setLocalError] = useState<string | null>(null);
+    const [localError, setLocalError] = useState<string | GeoLocationError | null>(null);
     const [manualEntryInput, setManualEntryInput] = useState('');
     const [customRadiusDrafts, setCustomRadiusDrafts] = useState<Record<string, string>>({});
 
@@ -330,13 +334,18 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
         userInteractedRef.current = true;
         const seq = ++requestSeqRef.current;
         abortControllerRef.current?.abort();
-        abortControllerRef.current = null;
+        const controller =
+            typeof AbortController !== 'undefined' ? new AbortController() : null;
+        abortControllerRef.current = controller;
 
         setIsSearching(true);
         setLocalError(null);
         setOnlineCandidates([]);
         try {
-            const coords = await getCurrentDeviceCoordinates();
+            const coords = await getCurrentDeviceCoordinates({
+                mode: 'region',
+                ...(controller ? { signal: controller.signal } : {}),
+            });
             if (!isMountedRef.current || requestSeqRef.current !== seq) return;
             addCircleFromAnchor(
                 coords.lat,
@@ -344,9 +353,12 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
                 t('profile.geo.gpsRecognized', 'Aktueller Gerätestandort'),
             );
         } catch (err) {
-            if (!isMountedRef.current || requestSeqRef.current !== seq) return;
-            setLocalError(translateError(err, t));
+            if (!isMountedRef.current || requestSeqRef.current !== seq || isAbortError(err)) return;
+            setLocalError(isGeoLocationError(err) ? err : translateError(err, t));
         } finally {
+            if (abortControllerRef.current === controller) {
+                abortControllerRef.current = null;
+            }
             if (isMountedRef.current && requestSeqRef.current === seq) {
                 setIsSearching(false);
             }
@@ -851,14 +863,7 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
                     </p>
                 )}
 
-                {localError && (
-                    <p
-                        data-testid="profile-geo-error"
-                        className="text-xs text-rose-700 bg-rose-50 p-2 rounded-lg border border-rose-200"
-                    >
-                        {localError}
-                    </p>
-                )}
+                <LocationErrorNotice error={localError} testId="profile-geo-error" />
 
                 {/* Collapsible 1-line privacy & GPS explanation */}
                 <div className="pt-0.5">

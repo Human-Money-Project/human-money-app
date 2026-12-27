@@ -234,9 +234,11 @@ describe("geoUtils", () => {
         it("should throw if geolocation is not supported", async () => {
             vi.stubGlobal("navigator", {});
 
-            await expect(getCurrentLocation()).rejects.toThrow(
-                "GPS Geolocation is not supported by your device/browser"
-            );
+            await expect(getCurrentLocation()).rejects.toMatchObject({
+                name: "GeoLocationError",
+                code: "unsupported",
+                message: "GPS Geolocation is not supported by your device/browser",
+            });
         });
 
         it("should handle permission denied error", async () => {
@@ -252,7 +254,11 @@ describe("geoUtils", () => {
                 }
             });
 
-            await expect(getCurrentLocation()).rejects.toThrow("Location permission denied");
+            await expect(getCurrentLocation()).rejects.toMatchObject({
+                name: "GeoLocationError",
+                code: "permissionDenied",
+                message: "Location permission denied",
+            });
         });
 
         it("should surface unavailable, timeout, and out-of-range GPS errors", async () => {
@@ -265,7 +271,11 @@ describe("geoUtils", () => {
                     TIMEOUT: 3,
                 });
             });
-            await expect(getCurrentLocation()).rejects.toThrow("Location information is unavailable");
+            await expect(getCurrentLocation()).rejects.toMatchObject({
+                name: "GeoLocationError",
+                code: "unavailable",
+                message: "Location information is unavailable",
+            });
 
             vi.mocked(navigator.geolocation.getCurrentPosition).mockImplementationOnce((_success, error) => {
                 error?.({
@@ -276,7 +286,11 @@ describe("geoUtils", () => {
                     TIMEOUT: 3,
                 });
             });
-            await expect(getCurrentLocation()).rejects.toThrow("Location request timed out");
+            await expect(getCurrentLocation()).rejects.toMatchObject({
+                name: "GeoLocationError",
+                code: "timeout",
+                message: "Location request timed out",
+            });
 
             vi.mocked(navigator.geolocation.getCurrentPosition).mockImplementationOnce((success) => {
                 success({
@@ -292,7 +306,29 @@ describe("geoUtils", () => {
                     timestamp: Date.now(),
                 } as unknown as GeolocationPosition);
             });
-            await expect(getCurrentLocation()).rejects.toThrow("Received invalid coordinates from GPS");
+            await expect(getCurrentLocation()).rejects.toMatchObject({
+                name: "GeoLocationError",
+                code: "unavailable",
+                message: "Received invalid coordinates from GPS",
+            });
+        });
+
+        it("passes enableHighAccuracy=true and shorter cache age for exact mode and aborts cleanly", async () => {
+            const getCurrentPosition = vi.fn();
+            vi.stubGlobal("navigator", { geolocation: { getCurrentPosition } });
+            const controller = new AbortController();
+            const pending = getCurrentDeviceCoordinates({ mode: "exact", signal: controller.signal });
+            expect(getCurrentPosition).toHaveBeenCalledWith(
+                expect.any(Function),
+                expect.any(Function),
+                expect.objectContaining({
+                    enableHighAccuracy: true,
+                    timeout: 20000,
+                    maximumAge: 60000,
+                }),
+            );
+            controller.abort();
+            await expect(pending).rejects.toMatchObject({ name: "AbortError" });
         });
     });
 

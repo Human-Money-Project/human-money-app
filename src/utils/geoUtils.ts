@@ -1,6 +1,20 @@
 // src/utils/geoUtils.ts
 
 import { Address } from "../types";
+import { withBackgroundLogoutSuppressed } from "./backgroundLogoutGuard";
+import {
+    GeoLocationError,
+    GeoLocationErrorCode,
+    GeoLocationMode,
+    createAbortError,
+    isAbortError,
+    isAndroidNativeLocationAvailable,
+    isGeoLocationError,
+    requestAndroidDeviceLocation,
+} from "./androidLocation";
+
+export { GeoLocationError, isAbortError, isGeoLocationError };
+export type { GeoLocationErrorCode, GeoLocationMode };
 
 export const MAX_GEO_ENTRIES = 3;
 export const MIN_GEO_RADIUS_KM = 1;
@@ -564,48 +578,105 @@ export async function geocodeAddress(
     }
 }
 
-/**
- * Retrieves the current device coordinates offline via Geolocation (`enableHighAccuracy: false`).
- * Encapsulated so a future mobile build (`tauri-plugin-geolocation`) can plug in cleanly.
- */
-export function getCurrentDeviceCoordinates(): Promise<{ lat: number; lon: number }> {
-    return new Promise((resolve, reject) => {
-        if (!navigator.geolocation) {
-            reject(new Error("GPS Geolocation is not supported by your device/browser"));
-            return;
-        }
+export interface DeviceLocationOptions {
+    mode?: GeoLocationMode;
+    signal?: AbortSignal;
+}
 
-        navigator.geolocation.getCurrentPosition(
-            (position) => {
-                const lat = position.coords.latitude;
-                const lon = position.coords.longitude;
-                if (isValidCoordinate(lat, lon)) {
-                    resolve({ lat, lon });
-                } else {
-                    reject(new Error("Received invalid coordinates from GPS"));
+/**
+ * Retrieves the current device coordinates offline via the native Android AOSP helper
+ * when available, otherwise falling back to browser Geolocation (Desktop / iOS / Web).
+ */
+export async function getCurrentDeviceCoordinates(
+    options?: DeviceLocationOptions,
+): Promise<{ lat: number; lon: number }> {
+    const signal = options?.signal;
+    if (signal?.aborted) {
+        throw createAbortError();
+    }
+
+    if (isAndroidNativeLocationAvailable()) {
+        const { lat, lon } = await requestAndroidDeviceLocation(options);
+        return { lat, lon };
+    }
+
+    const isExact = options?.mode === "exact";
+
+    return withBackgroundLogoutSuppressed(
+        () =>
+            new Promise<{ lat: number; lon: number }>((resolve, reject) => {
+                if (!navigator.geolocation) {
+                    reject(
+                        new GeoLocationError(
+                            "unsupported",
+                            "GPS Geolocation is not supported by your device/browser",
+                        ),
+                    );
+                    return;
                 }
-            },
-            (error) => {
-                let msg = "Could not retrieve GPS location";
-                if (error.code === error.PERMISSION_DENIED) {
-                    msg = "Location permission denied";
-                } else if (error.code === error.POSITION_UNAVAILABLE) {
-                    msg = "Location information is unavailable";
-                } else if (error.code === error.TIMEOUT) {
-                    msg = "Location request timed out";
-                }
-                reject(new Error(msg));
-            },
-            { enableHighAccuracy: false, timeout: 20000, maximumAge: 300000 },
-        );
-    });
+
+                let settled = false;
+                const onAbort = () => {
+                    if (settled) return;
+                    settled = true;
+                    reject(createAbortError());
+                };
+                signal?.addEventListener("abort", onAbort, { once: true });
+
+                const cleanup = () => {
+                    signal?.removeEventListener("abort", onAbort);
+                };
+
+                navigator.geolocation.getCurrentPosition(
+                    (position) => {
+                        if (settled) return;
+                        settled = true;
+                        cleanup();
+                        const lat = position.coords.latitude;
+                        const lon = position.coords.longitude;
+                        if (isValidCoordinate(lat, lon)) {
+                            resolve({ lat, lon });
+                        } else {
+                            reject(
+                                new GeoLocationError(
+                                    "unavailable",
+                                    "Received invalid coordinates from GPS",
+                                ),
+                            );
+                        }
+                    },
+                    (error) => {
+                        if (settled) return;
+                        settled = true;
+                        cleanup();
+                        if (error.code === error.PERMISSION_DENIED) {
+                            reject(new GeoLocationError("permissionDenied", "Location permission denied"));
+                        } else if (error.code === error.POSITION_UNAVAILABLE) {
+                            reject(new GeoLocationError("unavailable", "Location information is unavailable"));
+                        } else if (error.code === error.TIMEOUT) {
+                            reject(new GeoLocationError("timeout", "Location request timed out"));
+                        } else {
+                            reject(new GeoLocationError("unavailable", "Could not retrieve GPS location"));
+                        }
+                    },
+                    {
+                        enableHighAccuracy: isExact,
+                        timeout: 20000,
+                        maximumAge: isExact ? 60000 : 300000,
+                    },
+                );
+            }),
+    );
 }
 
 /**
  * Gets the current device GPS location using the offline device geolocation adapter.
  * Returns coordinates as a "lat, lon" string or throws an error.
  */
-export async function getCurrentLocation(decimals: number = 6): Promise<string> {
-    const { lat, lon } = await getCurrentDeviceCoordinates();
+export async function getCurrentLocation(
+    decimals: number = 6,
+    options?: DeviceLocationOptions,
+): Promise<string> {
+    const { lat, lon } = await getCurrentDeviceCoordinates(options);
     return `${lat.toFixed(decimals)}, ${lon.toFixed(decimals)}`;
 }

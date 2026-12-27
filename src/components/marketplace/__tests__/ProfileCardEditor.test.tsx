@@ -667,6 +667,64 @@ describe('ProfileCardEditor Component', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it('requests exact mode for precision >= 3, region mode for precision 2, and drops stale GPS after manual edit', async () => {
+    const geoModule = await import('../../../utils/geoUtils');
+    const getCurrentLocationMock = vi.mocked(geoModule.getCurrentLocation);
+    getCurrentLocationMock.mockClear();
+
+    let resolvePendingGps!: (val: string) => void;
+    let pendingSignal: AbortSignal | undefined;
+    getCurrentLocationMock.mockImplementationOnce(
+      (_decimals, opts) => {
+        pendingSignal = opts?.signal;
+        return new Promise<string>((resolve) => {
+          resolvePendingGps = resolve;
+        });
+      },
+    );
+
+    render(
+      <UiModeProvider initialMode="expert">
+        <ProfileCardEditor
+          isOpen={true}
+          onClose={vi.fn()}
+          myProfile={{
+            ...mockMyProfile,
+            profile: { ...mockMyProfile.profile, coordinates: undefined },
+            visibility: { ...mockMyProfile.visibility, coordinates: 'contacts' },
+          }}
+          onSave={vi.fn()}
+        />
+      </UiModeProvider>
+    );
+
+    // Default precision 2 requests region mode
+    fireEvent.click(screen.getByTestId('fetch-gps-btn'));
+    expect(getCurrentLocationMock).toHaveBeenLastCalledWith(
+      6,
+      expect.objectContaining({ mode: 'region', signal: expect.any(AbortSignal) }),
+    );
+
+    // Manual edit aborts pending GPS and late resolution must not overwrite user input
+    const coordsInput = screen.getByTestId('profile-coordinates-input') as HTMLInputElement;
+    fireEvent.change(coordsInput, { target: { value: '50.1100, 8.6800' } });
+    expect(pendingSignal?.aborted).toBe(true);
+    resolvePendingGps('48.1371, 11.5761');
+    await waitFor(() => {
+      expect(coordsInput.value).toBe('50.1100, 8.6800');
+    });
+
+    // Precision 4 (~10 m) requests exact mode
+    fireEvent.change(screen.getByTestId('coord-precision-select'), { target: { value: '4' } });
+    fireEvent.click(screen.getByTestId('fetch-gps-btn'));
+    await waitFor(() => {
+      expect(getCurrentLocationMock).toHaveBeenLastCalledWith(
+        6,
+        expect.objectContaining({ mode: 'exact', signal: expect.any(AbortSignal) }),
+      );
+    });
+  });
+
   it('classifies presets in detectCardPreset, clamps street off everyone on save, and preserves edits across rerender', async () => {
     expect(detectCardPreset({
       name: 'everyone', city: 'everyone', coordinates: 'everyone',

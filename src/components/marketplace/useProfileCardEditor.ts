@@ -11,9 +11,12 @@ import {
 } from '../../types';
 import {
     CoordinatePrecision,
+    GeoLocationError,
     geocodeAddress,
     getCurrentLocation,
     inferCoordinatePrecision,
+    isAbortError,
+    isGeoLocationError,
     normalizeGeoList,
     parseGeoCircle,
     roundCoordinates,
@@ -189,18 +192,41 @@ export function useProfileCardEditor({
     const [coordPrecision, setCoordPrecision] = useState<CoordinatePrecision>(2);
     const [coordNotice, setCoordNotice] = useState<CoordNotice | null>(null);
     const [isLocating, setIsLocating] = useState(false);
-    const [geoError, setGeoError] = useState<string | null>(null);
+    const [geoError, setGeoError] = useState<string | GeoLocationError | null>(null);
     const wasOpenRef = useRef(false);
     const loadedDidRef = useRef<string | null>(null);
     const coordsManuallyEditedRef = useRef(false);
     const coordsAutoSyncedFromGeoRef = useRef(false);
     const rawCoordinatesRef = useRef<string>('');
     const isSavingRef = useRef(false);
+    const isMountedRef = useRef(true);
+    const locateSeqRef = useRef(0);
+    const locateAbortRef = useRef<AbortController | null>(null);
+
+    const cancelPendingLocate = () => {
+        locateSeqRef.current += 1;
+        locateAbortRef.current?.abort();
+        locateAbortRef.current = null;
+        if (isMountedRef.current) {
+            setIsLocating(false);
+        }
+    };
+
+    useEffect(() => {
+        isMountedRef.current = true;
+        return () => {
+            isMountedRef.current = false;
+            locateSeqRef.current += 1;
+            locateAbortRef.current?.abort();
+            locateAbortRef.current = null;
+        };
+    }, []);
 
     // Synchronize initial state only on open transition or DID switch so background syncs do not wipe edits.
     useEffect(() => {
         if (!isOpen) {
             wasOpenRef.current = false;
+            cancelPendingLocate();
             return;
         }
         const currentDid = myProfile.profile.id ?? null;
@@ -305,14 +331,21 @@ export function useProfileCardEditor({
         }
     };
 
-    const resolveCoordinatesWith = async (fetcher: () => Promise<string>) => {
+    const resolveCoordinatesWith = async (fetcher: (signal?: AbortSignal) => Promise<string>) => {
+        const seq = ++locateSeqRef.current;
+        locateAbortRef.current?.abort();
+        const controller =
+            typeof AbortController !== 'undefined' ? new AbortController() : null;
+        locateAbortRef.current = controller;
+
         setIsLocating(true);
         setGeoError(null);
         const targetVisibility: FieldAudience = visibility.coordinates;
         const effectivePrecision: CoordinatePrecision =
             targetVisibility === 'everyone' ? 2 : coordPrecision;
         try {
-            const rawCoords = await fetcher();
+            const rawCoords = await fetcher(controller?.signal);
+            if (!isMountedRef.current || locateSeqRef.current !== seq) return;
             coordsManuallyEditedRef.current = true;
             coordsAutoSyncedFromGeoRef.current = false;
             rawCoordinatesRef.current = rawCoords;
@@ -322,9 +355,15 @@ export function useProfileCardEditor({
                 setCoordPrecision(2);
             }
         } catch (err) {
-            setGeoError(translateError(err, t));
+            if (!isMountedRef.current || locateSeqRef.current !== seq || isAbortError(err)) return;
+            setGeoError(isGeoLocationError(err) ? err : translateError(err, t));
         } finally {
-            setIsLocating(false);
+            if (locateAbortRef.current === controller) {
+                locateAbortRef.current = null;
+            }
+            if (isMountedRef.current && locateSeqRef.current === seq) {
+                setIsLocating(false);
+            }
         }
     };
 
@@ -346,6 +385,7 @@ export function useProfileCardEditor({
     };
 
     const handleCoordinatesChange = (nextCoords: string) => {
+        cancelPendingLocate();
         coordsManuallyEditedRef.current = true;
         coordsAutoSyncedFromGeoRef.current = false;
         rawCoordinatesRef.current = nextCoords;
@@ -354,7 +394,12 @@ export function useProfileCardEditor({
     };
 
     const handleFetchGps = () => {
-        return resolveCoordinatesWith(() => getCurrentLocation(6));
+        const effectivePrecision: CoordinatePrecision =
+            visibility.coordinates === 'everyone' ? 2 : coordPrecision;
+        const mode = effectivePrecision >= 3 ? 'exact' : 'region';
+        return resolveCoordinatesWith((signal) =>
+            getCurrentLocation(6, { mode, ...(signal ? { signal } : {}) }),
+        );
     };
 
     const handleGeocodeAddress = () => {
