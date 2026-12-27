@@ -459,6 +459,346 @@ pub async fn get_slot(
     .await
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadSlotResult {
+    Found {
+        bytes: Vec<u8>,
+        etag: Option<String>,
+    },
+    NotModified {
+        etag: Option<String>,
+    },
+    NotFound,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadProgress {
+    pub bytes_received: u64,
+    pub total_bytes: Option<u64>,
+    pub resumed: bool,
+}
+
+const MAX_SLOT_RESUME_ATTEMPTS: usize = 4;
+
+/// Streams a static slot (`{read_url}/{id}.{channel}.bin`) with strong-ETag HTTP `Range`/`If-Range`
+/// resumption, clean fallback to byte 0 on `200`/`416`/ETag change, optional `If-None-Match` (`304`)
+/// deduplication across mirrors, and live progress callbacks.
+pub async fn get_slot_resumable<F>(
+    client: &reqwest::Client,
+    read_url: &str,
+    id: &str,
+    channel: &str,
+    max_bytes: usize,
+    if_none_match: Option<&str>,
+    mut on_progress: F,
+) -> Result<DownloadSlotResult, SyncClientError>
+where
+    F: FnMut(DownloadProgress),
+{
+    if !is_lower_hex_exact(id, 64) {
+        return Err(SyncClientError::LocalValidation(format!(
+            "Invalid slot id '{}': expected 64 lowercase hex chars",
+            id
+        )));
+    }
+    if !is_valid_sync_channel(channel) {
+        return Err(SyncClientError::LocalValidation(format!(
+            "Invalid sync channel '{}'",
+            channel
+        )));
+    }
+    let url = append_sync_path(read_url, &format!("{}.{}.bin", id, channel))?;
+
+    let mut buf: Vec<u8> = Vec::new();
+    let mut strong_etag: Option<String> = None;
+    let mut weak_or_strong_etag: Option<String> = None;
+    let mut identity_encoding = true;
+    let mut expected_total: Option<u64> = None;
+    let mut last_error: Option<SyncClientError> = None;
+    let mut last_reported_bytes: u64 = 0;
+
+    for attempt in 0..MAX_SLOT_RESUME_ATTEMPTS {
+        let can_resume = !buf.is_empty() && strong_etag.is_some() && identity_encoding;
+        let mut resumed = can_resume;
+        if !can_resume && !buf.is_empty() {
+            buf.clear();
+            expected_total = None;
+        }
+
+        let mut req = client.get(&url);
+        if can_resume {
+            let offset = buf.len();
+            let etag = strong_etag.as_deref().unwrap();
+            req = req
+                .header(reqwest::header::RANGE, format!("bytes={}-", offset))
+                .header(reqwest::header::IF_RANGE, format!("\"{}\"", etag));
+        } else if let Some(inm) = if_none_match.filter(|s| !s.trim().is_empty()) {
+            let header_val = inm
+                .split(',')
+                .filter_map(normalize_etag_token)
+                .map(|t| format!("\"{}\"", t))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if !header_val.is_empty() {
+                req = req.header(reqwest::header::IF_NONE_MATCH, header_val);
+            }
+        }
+
+        let mut resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                last_error = Some(SyncClientError::Transport(format!(
+                    "Network error fetching slot from {}: {}",
+                    read_url, e
+                )));
+                if attempt + 1 < MAX_SLOT_RESUME_ATTEMPTS {
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        250 * (attempt as u64 + 1),
+                    ))
+                    .await;
+                    continue;
+                }
+                break;
+            }
+        };
+
+        let status = resp.status().as_u16();
+        match status {
+            404 => return Ok(DownloadSlotResult::NotFound),
+            304 if !can_resume && if_none_match.is_some() => {
+                return Ok(DownloadSlotResult::NotModified {
+                    etag: extract_etag(resp.headers()),
+                });
+            }
+            416 => {
+                // Range unsatisfiable (file shrank/rotated): restart cleanly from byte 0.
+                buf.clear();
+                strong_etag = None;
+                weak_or_strong_etag = None;
+                expected_total = None;
+                last_error = Some(SyncClientError::HttpStatus {
+                    status: 416,
+                    retry_after_secs: None,
+                    context: format!("fetching slot {} from {}", id, read_url),
+                    snippet: String::new(),
+                });
+                continue;
+            }
+            429 => {
+                let err = rate_limit_error(
+                    &format!("fetching slot {} from {}", id, read_url),
+                    resp.headers(),
+                );
+                return Err(err);
+            }
+            500..=599 => {
+                last_error = Some(SyncClientError::HttpStatus {
+                    status,
+                    retry_after_secs: None,
+                    context: format!("fetching slot {} from {}", id, read_url),
+                    snippet: String::new(),
+                });
+                if attempt + 1 < MAX_SLOT_RESUME_ATTEMPTS {
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        250 * (attempt as u64 + 1),
+                    ))
+                    .await;
+                    continue;
+                }
+                break;
+            }
+            200 => {
+                if can_resume {
+                    // Server ignored Range / If-Range mismatch -> clean restart from byte 0.
+                    buf.clear();
+                    expected_total = None;
+                    last_reported_bytes = 0;
+                    resumed = false;
+                }
+                let headers = resp.headers();
+                identity_encoding = super::http::is_identity_content_encoding(headers);
+                strong_etag = super::http::extract_strong_etag(headers);
+                weak_or_strong_etag = extract_etag(headers);
+                if let Some(len) = resp.content_length() {
+                    if len > max_bytes as u64 {
+                        return Err(SyncClientError::ResponseTooLarge {
+                            max_bytes,
+                            context: format!("reading slot {} from {}", id, read_url),
+                        });
+                    }
+                    if identity_encoding {
+                        expected_total = Some(len);
+                    }
+                }
+            }
+            206 if can_resume => {
+                if !super::http::is_identity_content_encoding(resp.headers()) {
+                    buf.clear();
+                    strong_etag = None;
+                    weak_or_strong_etag = None;
+                    expected_total = None;
+                    last_error = Some(SyncClientError::Transport(format!(
+                        "Non-identity Content-Encoding on 206 resume from {}",
+                        read_url
+                    )));
+                    continue;
+                }
+                if resp.headers().contains_key(reqwest::header::ETAG) {
+                    let resp_etag = super::http::extract_strong_etag(resp.headers());
+                    if resp_etag.as_deref() != strong_etag.as_deref() {
+                        // Broken proxy served 206 of a rotated/weak representation -> restart cleanly.
+                        buf.clear();
+                        strong_etag = None;
+                        weak_or_strong_etag = None;
+                        expected_total = None;
+                        last_error = Some(SyncClientError::Transport(format!(
+                            "ETag mismatch on 206 resume from {}",
+                            read_url
+                        )));
+                        continue;
+                    }
+                }
+                let range_hdr = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(super::http::parse_content_range_header);
+                let Some((start, _end, total)) = range_hdr else {
+                    buf.clear();
+                    strong_etag = None;
+                    expected_total = None;
+                    continue;
+                };
+                if start != buf.len() as u64 || total > max_bytes as u64 {
+                    buf.clear();
+                    strong_etag = None;
+                    expected_total = None;
+                    if total > max_bytes as u64 {
+                        return Err(SyncClientError::ResponseTooLarge {
+                            max_bytes,
+                            context: format!("reading slot {} from {}", id, read_url),
+                        });
+                    }
+                    continue;
+                }
+                if let Some(prev_total) = expected_total {
+                    if prev_total != total {
+                        buf.clear();
+                        strong_etag = None;
+                        expected_total = None;
+                        continue;
+                    }
+                }
+                expected_total = Some(total);
+            }
+            _ => {
+                return Err(SyncClientError::HttpStatus {
+                    status,
+                    retry_after_secs: None,
+                    context: format!("fetching slot {} from {}", id, read_url),
+                    snippet: String::new(),
+                });
+            }
+        }
+
+        let start_len = buf.len();
+        let mut stream_err: Option<SyncClientError> = None;
+        on_progress(DownloadProgress {
+            bytes_received: buf.len() as u64,
+            total_bytes: expected_total,
+            resumed,
+        });
+
+        while let Some(chunk_res) = resp.chunk().await.transpose() {
+            match chunk_res {
+                Ok(chunk) => {
+                    if buf.len().saturating_add(chunk.len()) > max_bytes {
+                        return Err(SyncClientError::ResponseTooLarge {
+                            max_bytes,
+                            context: format!("reading slot {} from {}", id, read_url),
+                        });
+                    }
+                    buf.extend_from_slice(&chunk);
+                    let cur = buf.len() as u64;
+                    if cur.saturating_sub(last_reported_bytes) >= 32 * 1024
+                        || expected_total == Some(cur)
+                    {
+                        last_reported_bytes = cur;
+                        on_progress(DownloadProgress {
+                            bytes_received: cur,
+                            total_bytes: expected_total,
+                            resumed,
+                        });
+                    }
+                }
+                Err(e) => {
+                    stream_err = Some(SyncClientError::Transport(format!(
+                        "Stream interrupted fetching slot {} from {}: {}",
+                        id, read_url, e
+                    )));
+                    break;
+                }
+            }
+        }
+
+        if let Some(err) = stream_err {
+            last_error = Some(err);
+            if attempt + 1 < MAX_SLOT_RESUME_ATTEMPTS {
+                if buf.len() == start_len {
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        250 * (attempt as u64 + 1),
+                    ))
+                    .await;
+                }
+                continue;
+            }
+            break;
+        }
+
+        if let Some(total) = expected_total {
+            let actual = buf.len() as u64;
+            if actual != total {
+                if actual > total {
+                    buf.clear();
+                    strong_etag = None;
+                    weak_or_strong_etag = None;
+                    expected_total = None;
+                    last_error = Some(SyncClientError::Transport(format!(
+                        "Overlong slot {} download from {} ({} of {} bytes)",
+                        id, read_url, actual, total
+                    )));
+                } else {
+                    last_error = Some(SyncClientError::Transport(format!(
+                        "Truncated slot {} download from {} ({} of {} bytes)",
+                        id, read_url, actual, total
+                    )));
+                }
+                if attempt + 1 < MAX_SLOT_RESUME_ATTEMPTS {
+                    continue;
+                }
+                break;
+            }
+        }
+
+        on_progress(DownloadProgress {
+            bytes_received: buf.len() as u64,
+            total_bytes: expected_total.or(Some(buf.len() as u64)),
+            resumed,
+        });
+        return Ok(DownloadSlotResult::Found {
+            bytes: buf,
+            etag: weak_or_strong_etag,
+        });
+    }
+
+    Err(last_error.unwrap_or_else(|| {
+        SyncClientError::Transport(format!(
+            "Failed downloading slot {} from {} after retries",
+            id, read_url
+        ))
+    }))
+}
+
 pub async fn get_media_blob(
     client: &reqwest::Client,
     read_url: &str,

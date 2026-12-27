@@ -480,53 +480,59 @@ pub(super) fn parse_card_envelope_payload(
                     .is_some_and(|prefix| prefix.eq_ignore_ascii_case(CARD_URI_PREFIX))
             })
     };
-    let json_str = if let Some(uri_token) = card_token {
+    if let Some(uri_token) = card_token {
         let after_scheme = &uri_token[CARD_URI_PREFIX.len()..];
         let query_slice = after_scheme
             .split(['#', '"', '\'', '>', '<', '”', '’'])
             .next()
             .unwrap_or(after_scheme);
-        let raw_b64 = query_slice
+        let mut card_wire_opt: Option<String> = None;
+        let mut hops: u8 = 1;
+        for (k, v) in query_slice
             .split('&')
             .filter_map(|pair| pair.split_once('='))
-            .find(|(k, _)| k.eq_ignore_ascii_case("env"))
-            .map(|(_, v)| {
-                v.trim_end_matches([
-                    '.', ',', ';', ':', '!', '?', ')', ']', '”', '’', '"', '\'', '>',
-                ])
-            })
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| {
-                FrontendError::with_code(
-                    "error.market.invalidCard",
-                    "Card share URI is missing env query parameter",
-                )
-            })?;
-        // Normalize both standard and URL-safe Base64 without padding before decoding.
-        let norm_b64 = raw_b64
-            .replace('+', "-")
-            .replace('/', "_")
-            .trim_end_matches('=')
-            .to_string();
-        let bytes = human_money_core::crypto::decode_base64(&norm_b64).map_err(|e| {
-            log::warn!("Failed to decode card share URI base64: {}", e);
+        {
+            // Never strip '~' — SD-JWT strings end with '~'.
+            let cleaned_v = v.trim_end_matches([
+                '.', ',', ';', ':', '!', '?', ')', ']', '”', '’', '"', '\'', '>',
+            ]);
+            if k.eq_ignore_ascii_case("c") && !cleaned_v.is_empty() {
+                if !cleaned_v
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+                {
+                    return Err(FrontendError::with_code(
+                        "error.market.invalidCard",
+                        "Card share URI contains invalid characters in c parameter",
+                    ));
+                }
+                card_wire_opt = Some(cleaned_v.to_string());
+            } else if k.eq_ignore_ascii_case("h") && !cleaned_v.is_empty() {
+                let parsed_h: u8 = cleaned_v.parse().map_err(|_| {
+                    FrontendError::with_code(
+                        "error.market.invalidCard",
+                        "Card share URI contains invalid h parameter",
+                    )
+                })?;
+                if parsed_h == 0 {
+                    return Err(FrontendError::with_code(
+                        "error.market.invalidCard",
+                        "Card share URI h parameter must be >= 1",
+                    ));
+                }
+                hops = parsed_h;
+            }
+        }
+        let card_wire = card_wire_opt.ok_or_else(|| {
             FrontendError::with_code(
                 "error.market.invalidCard",
-                format!("Failed to decode card share URI base64: {}", e),
+                "Card share URI is missing c query parameter",
             )
         })?;
-        String::from_utf8(bytes).map_err(|e| {
-            log::warn!("Invalid UTF-8 in card share URI: {}", e);
-            FrontendError::with_code(
-                "error.market.invalidCard",
-                format!("Invalid UTF-8 in card share URI: {}", e),
-            )
-        })?
-    } else {
-        unwrapped.to_string()
-    };
+        return Ok(humoco_market::CardEnvelope { card_wire, hops });
+    }
 
-    let json_trimmed = json_str.trim();
+    let json_trimmed = unwrapped.trim();
     if !json_trimmed.starts_with('{') {
         return Err(FrontendError::with_code(
             "error.market.invalidCard",

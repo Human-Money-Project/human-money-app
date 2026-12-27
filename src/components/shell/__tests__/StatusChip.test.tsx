@@ -1309,4 +1309,34 @@ describe('StatusChip Component', () => {
             configSpy.mockRestore();
         }
     });
+
+    it('renders warning (never healthy) when onlinePostbox reports pending with no baseline backup yet', async () => {
+        vi.mocked(backupService.getBackupStatus).mockResolvedValue({
+            status: 'pending',
+            backupMode: 'onlinePostbox',
+            hasUnsavedChanges: true,
+            criticalBackupPending: false,
+            lastBackupAt: null,
+            backupDirty: false,
+            syncFolder: null,
+            changedBlobs: null,
+            syncBackupEnabled: true,
+            lastSyncBackupAt: null,
+            hasAuthorizedSyncBackupTarget: true,
+        });
+        vi.mocked(marketService.getSyncOverviewStatus).mockResolvedValue({
+            connectedCount: 1,
+            pendingCount: 0,
+            friendSyncs: 0,
+            publicSyncs: 1,
+            hasOwnSync: false,
+            lastSyncAt: Date.now(),
+        });
+
+        render(<StatusChip />);
+        await waitFor(() => {
+            expect(screen.getByTestId('status-chip-button')).not.toHaveTextContent('Alles in Ordnung');
+        });
+        expect(screen.getByTestId('status-chip-button')).toHaveTextContent('1 Empfehlung');
+    });
 });

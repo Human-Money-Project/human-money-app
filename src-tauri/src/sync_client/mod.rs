@@ -46,13 +46,14 @@ pub use revocation::{
 pub use slots::{
     delete_account, delete_media_blob, delete_slot, fetch_admin_status,
     fetch_bounded_json_list_bytes, fetch_sync_info, fetch_text_bounded, get_media_blob, get_slot,
-    get_slot_bounded, head_slot_capability, list_index, push_members, put_admin_config,
-    put_media_blob, put_slot, put_slot_with_companion, request_pow_challenge,
-    submit_pow_registration,
+    get_slot_bounded, get_slot_resumable, head_slot_capability, list_index, push_members,
+    put_admin_config, put_media_blob, put_slot, put_slot_with_companion, request_pow_challenge,
+    submit_pow_registration, DownloadProgress, DownloadSlotResult,
 };
 pub use ssrf::{
-    create_hardened_http_client, create_sync_http_client, create_sync_probe_client,
-    sync_origin_key, validate_sync_read_url, validate_sync_url, validate_sync_url_strict,
+    create_hardened_http_client, create_sync_download_client, create_sync_http_client,
+    create_sync_probe_client, sync_origin_key, validate_sync_read_url, validate_sync_url,
+    validate_sync_url_strict,
 };
 #[cfg(test)]
 pub use types::{signed_lock_delegation_dto_for_test, signed_server_entry_for_test};

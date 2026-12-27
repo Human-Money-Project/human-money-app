@@ -22,7 +22,7 @@ describe('ShareCardModal Component', () => {
     isOpen: true,
     onClose: vi.fn(),
     fileWire: '{"card_jws":"jwt","hops":1}',
-    shareUri: 'humoco://card?env=eyJ0ZXN0IjoxfQ',
+    shareUri: 'humoco://card?c=hdr.payload.sig',
     did: 'did:key:z6MkuTest123',
   };
 

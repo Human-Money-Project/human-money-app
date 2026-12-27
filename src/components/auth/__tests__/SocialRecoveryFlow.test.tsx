@@ -390,7 +390,7 @@ describe('SocialRecoveryFlow Component', () => {
         expect(recoveryService.importGuardianRecoveryReply).not.toHaveBeenCalled();
 
         fireEvent.change(screen.getByTestId('social-reply-input'), {
-            target: { value: 'humoco://kit?v=1&ent=abc' },
+            target: { value: 'humoco://kit?v=1&d=AQARIjNEVWZ3iJmqu8zd7v8A' },
         });
         fireEvent.click(screen.getByTestId('social-add-reply-btn'));
         expect(

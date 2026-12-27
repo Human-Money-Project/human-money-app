@@ -42,6 +42,46 @@ pub fn extract_etag(headers: &reqwest::header::HeaderMap) -> Option<String> {
         .and_then(normalize_etag_token)
 }
 
+/// Extracts a **strong** ETag token (never `W/` weak tags) safe for HTTP `If-Range`.
+pub(crate) fn extract_strong_etag(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let raw = headers
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())?
+        .trim();
+    if raw.starts_with("W/") || raw.starts_with("w/") {
+        return None;
+    }
+    let clean = raw.trim_matches('"').trim();
+    if clean.is_empty() || clean.chars().any(|c| c.is_control() || c == '"') {
+        return None;
+    }
+    Some(clean.to_string())
+}
+
+pub(crate) fn is_identity_content_encoding(headers: &reqwest::header::HeaderMap) -> bool {
+    match headers.get(reqwest::header::CONTENT_ENCODING) {
+        None => true,
+        Some(val) => val
+            .to_str()
+            .ok()
+            .is_some_and(|s| s.trim().is_empty() || s.trim().eq_ignore_ascii_case("identity")),
+    }
+}
+
+/// Parses `Content-Range: bytes <start>-<end>/<total>` (requires concrete integer total).
+pub(crate) fn parse_content_range_header(raw: &str) -> Option<(u64, u64, u64)> {
+    let spec = raw.trim().strip_prefix("bytes ")?;
+    let (range_part, total_part) = spec.split_once('/')?;
+    let (start_s, end_s) = range_part.trim().split_once('-')?;
+    let start = start_s.trim().parse::<u64>().ok()?;
+    let end = end_s.trim().parse::<u64>().ok()?;
+    let total = total_part.trim().parse::<u64>().ok()?;
+    if start > end || end >= total {
+        return None;
+    }
+    Some((start, end, total))
+}
+
 pub fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> u64 {
     if let Some(val) = headers.get(reqwest::header::RETRY_AFTER) {
         if let Ok(s) = val.to_str() {

@@ -1111,9 +1111,47 @@ fn test_end_to_end_social_recovery_success_and_failures() {
 
 #[test]
 fn test_emergency_kit_uri_roundtrip_12_and_24_words() {
-    let drops = vec![sample_drop_descriptor("a"), sample_drop_descriptor("b")];
+    let make_pub = |seed: u8| {
+        hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
+                .verifying_key()
+                .as_bytes(),
+        )
+    };
+    let drops = vec![
+        humoco_market::EmergencyKitSyncDescriptor {
+            write_url: "https://hmsync.menschlich-miteinander.org/sync.php".to_string(),
+            read_url: "https://hmsync.menschlich-miteinander.org/postbox_data".to_string(),
+            drop_pub: make_pub(0x11),
+            is_public_slot: true,
+        },
+        humoco_market::EmergencyKitSyncDescriptor {
+            write_url: "https://private.example.org/sub/sync.php".to_string(),
+            read_url: "https://private.example.org/custom_data".to_string(),
+            drop_pub: make_pub(0x22),
+            is_public_slot: false,
+        },
+    ];
 
-    // 16-byte entropy (12 words)
+    // 1-server 12-word kit must stay <= 135 chars (QR v8).
+    let single_kit = EmergencyKitData {
+        version: 1,
+        entropy_hex: hex::encode(vec![0x12; 16]),
+        language_code: 2,
+        has_bip39_passphrase: false,
+        sync_descriptors: vec![drops[0].clone()],
+    };
+    let single_uri = build_emergency_kit_uri(&single_kit).unwrap();
+    assert!(single_uri.starts_with("humoco://kit?v=1&d="));
+    assert_eq!(
+        single_uri.len(),
+        133,
+        "12-word + 1 standard 33-char host kit URI must be 133 chars (got {})",
+        single_uri.len()
+    );
+    assert_eq!(parse_emergency_kit_uri(&single_uri).unwrap(), single_kit);
+
+    // 16-byte entropy (12 words) with 2 mixed servers
     let kit_12 = EmergencyKitData {
         version: 1,
         entropy_hex: hex::encode(vec![0x12; 16]),
@@ -1123,9 +1161,7 @@ fn test_emergency_kit_uri_roundtrip_12_and_24_words() {
     };
 
     let uri_12 = build_emergency_kit_uri(&kit_12).unwrap();
-    assert!(uri_12.starts_with("humoco://kit?v=1&ent="));
-    assert!(uri_12.contains("&lang=2"));
-    assert!(uri_12.contains("&pass=0"));
+    assert!(uri_12.starts_with("humoco://kit?v=1&d="));
 
     let parsed_12 = parse_emergency_kit_uri(&uri_12).unwrap();
     assert_eq!(parsed_12, kit_12);
@@ -1136,20 +1172,44 @@ fn test_emergency_kit_uri_roundtrip_12_and_24_words() {
     let wrapped_punct = format!("({})!", uri_12);
     assert_eq!(parse_emergency_kit_uri(&wrapped_punct).unwrap(), kit_12);
 
-    // 32-byte entropy (24 words) with passphrase
+    // 32-byte entropy (24 words) with passphrase and cross-origin read_url
+    let mut drops_24 = drops;
+    drops_24.push(humoco_market::EmergencyKitSyncDescriptor {
+        write_url: "https://write.example.org/custom.php".to_string(),
+        read_url: "https://cdn.example.org/blobs".to_string(),
+        drop_pub: make_pub(0x33),
+        is_public_slot: false,
+    });
     let kit_24 = EmergencyKitData {
         version: 1,
         entropy_hex: hex::encode(vec![0x24; 32]),
         language_code: 1, // English
         has_bip39_passphrase: true,
-        sync_descriptors: drops,
+        sync_descriptors: drops_24,
     };
 
     let uri_24 = build_emergency_kit_uri(&kit_24).unwrap();
-    assert!(uri_24.contains("&pass=1"));
-
     let parsed_24 = parse_emergency_kit_uri(&uri_24).unwrap();
     assert_eq!(parsed_24, kit_24);
+
+    // Trailing unexpected byte, reserved header bit, and legacy ?ent= URI must all be rejected.
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let mut trailing = URL_SAFE_NO_PAD
+        .decode(single_uri.strip_prefix("humoco://kit?v=1&d=").unwrap())
+        .unwrap();
+    trailing.push(0x00);
+    assert!(matches!(
+        parse_emergency_kit_uri(&format!("humoco://kit?v=1&d={}", URL_SAFE_NO_PAD.encode(&trailing))),
+        Err(MarketError::Validation(msg)) if msg.contains("Trailing unexpected bytes")
+    ));
+    assert!(matches!(
+        parse_emergency_kit_uri("humoco://kit?v=1&d=gQEi"),
+        Err(MarketError::Validation(msg)) if msg.contains("Reserved header bit")
+    ));
+    assert!(matches!(
+        parse_emergency_kit_uri("humoco://kit?v=1&ent=00112233445566778899aabbccddeeff&lang=1&pass=0&sync=W10"),
+        Err(MarketError::Validation(msg)) if msg.contains("Missing 'd'")
+    ));
 
     // Invalid entropy lengths rejected
     let mut bad_kit = kit_12.clone();
@@ -1393,12 +1453,26 @@ fn compact_recovery_kit_and_reply_roundtrip_eight_sync_descriptors() {
         .collect();
 
     // 1. Emergency kit with 1 descriptor stays well under MAX_PRINT_QR_BYTES (850)
+    let kit_descriptors: Vec<humoco_market::EmergencyKitSyncDescriptor> = descriptors
+        .iter()
+        .enumerate()
+        .map(|(i, d)| humoco_market::EmergencyKitSyncDescriptor {
+            write_url: d.write_url.clone(),
+            read_url: d.read_url.clone(),
+            drop_pub: hex::encode(
+                ed25519_dalek::SigningKey::from_bytes(&[i as u8 + 10; 32])
+                    .verifying_key()
+                    .as_bytes(),
+            ),
+            is_public_slot: i == 0,
+        })
+        .collect();
     let kit_1 = EmergencyKitData {
         version: 1,
         entropy_hex: "11".repeat(32),
         language_code: 2,
         has_bip39_passphrase: true,
-        sync_descriptors: vec![descriptors[0].clone()],
+        sync_descriptors: vec![kit_descriptors[0].clone()],
     };
     let kit_1_uri = build_emergency_kit_uri(&kit_1).unwrap();
     assert!(
@@ -1410,7 +1484,7 @@ fn compact_recovery_kit_and_reply_roundtrip_eight_sync_descriptors() {
 
     // 2. Emergency kit with 8 descriptors builds & parses losslessly without crashing
     let mut kit_8 = kit_1.clone();
-    kit_8.sync_descriptors = descriptors.clone();
+    kit_8.sync_descriptors = kit_descriptors;
     let kit_8_uri = build_emergency_kit_uri(&kit_8).unwrap();
     assert_eq!(parse_emergency_kit_uri(&kit_8_uri).unwrap(), kit_8);
 

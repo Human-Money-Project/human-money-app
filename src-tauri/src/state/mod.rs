@@ -146,7 +146,7 @@ impl Default for SyncCoordinatorControl {
 /// # Lock Ordering Invariant
 /// Whenever multiple mutexes on `AppState` must be acquired simultaneously,
 /// acquire them strictly in the following total order to prevent deadlocks:
-/// `recovery_op_lock -> backup_op_lock -> post_op_lock -> market_op_lock -> service -> profile_caches`.
+/// `recovery_op_lock -> backup_op_lock -> seal_op_lock -> post_op_lock -> market_op_lock -> service -> profile_caches`.
 /// `active_profile_lock`, `sync_control`, and `one_shot_pin_grant` are leaf mutexes never held while acquiring `service` or across `.await`.
 ///
 /// Never hold any `std::sync::MutexGuard` across an `.await` point.
@@ -157,6 +157,7 @@ pub struct AppState {
     pub(in crate::state) session_gen_tx: tokio::sync::watch::Sender<u64>,
     pub recovery_op_lock: tokio::sync::Mutex<()>,
     pub backup_op_lock: tokio::sync::Mutex<()>,
+    pub seal_op_lock: tokio::sync::Mutex<()>,
     pub post_op_lock: tokio::sync::Mutex<()>,
     pub market_op_lock: tokio::sync::Mutex<()>,
     pub startup_launch_items: Mutex<Vec<String>>,
@@ -196,6 +197,7 @@ impl AppState {
             session_gen_tx,
             recovery_op_lock: tokio::sync::Mutex::new(()),
             backup_op_lock: tokio::sync::Mutex::new(()),
+            seal_op_lock: tokio::sync::Mutex::new(()),
             post_op_lock: tokio::sync::Mutex::new(()),
             market_op_lock: tokio::sync::Mutex::new(()),
             startup_launch_items: Mutex::new(Vec::new()),

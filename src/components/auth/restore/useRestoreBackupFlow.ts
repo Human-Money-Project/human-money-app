@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import { useTranslation } from 'react-i18next';
 import {
     pickFileOrDirectoryPath,
@@ -20,6 +21,7 @@ import {
     MnemonicLanguage,
     ResolvedSyncTargetDto,
     RestoreOutcomeDto,
+    RestoreProbeProgressDto,
     SyncBackupProbeResultDto,
 } from '../../../types';
 import { translateError, stringifyError } from '../../../utils/errorHelper';
@@ -104,6 +106,7 @@ export function useRestoreBackupFlow({
     const [restoreOutcome, setRestoreOutcome] = useState<RestoreOutcomeDto | null>(null);
 
     const [isBusy, setIsBusy] = useState<boolean>(false);
+    const [probeProgress, setProbeProgress] = useState<RestoreProbeProgressDto | null>(null);
     const [isReconcilingL2, setIsReconcilingL2] = useState<boolean>(false);
     const [feedback, setFeedback] = useState<RestoreFeedback | null>(null);
 
@@ -256,16 +259,29 @@ export function useRestoreBackupFlow({
         onBack();
     };
 
-    const runSyncProbe = async (inputsToProbe: string[]) => {
+    const runSyncProbe = async (inputsToProbe: string[], seedOverride?: SeedPhraseValue) => {
+        const activeSeed = seedOverride ?? seedState;
         const seq = ++opSeqRef.current;
         setIsBusy(true);
+        setProbeProgress(null);
         setFeedback(null);
+        let unlisten: (() => void) | undefined;
         try {
+            if (typeof listen === 'function') {
+                unlisten = await listen<RestoreProbeProgressDto>(
+                    'humoco://restore-probe-progress',
+                    (event) => {
+                        if (mountedRef.current && seq === opSeqRef.current) {
+                            setProbeProgress(event.payload);
+                        }
+                    },
+                ).catch(() => undefined);
+            }
             const probeRes = await backupService.probeSyncBackup({
                 syncInputs: inputsToProbe,
-                mnemonic: seedState.mnemonic,
-                passphrase: seedState.passphrase || null,
-                language: seedState.language,
+                mnemonic: activeSeed.mnemonic,
+                passphrase: activeSeed.passphrase || null,
+                language: activeSeed.language,
             });
             if (!mountedRef.current || seq !== opSeqRef.current) return;
             setLastSyncInputs(inputsToProbe);
@@ -303,7 +319,9 @@ export function useRestoreBackupFlow({
             logger.error(`Probe sync backup failed: ${stringifyError(err)}`);
             setFeedback({ type: 'error', message: translateError(err, t) });
         } finally {
+            unlisten?.();
             if (mountedRef.current && seq === opSeqRef.current) {
+                setProbeProgress(null);
                 setIsBusy(false);
             }
         }
@@ -356,7 +374,7 @@ export function useRestoreBackupFlow({
             }
             return;
         }
-        await runSyncProbe(effectiveSyncInputs);
+        await runSyncProbe(effectiveSyncInputs, resolvedSeed);
     };
 
     const handleDirectOpenProfile = async (e: React.FormEvent) => {
@@ -684,6 +702,7 @@ export function useRestoreBackupFlow({
         restoreOutcome,
         setRestoreOutcome,
         isBusy,
+        probeProgress,
         isReconcilingL2,
         feedback,
         setFeedback,

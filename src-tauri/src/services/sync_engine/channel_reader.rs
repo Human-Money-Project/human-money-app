@@ -2595,7 +2595,10 @@ pub async fn save_public_sync_with_metadata_for_generation_impl(
                             )
                         })
                         .unwrap_or((false, false, None, None, false));
-                    if !is_revoked && (enabled || existing_public_pos.is_none()) && !policy.auto_sync_enabled {
+                    if !is_revoked
+                        && (enabled || existing_public_pos.is_none())
+                        && !policy.auto_sync_enabled
+                    {
                         policy.auto_sync_enabled = true;
                         auto_sync_re_enabled = true;
                     }
@@ -2664,10 +2667,11 @@ pub async fn save_public_sync_with_metadata_for_generation_impl(
     if (final_enabled || auto_sync_re_enabled) && state.is_generation_current(auth.generation()) {
         state.wake_sync_coordinator(crate::state::SyncWakeRequest {
             lock_refresh: final_enabled || auto_sync_re_enabled,
-            seal: auto_sync_re_enabled,
-            post: auto_sync_re_enabled,
-            market: auto_sync_re_enabled,
-            sync_backup: auto_sync_re_enabled,
+            seal: final_enabled || auto_sync_re_enabled,
+            seal_net_immediate: final_enabled || auto_sync_re_enabled,
+            post: final_enabled || auto_sync_re_enabled,
+            market: final_enabled || auto_sync_re_enabled,
+            sync_backup: final_enabled || auto_sync_re_enabled,
             ..Default::default()
         });
     }

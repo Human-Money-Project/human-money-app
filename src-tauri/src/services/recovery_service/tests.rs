@@ -16,8 +16,8 @@ use crate::test_support::{
 use chrono::Utc;
 use human_money_core::app_service::AppService;
 use humoco_market::{
-    create_social_recovery_vault_bundle, parse_emergency_kit_uri, DropDescriptor,
-    RecoveryKdfParams, RecoveryMasterPayload,
+    create_social_recovery_vault_bundle, parse_emergency_kit_uri, RecoveryKdfParams,
+    RecoveryMasterPayload,
 };
 use std::fs;
 use std::path::Path;
@@ -349,19 +349,17 @@ async fn test_emergency_sheet_confirmation_and_status() {
             "Please enter all 3 control words",
         );
     }
-    assert!(get_recovery_protection_status_impl(Some(password), &charlie_state)
-        .unwrap()
-        .emergency_sheet_confirmed_at
-        .is_none());
+    assert!(
+        get_recovery_protection_status_impl(Some(password), &charlie_state)
+            .unwrap()
+            .emergency_sheet_confirmed_at
+            .is_none()
+    );
 
     // 3. Duplicate word indices (3x word #2) are rejected
     let dup_res = confirm_emergency_sheet_saved_impl(
         password.to_string(),
-        vec![
-            check(2, "winner"),
-            check(2, "winner"),
-            check(2, "winner"),
-        ],
+        vec![check(2, "winner"), check(2, "winner"), check(2, "winner")],
         &charlie_state,
         None,
     )
@@ -409,10 +407,12 @@ async fn test_emergency_sheet_confirmation_and_status() {
         Some("error.recovery.emergencyControlWordsMismatch"),
         "At least one control word does not match",
     );
-    assert!(get_recovery_protection_status_impl(Some(password), &charlie_state)
-        .unwrap()
-        .emergency_sheet_confirmed_at
-        .is_none());
+    assert!(
+        get_recovery_protection_status_impl(Some(password), &charlie_state)
+            .unwrap()
+            .emergency_sheet_confirmed_at
+            .is_none()
+    );
 
     // 6. Three distinct valid words (with whitespace and mixed case) succeed
     let confirm_res = confirm_emergency_sheet_saved_impl(
@@ -456,6 +456,70 @@ async fn test_export_profile_mnemonic_kit() {
     let parsed = parse_emergency_kit_uri(&kit.kit_uri).expect("URI must parse successfully");
     assert_eq!(parsed.language_code, 1);
     assert!(!parsed.entropy_hex.is_empty());
+}
+
+#[tokio::test]
+async fn test_export_profile_mnemonic_kit_keeps_all_8_urls_and_trims_qr_to_print_limit() {
+    let base_dir = TempDirGuard::new("mnemonic_kit_8_trim");
+    let password = "TestPassword123!";
+    let (alice_state, _alice_did) = create_wallet_state(&base_dir, "Alice", ALICE_PHRASE, password);
+
+    // Register 8 active private sync descriptors with very long hostnames so all 8 together exceed MAX_PRINT_QR_BYTES (850).
+    let descriptors: Vec<crate::models::FrontendSyncDescriptor> = (0..8)
+        .map(|i| {
+            let host = format!(
+                "very-long-community-postbox-subdomain-mirror-{}-{}.example-domain.org",
+                i,
+                "a".repeat(30)
+            );
+            crate::models::FrontendSyncDescriptor {
+                write_url: format!("https://{host}/sync.php"),
+                read_url: format!("https://{host}/postbox_data"),
+                drop_pub: crate::test_support::test_ed25519_pub_hex(0x20 + i as u8),
+                status: "active".to_string(),
+                ..Default::default()
+            }
+        })
+        .collect();
+    {
+        let mut s = alice_state.lock_service().unwrap();
+        alice_state
+            .mutate_security_policy(&mut s, Some(password), |p| {
+                p.sync_backup_enabled = true;
+                p.market_selected_syncs = descriptors.clone();
+            })
+            .unwrap();
+    }
+
+    let kit = export_profile_mnemonic_impl(password.to_string(), &alice_state)
+        .unwrap()
+        .expect("Mnemonic kit DTO should be generated");
+
+    assert_eq!(
+        kit.sync_urls.len(),
+        8,
+        "all 8 URLs must remain printed in cleartext sync_urls"
+    );
+    assert!(
+        kit.kit_uri.len() <= humoco_market::MAX_PRINT_QR_BYTES,
+        "QR kit_uri ({} B) must be trimmed to <= MAX_PRINT_QR_BYTES ({})",
+        kit.kit_uri.len(),
+        humoco_market::MAX_PRINT_QR_BYTES
+    );
+    assert!(
+        kit.qr_svg.as_deref().is_some_and(|s| s.starts_with("<svg")),
+        "QR SVG must remain present even when 8 long servers exceed print limit"
+    );
+    let parsed = parse_emergency_kit_uri(&kit.kit_uri).expect("trimmed kit URI must parse");
+    assert!(parsed.sync_descriptors.len() < 8);
+    assert!(
+        !parsed.sync_descriptors.is_empty(),
+        "highest-priority mirrors must stay embedded in QR"
+    );
+    assert_eq!(
+        parsed.sync_descriptors[0].write_url, descriptors[0].write_url,
+        "highest-priority first server must be preserved in QR"
+    );
 }
 
 #[tokio::test]
@@ -848,11 +912,11 @@ async fn test_inspect_emergency_kit_uri_12_and_24_words() {
         entropy_hex: hex::encode(entropy_24),
         language_code: 2, // German
         has_bip39_passphrase: true,
-        sync_descriptors: vec![DropDescriptor {
+        sync_descriptors: vec![humoco_market::EmergencyKitSyncDescriptor {
             write_url: "https://sync.example.org/sync.php".to_string(),
             read_url: "https://sync.example.org/data".to_string(),
-            slot_id: None,
-            drop_pub: "00".repeat(32),
+            drop_pub: crate::test_support::test_ed25519_pub_hex(0x01),
+            is_public_slot: false,
         }],
     })
     .unwrap();
@@ -880,17 +944,17 @@ fn test_inspect_emergency_kit_multi_sync_parses_canonical_descriptors_in_probe()
         language_code: 1,
         has_bip39_passphrase: false,
         sync_descriptors: vec![
-            DropDescriptor {
+            humoco_market::EmergencyKitSyncDescriptor {
                 write_url: "http://127.0.0.1:18081/sync.php".to_string(),
                 read_url: "http://127.0.0.1:18081/data".to_string(),
-                slot_id: None,
-                drop_pub: "11".repeat(32),
+                drop_pub: crate::test_support::test_ed25519_pub_hex(0x11),
+                is_public_slot: true,
             },
-            DropDescriptor {
+            humoco_market::EmergencyKitSyncDescriptor {
                 write_url: "http://127.0.0.1:18082/sync.php".to_string(),
                 read_url: "http://127.0.0.1:18082/data".to_string(),
-                slot_id: None,
-                drop_pub: "22".repeat(32),
+                drop_pub: crate::test_support::test_ed25519_pub_hex(0x22),
+                is_public_slot: false,
             },
         ],
     })
@@ -899,9 +963,10 @@ fn test_inspect_emergency_kit_multi_sync_parses_canonical_descriptors_in_probe()
     let inspected = inspect_emergency_kit_uri_impl(kit_uri).unwrap();
     assert_eq!(inspected.sync_descriptors_json.len(), 2);
     for (idx, json_str) in inspected.sync_descriptors_json.iter().enumerate() {
-        let parsed: crate::models::FrontendSyncDescriptor = serde_json::from_str(json_str)
-            .expect("must serialize as canonical FrontendSyncDescriptor");
+        let parsed: humoco_market::EmergencyKitSyncDescriptor = serde_json::from_str(json_str)
+            .expect("must serialize as camelCase EmergencyKitSyncDescriptor");
         assert!(json_str.contains("\"writeUrl\""));
+        assert!(json_str.contains("\"isPublicSlot\""));
         assert!(!json_str.contains("\"write_url\""));
         assert_eq!(parsed.write_url, inspected.sync_urls[idx]);
     }
@@ -909,6 +974,8 @@ fn test_inspect_emergency_kit_multi_sync_parses_canonical_descriptors_in_probe()
     let json_parsed =
         crate::services::backup_service::parse_sync_inputs(inspected.sync_descriptors_json.clone());
     assert_eq!(json_parsed.len(), 2);
+    assert_eq!(json_parsed[0].is_public_slot, Some(true));
+    assert_eq!(json_parsed[1].is_public_slot, Some(false));
     assert_eq!(
         json_parsed[0].write_url.as_deref(),
         Some("http://127.0.0.1:18081/sync.php")
@@ -1219,6 +1286,7 @@ async fn test_probe_sync_backup_unreachable_and_empty_guard() {
             drop_pub: Some("deadkey".to_string()),
             slot_id: Some("deadslot".to_string()),
             register_url: None,
+            is_public_slot: None,
         }],
         ALICE_PHRASE.to_string(),
         None,
@@ -2356,7 +2424,9 @@ fn test_import_guardian_reply_rejects_sas_code_with_recovery_error_code() {
     let base_dir = TempDirGuard::new("recovery_sas_error_code");
     let session_file = base_dir.join("active_recovery_session.json");
     let sess = start_social_recovery_session_impl(None, None, None, &session_file).unwrap();
-    assert!(sess.request_uri.starts_with("https://hmon.me/recovery-req#"));
+    assert!(sess
+        .request_uri
+        .starts_with("https://hmon.me/recovery-req#"));
     assert!(humoco_market::normalize_share_link(&sess.request_uri)
         .unwrap()
         .starts_with("humoco://recovery-req?"));
@@ -2420,21 +2490,30 @@ async fn test_export_mnemonic_kit_and_guardian_reply_omit_oversized_qr_without_e
 
     let large_kit = export_profile_mnemonic_impl(pass.to_string(), &alice_state)
         .unwrap()
-        .expect("oversized mnemonic kit must still return DTO without error");
+        .expect("mnemonic kit with 8 long sync descriptors must return DTO without error");
     assert!(
-        large_kit.kit_uri.len() > humoco_market::MAX_PRINT_QR_BYTES,
-        "Expected 8 long sync descriptors to push kit_uri over {} B, got {} B",
+        large_kit.kit_uri.len() <= humoco_market::MAX_PRINT_QR_BYTES,
+        "Expected compact binary kit with 8 long sync descriptors to fit within {} B, got {} B",
         humoco_market::MAX_PRINT_QR_BYTES,
         large_kit.kit_uri.len()
     );
     assert!(
-        large_kit.qr_svg.is_none(),
-        "Oversized emergency kit must omit print QR instead of returning dense unscannable SVG"
+        large_kit
+            .qr_svg
+            .as_deref()
+            .is_some_and(|svg| svg.contains("<svg")),
+        "Compact binary emergency kit fitting print limit must still emit SVG QR"
+    );
+    assert_eq!(
+        large_kit.sync_urls.len(),
+        humoco_market::MAX_RECOVERY_SYNC_DESCRIPTORS
     );
     let parsed_large_kit = inspect_emergency_kit_uri_impl(large_kit.kit_uri).unwrap();
     assert_eq!(
         parsed_large_kit.sync_descriptors_json.len(),
-        humoco_market::MAX_CARD_DROPS
+        5,
+        "Expected QR URI to trim 8 long descriptors to the 5 highest-priority entries fitting {} B",
+        humoco_market::MAX_PRINT_QR_BYTES
     );
 
     // 3. Guardian approval reply with 8 sync descriptors exceeds 550 B screen QR limit ->

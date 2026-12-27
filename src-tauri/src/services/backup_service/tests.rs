@@ -1191,6 +1191,7 @@ async fn test_sync_backup_small_vs_large_base_and_delta_restore() {
                     delta_error,
                     ..
                 } => delta_error,
+                super::RemoteBackupFetchOutcome::NotFound => "NotFound".to_string(),
                 super::RemoteBackupFetchOutcome::UnsupportedFutureFormat(m)
                 | super::RemoteBackupFetchOutcome::UnreadableLegacyOrCorrupt(m)
                 | super::RemoteBackupFetchOutcome::TransientFailure(m) => m,
@@ -6603,24 +6604,22 @@ async fn paket_b_offline_starter_still_retires_locally_and_pinned_or_community_s
 }
 
 #[tokio::test]
-async fn paket_b_recovery_descriptors_cap_at_top_3_max_card_drops() {
+async fn paket_b_recovery_descriptors_cap_at_max_recovery_sync_descriptors() {
     let pw = "TestPassword123!";
-    let (_dir, state, my_ed_sk, _) = setup_paket_b_wallet("pb_recovery_top3", pw);
-    let f1 = start_private_mock_sync("r1", 0x41, &my_ed_sk, None).await;
-    let f2 = start_private_mock_sync("r2", 0x42, &my_ed_sk, None).await;
-    let f3 = start_private_mock_sync("r3", 0x43, &my_ed_sk, None).await;
-    let f4 = start_private_mock_sync("r4", 0x44, &my_ed_sk, None).await;
+    let (_dir, state, my_ed_sk, _) = setup_paket_b_wallet("pb_recovery_cap8", pw);
+    let mut selected = Vec::new();
+    let mut _servers = Vec::new();
+    for i in 0..9u8 {
+        let srv = start_private_mock_sync(&format!("r{i}"), 0x41 + i, &my_ed_sk, None).await;
+        selected.push(to_contact_desc(&srv));
+        _servers.push(srv);
+    }
 
     {
         let mut s = state.service.lock().unwrap();
         state
             .mutate_security_policy(&mut s, Some(pw), |p| {
-                p.market_selected_syncs = vec![
-                    to_contact_desc(&f1),
-                    to_contact_desc(&f2),
-                    to_contact_desc(&f3),
-                    to_contact_desc(&f4),
-                ];
+                p.market_selected_syncs = selected;
             })
             .unwrap();
     }
@@ -6629,7 +6628,10 @@ async fn paket_b_recovery_descriptors_cap_at_top_3_max_card_drops() {
         crate::services::recovery_service::export_profile_mnemonic_impl(pw.to_string(), &state)
             .unwrap()
             .expect("kit must export");
-    assert_eq!(kit.sync_urls.len(), humoco_market::MAX_CARD_DROPS);
+    assert_eq!(
+        kit.sync_urls.len(),
+        humoco_market::MAX_RECOVERY_SYNC_DESCRIPTORS
+    );
 }
 
 #[tokio::test]
@@ -6870,6 +6872,7 @@ async fn plan08_delta_backup_survives_65_delta_cycles_and_256_seal_commits() {
                     delta_error,
                     ..
                 } => delta_error,
+                super::RemoteBackupFetchOutcome::NotFound => "NotFound".to_string(),
                 super::RemoteBackupFetchOutcome::UnsupportedFutureFormat(m)
                 | super::RemoteBackupFetchOutcome::UnreadableLegacyOrCorrupt(m)
                 | super::RemoteBackupFetchOutcome::TransientFailure(m) => m,
@@ -7589,7 +7592,10 @@ async fn probe_sync_backup_expands_json_sync_list_and_finds_backup() {
             .await
             .expect("accept mock sync list request");
         let mut buf = [0u8; 2048];
-        let n = stream.read(&mut buf).await.expect("read mock sync list request");
+        let n = stream
+            .read(&mut buf)
+            .await
+            .expect("read mock sync list request");
         assert!(n > 0, "mock sync list request must not be empty");
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
@@ -7613,12 +7619,1262 @@ async fn probe_sync_backup_expands_json_sync_list_and_finds_backup() {
     )
     .await
     .unwrap();
-    list_srv.await.expect("mock sync list server task must succeed");
+    list_srv
+        .await
+        .expect("mock sync list server task must succeed");
 
     assert_eq!(found_res.status, "found");
     assert_eq!(found_res.matched_key_kind.as_deref(), Some("stealth"));
     assert_eq!(
-        found_res.inspection.expect("inspection expected").profile_name,
+        found_res
+            .inspection
+            .expect("inspection expected")
+            .profile_name,
         "Alice"
+    );
+}
+
+#[test]
+fn compute_backup_status_online_postbox_without_first_backup_is_warning_not_pending() {
+    let policy = crate::settings::SecurityPolicy {
+        backup_sync_folder: None,
+        sync_backup_enabled: true,
+        ..Default::default()
+    };
+    let mut lifecycle = crate::settings::InternalLifecycleState {
+        last_sync_backup_at: None,
+        backup_dirty: false,
+        ..Default::default()
+    };
+
+    // Fresh onlinePostbox profile with pending seal upload and NO baseline backup yet MUST warn (orange), never green "pending".
+    let dto_no_baseline =
+        super::compute_backup_status_dto(&policy, &lifecycle, true, true, false, Some("h1"), None);
+    assert_eq!(dto_no_baseline.backup_mode, "onlinePostbox");
+    assert_eq!(
+        dto_no_baseline.status, "warning",
+        "onlinePostbox without any completed backup must be 'warning', not 'pending'"
+    );
+
+    // Positive baseline: once at least one online backup exists, pending seal upload stays calm "pending".
+    lifecycle.last_sync_backup_at = Some(chrono::Utc::now().to_rfc3339());
+    let dto_with_baseline =
+        super::compute_backup_status_dto(&policy, &lifecycle, true, true, false, Some("h1"), None);
+    assert_eq!(dto_with_baseline.status, "pending");
+    assert!(dto_with_baseline.has_unsaved_changes);
+}
+
+/// Builds a sealed, valid `backup` slot blob for Alice's public drop slot on `drop_pub`.
+fn build_sealed_backup_slot_for_test(
+    dir: &Path,
+    profile_name: &str,
+    phrase: &str,
+    password: &str,
+    instance_id: &str,
+    origin: human_money_core::ProfileCreationOrigin,
+) -> (Vec<u8>, [u8; 32], ed25519_dalek::SigningKey) {
+    let mut svc = AppService::new(dir).unwrap();
+    svc.create_profile(
+        profile_name,
+        phrase,
+        None,
+        password,
+        human_money_core::MnemonicLanguage::English,
+        instance_id.to_string(),
+        true,
+        origin,
+    )
+    .unwrap();
+    let exported = build_portable_backup_container_impl(
+        BackupProtection::MnemonicOnly,
+        Some(password),
+        &mut svc,
+        HashMap::new(),
+    )
+    .unwrap();
+    let seed = svc
+        .with_authorized_identity(
+            human_money_core::AccessMode::DailyPay,
+            Some(password),
+            |_w, id| id.signing_key.clone(),
+        )
+        .unwrap();
+    let master_seed = seed.to_bytes();
+    let sealed = humoco_market::seal_backup_slot_bytes(
+        exported.container_json.as_bytes(),
+        humoco_market::DROP_BACKUP_MAX_BYTES,
+        &master_seed,
+        "backup",
+    )
+    .unwrap();
+    (sealed, master_seed, seed)
+}
+
+/// Spawns a raw loopback HTTP mock postbox with configurable concurrency limit,
+/// chunked streaming delay, mid-stream TCP drop + HTTP Range 206, delta failure,
+/// and optional `seal` slot bytes.
+struct RestoreTestServer {
+    write_url: String,
+    read_url: String,
+    max_in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    range_headers_seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    if_none_match_seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    full_backup_sent_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for RestoreTestServer {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+#[derive(Clone)]
+struct RestoreServerBehavior {
+    drop_pub: String,
+    data_dir: String,
+    backup_slot: Option<(String, Vec<u8>)>, // (pubkey_hex, bytes)
+    delta_status: u16,
+    delta_bytes: Option<Vec<u8>>,
+    seal_slot: Option<(String, Vec<u8>)>,
+    fail_backup_status: Option<u16>,
+    rate_limit_if_concurrency_gt: Option<usize>,
+    chunk_delay: Option<std::time::Duration>,
+    chunk_count: usize,
+    drop_first_backup_midstream: bool,
+    ignore_range_header: bool,
+    change_etag_on_resume: bool,
+    strong_etag: String,
+}
+
+async fn spawn_restore_test_server(behavior: RestoreServerBehavior) -> RestoreTestServer {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{}", addr);
+    let write_url = format!("{}/sync.php", base_url);
+    let read_url = format!("{}/{}", base_url, behavior.data_dir);
+
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_in_flight = Arc::new(AtomicUsize::new(0));
+    let dropped_once = Arc::new(AtomicBool::new(false));
+    let range_headers_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let if_none_match_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let full_backup_sent_count = Arc::new(AtomicUsize::new(0));
+
+    let behavior = Arc::new(behavior);
+    let max_in_flight_ret = Arc::clone(&max_in_flight);
+    let range_seen_ret = Arc::clone(&range_headers_seen);
+    let inm_seen_ret = Arc::clone(&if_none_match_seen);
+    let full_count_ret = Arc::clone(&full_backup_sent_count);
+    let read_url_srv = read_url.clone();
+
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let b = Arc::clone(&behavior);
+            let in_flight = Arc::clone(&in_flight);
+            let max_in_flight = Arc::clone(&max_in_flight);
+            let dropped_once = Arc::clone(&dropped_once);
+            let range_headers_seen = Arc::clone(&range_headers_seen);
+            let if_none_match_seen = Arc::clone(&if_none_match_seen);
+            let full_backup_sent_count = Arc::clone(&full_backup_sent_count);
+            let read_url_srv = read_url_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let mut lines = req.lines();
+                let first_line = lines.next().unwrap_or("");
+                let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                let mut range_hdr: Option<String> = None;
+                let mut if_range_hdr: Option<String> = None;
+                let mut inm_hdr: Option<String> = None;
+                for line in lines {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.eq_ignore_ascii_case("range") {
+                            range_hdr = Some(v.trim().to_string());
+                        } else if k.eq_ignore_ascii_case("if-range") {
+                            if_range_hdr = Some(v.trim().to_string());
+                        } else if k.eq_ignore_ascii_case("if-none-match") {
+                            inm_hdr = Some(v.trim().to_string());
+                        }
+                    }
+                }
+
+                if path.contains("?info") {
+                    let body = serde_json::json!({
+                        "protocol_version": 1,
+                        "drop_pub": b.drop_pub,
+                        "read_url": read_url_srv,
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    return;
+                }
+
+                let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                max_in_flight.fetch_max(cur, Ordering::SeqCst);
+                struct InFlightGuard(Arc<AtomicUsize>);
+                impl Drop for InFlightGuard {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                let _guard = InFlightGuard(Arc::clone(&in_flight));
+
+                if let Some(limit) = b.rate_limit_if_concurrency_gt {
+                    if cur > limit {
+                        let resp = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        return;
+                    }
+                }
+
+                // Route static slot files: /<data_dir>/<pk>.<channel>.bin
+                if path.ends_with(".seal.bin") {
+                    if let Some((ref pk, ref bytes)) = b.seal_slot {
+                        if path.contains(pk) {
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                                bytes.len()
+                            );
+                            let _ = stream.write_all(resp.as_bytes()).await;
+                            let _ = stream.write_all(bytes).await;
+                            return;
+                        }
+                    }
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                    return;
+                }
+
+                if path.ends_with(".backup_delta.bin") {
+                    if b.delta_status == 200 {
+                        if let Some(ref bytes) = b.delta_bytes {
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                                bytes.len()
+                            );
+                            let _ = stream.write_all(resp.as_bytes()).await;
+                            let _ = stream.write_all(bytes).await;
+                            return;
+                        }
+                    }
+                    let status_line = match b.delta_status {
+                        503 => "503 Service Unavailable",
+                        429 => "429 Too Many Requests",
+                        _ => "404 Not Found",
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                        status_line
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    return;
+                }
+
+                if path.ends_with(".backup.bin") {
+                    if let Some(code) = b.fail_backup_status {
+                        let status_line = match code {
+                            429 => "429 Too Many Requests",
+                            503 => "503 Service Unavailable",
+                            _ => "500 Internal Server Error",
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {}\r\nRetry-After: 5\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                            status_line
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        return;
+                    }
+                    if let Some((ref pk, ref bytes)) = b.backup_slot {
+                        if path.contains(pk) {
+                            if let Some(ref inm) = inm_hdr {
+                                inm_seen_ret_push(&if_none_match_seen, inm);
+                                let clean = inm.trim().trim_matches('"');
+                                if clean == b.strong_etag {
+                                    let resp = format!(
+                                        "HTTP/1.1 304 Not Modified\r\nETag: \"{}\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                                        b.strong_etag
+                                    );
+                                    let _ = stream.write_all(resp.as_bytes()).await;
+                                    return;
+                                }
+                            }
+                            if let Some(ref rh) = range_hdr {
+                                range_headers_seen
+                                    .lock()
+                                    .unwrap()
+                                    .push(format!("{} | if-range={:?}", rh, if_range_hdr));
+                                if !b.ignore_range_header {
+                                    let expected_ir = format!("\"{}\"", b.strong_etag);
+                                    let ir_ok = if_range_hdr.as_deref()
+                                        == Some(expected_ir.as_str())
+                                        && !b.change_etag_on_resume;
+                                    if ir_ok {
+                                        if let Some(start_s) = rh
+                                            .strip_prefix("bytes=")
+                                            .and_then(|s| s.strip_suffix('-'))
+                                        {
+                                            if let Ok(start) = start_s.parse::<usize>() {
+                                                if start < bytes.len() {
+                                                    let slice = &bytes[start..];
+                                                    let resp = format!(
+                                                        "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\nETag: \"{}\"\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                                        b.strong_etag,
+                                                        start,
+                                                        bytes.len() - 1,
+                                                        bytes.len(),
+                                                        slice.len()
+                                                    );
+                                                    let _ = stream.write_all(resp.as_bytes()).await;
+                                                    let _ = stream.write_all(slice).await;
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            full_backup_sent_count.fetch_add(1, Ordering::SeqCst);
+                            let etag =
+                                if b.change_etag_on_resume && dropped_once.load(Ordering::SeqCst) {
+                                    "rotated-new-etag"
+                                } else {
+                                    b.strong_etag.as_str()
+                                };
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\nETag: \"{}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                etag,
+                                bytes.len()
+                            );
+                            if stream.write_all(resp.as_bytes()).await.is_err() {
+                                return;
+                            }
+
+                            if b.drop_first_backup_midstream
+                                && !dropped_once.swap(true, Ordering::SeqCst)
+                            {
+                                let half = bytes.len() / 2;
+                                let _ = stream.write_all(&bytes[..half]).await;
+                                let _ = stream.flush().await;
+                                // Abruptly close TCP mid-stream.
+                                drop(stream);
+                                return;
+                            }
+
+                            let chunks = b.chunk_count.max(1);
+                            let chunk_size = bytes.len().div_ceil(chunks);
+                            for chunk in bytes.chunks(chunk_size) {
+                                if let Some(d) = b.chunk_delay {
+                                    tokio::time::sleep(d).await;
+                                }
+                                if stream.write_all(chunk).await.is_err() {
+                                    return;
+                                }
+                                let _ = stream.flush().await;
+                            }
+                            return;
+                        }
+                    }
+                }
+
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                    )
+                    .await;
+            });
+        }
+    });
+
+    RestoreTestServer {
+        write_url,
+        read_url,
+        max_in_flight: max_in_flight_ret,
+        range_headers_seen: range_seen_ret,
+        if_none_match_seen: inm_seen_ret,
+        full_backup_sent_count: full_count_ret,
+        handle,
+    }
+}
+
+fn inm_seen_ret_push(store: &std::sync::Mutex<Vec<String>>, value: &str) {
+    store.lock().unwrap().push(value.to_string());
+}
+
+#[tokio::test]
+async fn probe_sync_backup_rate_limit_sequential_and_slow_stream_succeeds() {
+    use crate::test_support::{
+        create_test_state, setup_test_app as setup_sync_test_app, ALICE_PHRASE,
+    };
+
+    let base_dir = temp_test_dir("probe_seq_slow");
+    let src_dir = base_dir.join("src_wallet");
+    let wallet_dir = base_dir.join("wallet");
+    let tmp_restore_dir = base_dir.join("tmp_restore");
+    let password = "TestPassword123!";
+    let (sealed, master_seed, _sk) = build_sealed_backup_slot_for_test(
+        &src_dir,
+        "Alice Slow",
+        ALICE_PHRASE,
+        password,
+        "dev-a",
+        human_money_core::ProfileCreationOrigin::Fresh,
+    );
+    let (_adm_sk, adm_vk, _) = humoco_market::derive_drop_admin_keypair(&[0x51u8; 32], 0);
+    let drop_pub = hex::encode(adm_vk.to_bytes());
+    let (_, _, public_pk) =
+        humoco_market::derive_public_drop_keypair(&master_seed, &drop_pub).unwrap();
+    let etag = sha256_hex(&sealed);
+
+    let srv = spawn_restore_test_server(RestoreServerBehavior {
+        drop_pub: drop_pub.clone(),
+        data_dir: "postbox_data".to_string(),
+        backup_slot: Some((public_pk, sealed)),
+        delta_status: 404,
+        delta_bytes: None,
+        seal_slot: None,
+        fail_backup_status: None,
+        // Returns 429 if > 2 requests are in flight simultaneously (proves sequential probe!).
+        rate_limit_if_concurrency_gt: Some(2),
+        // 6 chunks × 950 ms = ~5.7 s total stream duration (> old 5.0 s hardcoded timeout!).
+        chunk_delay: Some(std::time::Duration::from_millis(950)),
+        chunk_count: 6,
+        drop_first_backup_midstream: false,
+        ignore_range_header: false,
+        change_etag_on_resume: false,
+        strong_etag: etag,
+    })
+    .await;
+
+    let state = create_test_state(setup_sync_test_app(
+        &wallet_dir,
+        "Probe",
+        ALICE_PHRASE,
+        password,
+    ));
+    let res = super::probe_sync_backup_from_inputs(
+        vec![super::PastedSyncInput {
+            write_url: Some(srv.write_url.clone()),
+            read_url: Some(srv.read_url.clone()),
+            drop_pub: Some(drop_pub),
+            slot_id: None,
+            register_url: None,
+            is_public_slot: Some(true),
+        }],
+        ALICE_PHRASE.to_string(),
+        None,
+        Some(MnemonicLanguage::English),
+        &wallet_dir,
+        &tmp_restore_dir,
+        &state,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        res.status, "found",
+        "slow sequential stream must succeed: {:?}",
+        res.error
+    );
+    assert_eq!(res.matched_key_kind.as_deref(), Some("public"));
+    assert!(
+        srv.max_in_flight.load(std::sync::atomic::Ordering::SeqCst) <= 1,
+        "probe must stay sequential (max in-flight <= 1), got {}",
+        srv.max_in_flight.load(std::sync::atomic::Ordering::SeqCst)
+    );
+}
+
+#[tokio::test]
+async fn probe_sync_backup_resumes_midstream_drop_via_range_and_falls_back_on_200() {
+    use crate::test_support::{
+        create_test_state, setup_test_app as setup_sync_test_app, ALICE_PHRASE,
+    };
+
+    let base_dir = temp_test_dir("probe_resume_206");
+    let src_dir = base_dir.join("src_wallet");
+    let wallet_dir = base_dir.join("wallet");
+    let tmp_restore_dir = base_dir.join("tmp_restore");
+    let password = "TestPassword123!";
+    let (sealed, master_seed, _sk) = build_sealed_backup_slot_for_test(
+        &src_dir,
+        "Alice Resume",
+        ALICE_PHRASE,
+        password,
+        "dev-a",
+        human_money_core::ProfileCreationOrigin::Fresh,
+    );
+    let (_adm_sk, adm_vk, _) = humoco_market::derive_drop_admin_keypair(&[0x52u8; 32], 0);
+    let drop_pub = hex::encode(adm_vk.to_bytes());
+    let (_, _, public_pk) =
+        humoco_market::derive_public_drop_keypair(&master_seed, &drop_pub).unwrap();
+    let etag = sha256_hex(&sealed);
+    let state = create_test_state(setup_sync_test_app(
+        &wallet_dir,
+        "Probe",
+        ALICE_PHRASE,
+        password,
+    ));
+
+    // Case 1: Server supports Range 206 + strong If-Range.
+    let srv_206 = spawn_restore_test_server(RestoreServerBehavior {
+        drop_pub: drop_pub.clone(),
+        data_dir: "postbox_data".to_string(),
+        backup_slot: Some((public_pk.clone(), sealed.clone())),
+        delta_status: 404,
+        delta_bytes: None,
+        seal_slot: None,
+        fail_backup_status: None,
+        rate_limit_if_concurrency_gt: Some(1),
+        chunk_delay: None,
+        chunk_count: 1,
+        drop_first_backup_midstream: true,
+        ignore_range_header: false,
+        change_etag_on_resume: false,
+        strong_etag: etag.clone(),
+    })
+    .await;
+    let res_206 = super::probe_sync_backup_from_inputs(
+        vec![super::PastedSyncInput {
+            write_url: Some(srv_206.write_url.clone()),
+            read_url: Some(srv_206.read_url.clone()),
+            drop_pub: Some(drop_pub.clone()),
+            slot_id: None,
+            register_url: None,
+            is_public_slot: Some(true),
+        }],
+        ALICE_PHRASE.to_string(),
+        None,
+        Some(MnemonicLanguage::English),
+        &wallet_dir,
+        &tmp_restore_dir,
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        res_206.status, "found",
+        "206 resume must succeed: {:?}",
+        res_206.error
+    );
+    let seen = srv_206.range_headers_seen.lock().unwrap().clone();
+    assert!(
+        seen.iter()
+            .any(|h| h.starts_with("bytes=") && h.contains(&etag)),
+        "expected Range + strong If-Range header on resume, got {:?}",
+        seen
+    );
+
+    // Case 2: Server ignores Range and replies full 200 OK -> clean restart from byte 0.
+    let srv_200 = spawn_restore_test_server(RestoreServerBehavior {
+        drop_pub: drop_pub.clone(),
+        data_dir: "postbox_data".to_string(),
+        backup_slot: Some((public_pk, sealed)),
+        delta_status: 404,
+        delta_bytes: None,
+        seal_slot: None,
+        fail_backup_status: None,
+        rate_limit_if_concurrency_gt: Some(1),
+        chunk_delay: None,
+        chunk_count: 1,
+        drop_first_backup_midstream: true,
+        ignore_range_header: true,
+        change_etag_on_resume: false,
+        strong_etag: etag,
+    })
+    .await;
+    let res_200 = super::probe_sync_backup_from_inputs(
+        vec![super::PastedSyncInput {
+            write_url: Some(srv_200.write_url.clone()),
+            read_url: Some(srv_200.read_url.clone()),
+            drop_pub: Some(drop_pub),
+            slot_id: None,
+            register_url: None,
+            is_public_slot: Some(true),
+        }],
+        ALICE_PHRASE.to_string(),
+        None,
+        Some(MnemonicLanguage::English),
+        &wallet_dir,
+        &tmp_restore_dir,
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        res_200.status, "found",
+        "200 full-restart fallback must succeed: {:?}",
+        res_200.error
+    );
+}
+
+#[tokio::test]
+async fn probe_sync_backup_reports_unreachable_on_429_and_transient_delta_error() {
+    use crate::test_support::{
+        create_test_state, setup_test_app as setup_sync_test_app, ALICE_PHRASE,
+    };
+
+    let base_dir = temp_test_dir("probe_honest_errors");
+    let src_dir = base_dir.join("src_wallet");
+    let wallet_dir = base_dir.join("wallet");
+    let tmp_restore_dir = base_dir.join("tmp_restore");
+    let password = "TestPassword123!";
+    let (sealed, master_seed, _sk) = build_sealed_backup_slot_for_test(
+        &src_dir,
+        "Alice Errors",
+        ALICE_PHRASE,
+        password,
+        "dev-a",
+        human_money_core::ProfileCreationOrigin::Fresh,
+    );
+    let (_adm_sk, adm_vk, _) = humoco_market::derive_drop_admin_keypair(&[0x53u8; 32], 0);
+    let drop_pub = hex::encode(adm_vk.to_bytes());
+    let (_, _, public_pk) =
+        humoco_market::derive_public_drop_keypair(&master_seed, &drop_pub).unwrap();
+    let etag = sha256_hex(&sealed);
+    let state = create_test_state(setup_sync_test_app(
+        &wallet_dir,
+        "Probe",
+        ALICE_PHRASE,
+        password,
+    ));
+
+    // 1. ?info = 200, GET backup = 429 -> MUST report "unreachable", NEVER "not_found".
+    let srv_429 = spawn_restore_test_server(RestoreServerBehavior {
+        drop_pub: drop_pub.clone(),
+        data_dir: "postbox_data".to_string(),
+        backup_slot: None,
+        delta_status: 404,
+        delta_bytes: None,
+        seal_slot: None,
+        fail_backup_status: Some(429),
+        rate_limit_if_concurrency_gt: None,
+        chunk_delay: None,
+        chunk_count: 1,
+        drop_first_backup_midstream: false,
+        ignore_range_header: false,
+        change_etag_on_resume: false,
+        strong_etag: etag.clone(),
+    })
+    .await;
+    let res_429 = super::probe_sync_backup_from_inputs(
+        vec![super::PastedSyncInput {
+            write_url: Some(srv_429.write_url.clone()),
+            read_url: Some(srv_429.read_url.clone()),
+            drop_pub: Some(drop_pub.clone()),
+            slot_id: None,
+            register_url: None,
+            is_public_slot: Some(true),
+        }],
+        ALICE_PHRASE.to_string(),
+        None,
+        Some(MnemonicLanguage::English),
+        &wallet_dir,
+        &tmp_restore_dir,
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        res_429.status, "unreachable",
+        "HTTP 429 must never be reported as not_found"
+    );
+
+    // 2. backup = 200, backup_delta = 503 -> MUST report "unreachable" (never silently restore stale base!).
+    let srv_delta_503 = spawn_restore_test_server(RestoreServerBehavior {
+        drop_pub: drop_pub.clone(),
+        data_dir: "postbox_data".to_string(),
+        backup_slot: Some((public_pk, sealed)),
+        delta_status: 503,
+        delta_bytes: None,
+        seal_slot: None,
+        fail_backup_status: None,
+        rate_limit_if_concurrency_gt: None,
+        chunk_delay: None,
+        chunk_count: 1,
+        drop_first_backup_midstream: false,
+        ignore_range_header: false,
+        change_etag_on_resume: false,
+        strong_etag: etag,
+    })
+    .await;
+    let res_delta = super::probe_sync_backup_from_inputs(
+        vec![super::PastedSyncInput {
+            write_url: Some(srv_delta_503.write_url.clone()),
+            read_url: Some(srv_delta_503.read_url.clone()),
+            drop_pub: Some(drop_pub),
+            slot_id: None,
+            register_url: None,
+            is_public_slot: Some(true),
+        }],
+        ALICE_PHRASE.to_string(),
+        None,
+        Some(MnemonicLanguage::English),
+        &wallet_dir,
+        &tmp_restore_dir,
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        res_delta.status, "unreachable",
+        "transient backup_delta 503 must fail as unreachable, not silently return stale base"
+    );
+}
+
+#[tokio::test]
+async fn probe_sync_backup_deduplicates_mirrors_via_if_none_match_and_detects_active_seal() {
+    use crate::test_support::{
+        create_test_state, setup_test_app as setup_sync_test_app, ALICE_PHRASE,
+    };
+
+    let base_dir = temp_test_dir("probe_dedup_seal");
+    let src_dir = base_dir.join("src_wallet");
+    let wallet_dir = base_dir.join("wallet");
+    let tmp_restore_dir = base_dir.join("tmp_restore");
+    let password = "TestPassword123!";
+    let (sealed, master_seed, _sk) = build_sealed_backup_slot_for_test(
+        &src_dir,
+        "Alice Dedup",
+        ALICE_PHRASE,
+        password,
+        "dev-a",
+        human_money_core::ProfileCreationOrigin::Fresh,
+    );
+    let (_adm_sk, adm_vk, _) = humoco_market::derive_drop_admin_keypair(&[0x54u8; 32], 0);
+    let drop_pub = hex::encode(adm_vk.to_bytes());
+    let (_, _, public_pk) =
+        humoco_market::derive_public_drop_keypair(&master_seed, &drop_pub).unwrap();
+    let etag = sha256_hex(&sealed);
+    let state = create_test_state(setup_sync_test_app(
+        &wallet_dir,
+        "Probe",
+        ALICE_PHRASE,
+        password,
+    ));
+
+    let behavior = RestoreServerBehavior {
+        drop_pub: drop_pub.clone(),
+        data_dir: "postbox_data".to_string(),
+        backup_slot: Some((public_pk.clone(), sealed)),
+        delta_status: 404,
+        delta_bytes: None,
+        seal_slot: None,
+        fail_backup_status: None,
+        rate_limit_if_concurrency_gt: None,
+        chunk_delay: None,
+        chunk_count: 1,
+        drop_first_backup_midstream: false,
+        ignore_range_header: false,
+        change_etag_on_resume: false,
+        strong_etag: etag.clone(),
+    };
+    // Mirror 1 returns an opaque Apache/Nginx-style ETag; seen_bases MUST still key by SHA-256
+    // so Mirror 2 receives the content SHA-256 (never "65f1-10000") and deduplicates via 304.
+    let mut b1 = behavior.clone();
+    b1.strong_etag = "65f1-10000".to_string();
+    let srv1 = spawn_restore_test_server(b1).await;
+    let srv2 = spawn_restore_test_server(behavior).await;
+
+    let res_dedup = super::probe_sync_backup_from_inputs(
+        vec![
+            super::PastedSyncInput {
+                write_url: Some(srv1.write_url.clone()),
+                read_url: Some(srv1.read_url.clone()),
+                drop_pub: Some(drop_pub.clone()),
+                slot_id: None,
+                register_url: None,
+                is_public_slot: Some(true),
+            },
+            super::PastedSyncInput {
+                write_url: Some(srv2.write_url.clone()),
+                read_url: Some(srv2.read_url.clone()),
+                drop_pub: Some(drop_pub.clone()),
+                slot_id: None,
+                register_url: None,
+                is_public_slot: Some(true),
+            },
+        ],
+        ALICE_PHRASE.to_string(),
+        None,
+        Some(MnemonicLanguage::English),
+        &wallet_dir,
+        &tmp_restore_dir,
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_dedup.status, "found");
+    let total_full = srv1
+        .full_backup_sent_count
+        .load(std::sync::atomic::Ordering::SeqCst)
+        + srv2
+            .full_backup_sent_count
+            .load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        total_full, 1,
+        "second identical mirror must short-circuit via 304 Not Modified"
+    );
+    assert!(
+        srv2.if_none_match_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|h| h.contains(&etag) && !h.contains("65f1-10000")),
+        "expected SHA-256 content ETag (never opaque HTTP ETag) in If-None-Match on second mirror"
+    );
+}
+
+#[tokio::test]
+async fn probe_sync_backup_active_seal_accepts_valid_envelope_and_rejects_garbage() {
+    use crate::test_support::{
+        create_test_state, setup_test_app as setup_sync_test_app, ALICE_PHRASE,
+    };
+
+    let base_dir = temp_test_dir("probe_active_seal_check");
+    let wallet_dir = base_dir.join("wallet");
+    let tmp_restore_dir = base_dir.join("tmp_restore");
+    let password = "TestPassword123!";
+    let (_adm_sk, adm_vk, _) = humoco_market::derive_drop_admin_keypair(&[0x55u8; 32], 0);
+    let drop_pub = hex::encode(adm_vk.to_bytes());
+    let state = create_test_state(setup_sync_test_app(
+        &wallet_dir,
+        "ProbeSeal",
+        ALICE_PHRASE,
+        password,
+    ));
+    let master_seed = state
+        .service
+        .lock()
+        .unwrap()
+        .with_authorized_identity(
+            human_money_core::AccessMode::DailyPay,
+            Some(password),
+            |_w, id| id.signing_key.to_bytes(),
+        )
+        .unwrap();
+    let (_, _, public_pk) =
+        humoco_market::derive_public_drop_keypair(&master_seed, &drop_pub).unwrap();
+
+    // Garbage non-seal bytes at .seal.bin must NOT trigger active_remote_seal.
+    let srv_garbage_seal = spawn_restore_test_server(RestoreServerBehavior {
+        drop_pub: drop_pub.clone(),
+        data_dir: "postbox_data".to_string(),
+        backup_slot: None,
+        delta_status: 404,
+        delta_bytes: None,
+        seal_slot: Some((public_pk.clone(), b"mock-seal-envelope".to_vec())),
+        fail_backup_status: None,
+        rate_limit_if_concurrency_gt: None,
+        chunk_delay: None,
+        chunk_count: 1,
+        drop_first_backup_midstream: false,
+        ignore_range_header: false,
+        change_etag_on_resume: false,
+        strong_etag: "unused".to_string(),
+    })
+    .await;
+    let res_garbage = super::probe_sync_backup_from_inputs(
+        vec![super::PastedSyncInput {
+            write_url: Some(srv_garbage_seal.write_url.clone()),
+            read_url: Some(srv_garbage_seal.read_url.clone()),
+            drop_pub: Some(drop_pub.clone()),
+            slot_id: None,
+            register_url: None,
+            is_public_slot: Some(true),
+        }],
+        ALICE_PHRASE.to_string(),
+        None,
+        Some(MnemonicLanguage::English),
+        &wallet_dir,
+        &tmp_restore_dir,
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_garbage.status, "not_found");
+    assert!(
+        !res_garbage.active_remote_seal,
+        "arbitrary non-seal 200 bytes must NOT set active_remote_seal = true"
+    );
+
+    // Genuine 404 on backup WITH a valid encrypted SealSyncEnvelope must report active_remote_seal == true.
+    let valid_seal_blob = {
+        let s = state.service.lock().unwrap();
+        s.export_encrypted_seal_envelope(Some(password)).unwrap().0
+    };
+    let srv_seal = spawn_restore_test_server(RestoreServerBehavior {
+        drop_pub: drop_pub.clone(),
+        data_dir: "postbox_data".to_string(),
+        backup_slot: None,
+        delta_status: 404,
+        delta_bytes: None,
+        seal_slot: Some((public_pk, valid_seal_blob)),
+        fail_backup_status: None,
+        rate_limit_if_concurrency_gt: None,
+        chunk_delay: None,
+        chunk_count: 1,
+        drop_first_backup_midstream: false,
+        ignore_range_header: false,
+        change_etag_on_resume: false,
+        strong_etag: "unused".to_string(),
+    })
+    .await;
+    let res_seal = super::probe_sync_backup_from_inputs(
+        vec![super::PastedSyncInput {
+            write_url: Some(srv_seal.write_url.clone()),
+            read_url: Some(srv_seal.read_url.clone()),
+            drop_pub: Some(drop_pub),
+            slot_id: None,
+            register_url: None,
+            is_public_slot: Some(true),
+        }],
+        ALICE_PHRASE.to_string(),
+        None,
+        Some(MnemonicLanguage::English),
+        &wallet_dir,
+        &tmp_restore_dir,
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_seal.status, "not_found");
+    assert!(
+        res_seal.active_remote_seal,
+        "genuine 404 with valid encrypted seal envelope must set active_remote_seal = true"
+    );
+}
+
+#[tokio::test]
+async fn seed_recovery_empty_profile_never_overwrites_existing_epoch_0_remote_backup() {
+    use crate::test_support::{create_test_state, MockSyncServer, ALICE_PHRASE};
+
+    let base_dir = temp_test_dir("seed_recovery_overwrite_guard");
+    let dir_a = base_dir.join("dev_a");
+    let dir_b = base_dir.join("dev_b");
+    let password = "TestPassword123!";
+
+    // Device A (epoch 0, Fresh) uploads a real backup to the postbox.
+    let (sealed_a, master_seed, my_ed_sk) = build_sealed_backup_slot_for_test(
+        &dir_a,
+        "Alice Real",
+        ALICE_PHRASE,
+        password,
+        "device-a-real",
+        human_money_core::ProfileCreationOrigin::Fresh,
+    );
+    let (_adm_sk, adm_vk, _) = humoco_market::derive_drop_admin_keypair(&[0x55u8; 32], 0);
+    let drop_pub = hex::encode(adm_vk.to_bytes());
+    let server = MockSyncServer::start("guard_srv".to_string(), drop_pub.clone()).await;
+    let stealth_pk = humoco_market::derive_member_stealth_pubkey(&my_ed_sk, &drop_pub).unwrap();
+    server.members.lock().unwrap().push(stealth_pk.clone());
+    let slot_key = format!("{}.backup", stealth_pk);
+    let orig_etag = sha256_hex(&sealed_a);
+    server
+        .slots
+        .lock()
+        .unwrap()
+        .insert(slot_key.clone(), sealed_a.clone());
+    server
+        .etags
+        .lock()
+        .unwrap()
+        .insert(slot_key.clone(), orig_etag.clone());
+
+    // Device B (epoch 1, SeedOnlyRecovery, empty wallet, different instance_id, zero known mirrors).
+    let mut svc_b = AppService::new(&dir_b).unwrap();
+    svc_b
+        .create_profile(
+            "Alice Empty",
+            ALICE_PHRASE,
+            None,
+            password,
+            human_money_core::MnemonicLanguage::English,
+            "device-b-empty-recovery".to_string(),
+            true,
+            human_money_core::ProfileCreationOrigin::SeedOnlyRecovery,
+        )
+        .unwrap();
+    svc_b.unlock_session(password, 600).unwrap();
+    let state_b = create_test_state(svc_b);
+    let write_url = format!("{}/sync.php", server.base_url);
+    let read_url = format!("{}/guard_srv", server.base_url);
+    {
+        let mut s = state_b.service.lock().unwrap();
+        state_b
+            .mutate_security_policy(&mut s, Some(password), |policy| {
+                policy.sync_backup_enabled = true;
+                policy.market_selected_syncs = vec![crate::models::FrontendSyncDescriptor {
+                    write_url: write_url.clone(),
+                    read_url: read_url.clone(),
+                    drop_pub: drop_pub.clone(),
+                    status: "active".to_string(),
+                    ..Default::default()
+                }];
+            })
+            .unwrap();
+    }
+
+    let sync_res = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state_b,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        sync_res.uploaded_to, 0,
+        "empty SeedOnlyRecovery profile must NEVER overwrite Device A's existing Epoch-0 backup"
+    );
+    assert!(
+        sync_res
+            .errors
+            .iter()
+            .any(|e| e.contains("SEED_RECOVERY_EXISTING_BACKUP_GUARD")),
+        "expected SEED_RECOVERY_EXISTING_BACKUP_GUARD error, got {:?}",
+        sync_res.errors
+    );
+    let stored_after = server
+        .slots
+        .lock()
+        .unwrap()
+        .get(&slot_key)
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        stored_after, sealed_a,
+        "remote Epoch-0 backup bytes must remain bit-for-bit untouched"
+    );
+    let _ = master_seed;
+}
+
+#[tokio::test]
+async fn seed_recovery_multi_mirror_guard_blocks_overwrite_after_empty_mirror_upload() {
+    use crate::test_support::{create_test_state, MockSyncServer, ALICE_PHRASE};
+
+    let base_dir = temp_test_dir("seed_recovery_multi_mirror_guard");
+    let dir_a = base_dir.join("dev_a");
+    let dir_b = base_dir.join("dev_b");
+    let password = "TestPassword123!";
+
+    // Device A (Epoch 0) created backup stored on Mirror 2 ONLY.
+    let (sealed_a, _master_seed, my_ed_sk) = build_sealed_backup_slot_for_test(
+        &dir_a,
+        "Alice Original",
+        ALICE_PHRASE,
+        password,
+        "device-a-original",
+        human_money_core::ProfileCreationOrigin::Fresh,
+    );
+
+    let (_adm1_sk, adm1_vk, _) = humoco_market::derive_drop_admin_keypair(&[0x61u8; 32], 0);
+    let (_adm2_sk, adm2_vk, _) = humoco_market::derive_drop_admin_keypair(&[0x62u8; 32], 0);
+    let drop_pub_1 = hex::encode(adm1_vk.to_bytes());
+    let drop_pub_2 = hex::encode(adm2_vk.to_bytes());
+    let m1 = MockSyncServer::start("m1".to_string(), drop_pub_1.clone()).await;
+    let m2 = MockSyncServer::start("m2".to_string(), drop_pub_2.clone()).await;
+    let pk_1 = humoco_market::derive_member_stealth_pubkey(&my_ed_sk, &drop_pub_1).unwrap();
+    let pk_2 = humoco_market::derive_member_stealth_pubkey(&my_ed_sk, &drop_pub_2).unwrap();
+    m1.members.lock().unwrap().push(pk_1);
+    m2.members.lock().unwrap().push(pk_2.clone());
+    let slot_key_2 = format!("{}.backup", pk_2);
+    m2.slots
+        .lock()
+        .unwrap()
+        .insert(slot_key_2.clone(), sealed_a.clone());
+    m2.etags
+        .lock()
+        .unwrap()
+        .insert(slot_key_2.clone(), sha256_hex(&sealed_a));
+
+    // Device B (SeedOnlyRecovery) first uploads to empty Mirror 1 (so mirrors_by_write_url is non-empty!).
+    let mut svc_b = AppService::new(&dir_b).unwrap();
+    svc_b
+        .create_profile(
+            "Alice Empty Multi",
+            ALICE_PHRASE,
+            None,
+            password,
+            human_money_core::MnemonicLanguage::English,
+            "device-b-empty-multi".to_string(),
+            true,
+            human_money_core::ProfileCreationOrigin::SeedOnlyRecovery,
+        )
+        .unwrap();
+    svc_b.unlock_session(password, 600).unwrap();
+    let state_b = create_test_state(svc_b);
+    let m1_desc = crate::models::FrontendSyncDescriptor {
+        write_url: format!("{}/sync.php", m1.base_url),
+        read_url: format!("{}/m1", m1.base_url),
+        drop_pub: drop_pub_1,
+        status: "active".to_string(),
+        ..Default::default()
+    };
+    let m2_desc = crate::models::FrontendSyncDescriptor {
+        write_url: format!("{}/sync.php", m2.base_url),
+        read_url: format!("{}/m2", m2.base_url),
+        drop_pub: drop_pub_2,
+        status: "active".to_string(),
+        ..Default::default()
+    };
+    {
+        let mut s = state_b.service.lock().unwrap();
+        state_b
+            .mutate_security_policy(&mut s, Some(password), |p| {
+                p.sync_backup_enabled = true;
+                p.market_selected_syncs = vec![m1_desc.clone()];
+            })
+            .unwrap();
+    }
+    let pass_1 = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state_b,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pass_1.uploaded_to, 1,
+        "Pass 1 must succeed on empty Mirror 1 (errors: {:?})",
+        pass_1.errors
+    );
+
+    // Now add Mirror 2 (holding Device A's Epoch-0 backup) -> per-mirror guard MUST still block overwrite!
+    {
+        let mut s = state_b.service.lock().unwrap();
+        state_b
+            .mutate_security_policy(&mut s, Some(password), |p| {
+                p.market_selected_syncs = vec![m1_desc, m2_desc];
+            })
+            .unwrap();
+    }
+    let pass_2 = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state_b,
+    )
+    .await
+    .unwrap();
+    assert!(
+        pass_2
+            .errors
+            .iter()
+            .any(|e| e.contains("SEED_RECOVERY_EXISTING_BACKUP_GUARD")),
+        "Pass 2 must trigger SEED_RECOVERY_EXISTING_BACKUP_GUARD even after Mirror 1 upload, got {:?}",
+        pass_2.errors
+    );
+    assert_eq!(
+        m2.slots.lock().unwrap().get(&slot_key_2).cloned().unwrap(),
+        sealed_a,
+        "Device A's Epoch-0 backup on Mirror 2 must remain bit-for-bit untouched"
+    );
+}
+
+#[tokio::test]
+async fn get_slot_resumable_restarts_cleanly_on_206_mismatched_etag() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let payload: Vec<u8> = (0..128u8).collect();
+    let mut wrong_tail = vec![0xFFu8; 64];
+    wrong_tail.extend_from_slice(&payload[64..]);
+    let requests = Arc::new(AtomicUsize::new(0));
+    let req_clone = Arc::clone(&requests);
+    let payload_srv = payload.clone();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let req_num = req_clone.fetch_add(1, Ordering::SeqCst);
+            let p = payload_srv.clone();
+            let wt = wrong_tail.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                if req_num == 0 {
+                    // First attempt: send half and drop TCP midstream with strong ETag "v1".
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        p.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes()).await;
+                    let _ = stream.write_all(&p[..64]).await;
+                    let _ = stream.flush().await;
+                    drop(stream);
+                } else if req_num == 1 {
+                    // Second attempt: broken proxy returns 206 with mismatched ETag "v2" and corrupted tail.
+                    let hdr = format!(
+                        "HTTP/1.1 206 Partial Content\r\nETag: \"v2\"\r\nContent-Range: bytes 64-127/{}\r\nContent-Length: 64\r\nConnection: close\r\n\r\n",
+                        p.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes()).await;
+                    let _ = stream.write_all(&wt[64..]).await;
+                    let _ = stream.flush().await;
+                } else {
+                    // Third attempt: clean restart from byte 0 returns full intact payload.
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nETag: \"v2\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        p.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes()).await;
+                    let _ = stream.write_all(&p).await;
+                    let _ = stream.flush().await;
+                }
+            });
+        }
+    });
+
+    let client = crate::sync_client::create_sync_download_client();
+    let slot_id = "ab".repeat(32);
+    let mut progress_log = Vec::new();
+    let res = crate::sync_client::get_slot_resumable(
+        &client,
+        &format!("http://{}", addr),
+        &slot_id,
+        "backup",
+        4096,
+        None,
+        |p| progress_log.push(p),
+    )
+    .await
+    .unwrap();
+    srv.abort();
+
+    assert_eq!(requests.load(Ordering::SeqCst), 3);
+    assert!(matches!(
+        res,
+        crate::sync_client::DownloadSlotResult::Found { ref bytes, .. } if bytes == &payload
+    ));
+    assert!(
+        !progress_log.last().unwrap().resumed,
+        "final completion after 200 full restart must report resumed == false"
     );
 }

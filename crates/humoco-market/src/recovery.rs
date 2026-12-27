@@ -993,48 +993,6 @@ fn expand_drop_pub(s: &str) -> Result<String, MarketError> {
 
 type CompactDropTuple = (String, String, String, String);
 
-fn encode_compact_drops_json(descriptors: &[DropDescriptor]) -> Result<Vec<u8>, MarketError> {
-    let tuples: Vec<CompactDropTuple> = descriptors
-        .iter()
-        .map(|d| {
-            let w = compact_drop_url(&d.write_url);
-            let r = if d.read_url == d.write_url {
-                String::new()
-            } else {
-                compact_drop_url(&d.read_url)
-            };
-            let s = d.slot_id.clone().unwrap_or_default();
-            let p = compact_drop_pub(&d.drop_pub);
-            (w, r, s, p)
-        })
-        .collect();
-    serde_json::to_vec(&tuples).map_err(|e| MarketError::Serialization(e.to_string()))
-}
-
-fn decode_compact_drops_json(bytes: &[u8]) -> Result<Vec<DropDescriptor>, MarketError> {
-    let tuples: Vec<CompactDropTuple> = serde_json::from_slice(bytes)
-        .map_err(|e| MarketError::Serialization(format!("Invalid sync descriptors JSON: {}", e)))?;
-    tuples
-        .into_iter()
-        .map(|(w, r, s, p)| {
-            let write_url = expand_drop_url(&w);
-            let read_url = if r.is_empty() {
-                write_url.clone()
-            } else {
-                expand_drop_url(&r)
-            };
-            let slot_id = if s.is_empty() { None } else { Some(s) };
-            let drop_pub = expand_drop_pub(&p)?;
-            Ok(DropDescriptor {
-                write_url,
-                read_url,
-                slot_id,
-                drop_pub,
-            })
-        })
-        .collect()
-}
-
 mod serde_compact_drops {
     use super::*;
     use serde::{de::Error as DeError, Deserialize, Deserializer, Serialize, Serializer};
@@ -2122,8 +2080,46 @@ pub fn recover_master_payload_from_shares(
 }
 
 // ============================================================================
-// Emergency Kit URI
 // ============================================================================
+// Emergency Kit URI (compact binary format, Zero-Compat)
+// ============================================================================
+
+const KIT_HDR_LANG_MASK: u8 = 0x1F;
+const KIT_HDR_HAS_PASSPHRASE: u8 = 0x20;
+const KIT_HDR_ENTROPY_32B: u8 = 0x40;
+const KIT_HDR_RESERVED: u8 = 0x80;
+
+const KIT_SRV_FLAG_STD_WRITE: u8 = 0x01;
+const KIT_SRV_FLAG_STD_READ: u8 = 0x02;
+const KIT_SRV_FLAG_SAME_ORIGIN_READ: u8 = 0x04;
+const KIT_SRV_FLAG_PUBLIC_SLOT: u8 = 0x08;
+const KIT_SRV_FLAG_RESERVED: u8 = 0xF0;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmergencyKitSyncDescriptor {
+    pub write_url: String,
+    pub read_url: String,
+    pub drop_pub: String,
+    pub is_public_slot: bool,
+}
+
+impl From<&DropDescriptor> for EmergencyKitSyncDescriptor {
+    fn from(d: &DropDescriptor) -> Self {
+        Self {
+            write_url: d.write_url.clone(),
+            read_url: d.read_url.clone(),
+            drop_pub: d.drop_pub.clone(),
+            is_public_slot: d.slot_id.as_deref().is_some_and(|s| !s.trim().is_empty()),
+        }
+    }
+}
+
+impl From<DropDescriptor> for EmergencyKitSyncDescriptor {
+    fn from(d: DropDescriptor) -> Self {
+        Self::from(&d)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct EmergencyKitData {
@@ -2135,10 +2131,79 @@ pub struct EmergencyKitData {
     #[zeroize(skip)]
     pub has_bip39_passphrase: bool,
     #[zeroize(skip)]
-    pub sync_descriptors: Vec<DropDescriptor>,
+    pub sync_descriptors: Vec<EmergencyKitSyncDescriptor>,
 }
 
-/// Builds `humoco://kit?v=1&ent=<hex>&lang=<code>&pass=<0|1>&sync=<base64url_json>`
+fn validate_kit_url(url: &str, ctx: &str) -> Result<(), MarketError> {
+    if url.is_empty()
+        || url.len() > MAX_RECOVERY_URL_BYTES
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(MarketError::Validation(format!(
+            "{} is empty, too long, or contains invalid characters",
+            ctx
+        )));
+    }
+    if !url.starts_with("https://") && !crate::sd_card::is_loopback_http(url) {
+        return Err(MarketError::Validation(format!(
+            "{} must be HTTPS or loopback HTTP",
+            ctx
+        )));
+    }
+    Ok(())
+}
+
+fn url_origin_prefix(url: &str) -> Option<&str> {
+    let scheme_end = url.find("://")? + 3;
+    let rest = &url[scheme_end..];
+    let path_start = rest.find('/').map(|idx| scheme_end + idx)?;
+    Some(&url[..path_start])
+}
+
+fn write_len_prefixed_utf8(out: &mut Vec<u8>, s: &str, field: &str) -> Result<(), MarketError> {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || bytes.len() > u8::MAX as usize {
+        return Err(MarketError::Validation(format!(
+            "Emergency kit {} length {} must be in 1..=255",
+            field,
+            bytes.len()
+        )));
+    }
+    out.push(bytes.len() as u8);
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+fn read_len_prefixed_utf8<'a>(
+    data: &'a [u8],
+    cursor: &mut usize,
+    field: &str,
+) -> Result<&'a str, MarketError> {
+    let len = *data.get(*cursor).ok_or_else(|| {
+        MarketError::Validation(format!(
+            "Truncated emergency kit payload reading {} len",
+            field
+        ))
+    })? as usize;
+    *cursor += 1;
+    if len == 0 {
+        return Err(MarketError::Validation(format!(
+            "Emergency kit {} must not be empty",
+            field
+        )));
+    }
+    let end = cursor.checked_add(len).ok_or_else(|| {
+        MarketError::Validation(format!("Overflow reading emergency kit {}", field))
+    })?;
+    let slice = data.get(*cursor..end).ok_or_else(|| {
+        MarketError::Validation(format!("Truncated emergency kit payload reading {}", field))
+    })?;
+    *cursor = end;
+    std::str::from_utf8(slice)
+        .map_err(|_| MarketError::Validation(format!("Invalid UTF-8 in emergency kit {}", field)))
+}
+
+/// Builds compact binary `humoco://kit?v=1&d=<base64url_no_pad>`.
 pub fn build_emergency_kit_uri(kit: &EmergencyKitData) -> Result<String, MarketError> {
     if kit.version > 1 {
         return Err(MarketError::UnsupportedFutureFormat {
@@ -2172,20 +2237,90 @@ pub fn build_emergency_kit_uri(kit: &EmergencyKitData) -> Result<String, MarketE
         )));
     }
 
-    let sync_json = encode_compact_drops_json(&kit.sync_descriptors)?;
-    let sync_b64 = URL_SAFE_NO_PAD.encode(&sync_json);
+    if kit.sync_descriptors.len() > MAX_RECOVERY_SYNC_DESCRIPTORS {
+        return Err(MarketError::Validation(format!(
+            "kit sync descriptor count {} exceeds maximum {}",
+            kit.sync_descriptors.len(),
+            MAX_RECOVERY_SYNC_DESCRIPTORS
+        )));
+    }
 
-    let pass_str = if kit.has_bip39_passphrase { "1" } else { "0" };
+    let mut payload = Zeroizing::new(Vec::with_capacity(
+        2 + entropy_bytes.len() + kit.sync_descriptors.len() * 68,
+    ));
+    let mut header = kit.language_code & KIT_HDR_LANG_MASK;
+    if kit.has_bip39_passphrase {
+        header |= KIT_HDR_HAS_PASSPHRASE;
+    }
+    if entropy_bytes.len() == 32 {
+        header |= KIT_HDR_ENTROPY_32B;
+    }
+    payload.push(header);
+    payload.extend_from_slice(&entropy_bytes);
+    payload.push(kit.sync_descriptors.len() as u8);
 
-    let query = format!(
-        "v=1&ent={}&lang={}&pass={}&sync={}",
-        kit.entropy_hex, kit.language_code, pass_str, sync_b64
-    );
+    for (i, d) in kit.sync_descriptors.iter().enumerate() {
+        validate_kit_url(&d.write_url, &format!("kit sync[{}] write_url", i))?;
+        validate_kit_url(&d.read_url, &format!("kit sync[{}] read_url", i))?;
+        let drop_vk = crate::sync_access::parse_ed25519_pubkey_hex64(&d.drop_pub).map_err(|e| {
+            MarketError::Validation(format!("kit sync[{}] invalid drop_pub: {}", i, e))
+        })?;
 
-    Ok(format!("humoco://kit?{}", query))
+        let mut flags = 0u8;
+        if d.is_public_slot {
+            flags |= KIT_SRV_FLAG_PUBLIC_SLOT;
+        }
+
+        let write_val = if let Some(inner) = d
+            .write_url
+            .strip_prefix("https://")
+            .and_then(|s| s.strip_suffix("/sync.php"))
+            .filter(|s| !s.is_empty() && s.len() <= u8::MAX as usize)
+        {
+            flags |= KIT_SRV_FLAG_STD_WRITE;
+            inner
+        } else {
+            d.write_url.as_str()
+        };
+
+        let write_base = d
+            .write_url
+            .rsplit_once('/')
+            .map(|(b, _)| b)
+            .unwrap_or(d.write_url.as_str());
+        let std_read = format!("{}/postbox_data", write_base);
+
+        let read_val_opt = if d.read_url == std_read {
+            flags |= KIT_SRV_FLAG_STD_READ;
+            None
+        } else if let Some(origin) = url_origin_prefix(&d.write_url) {
+            if let Some(path) = d
+                .read_url
+                .strip_prefix(origin)
+                .filter(|p| p.starts_with('/') && p.len() <= u8::MAX as usize)
+            {
+                flags |= KIT_SRV_FLAG_SAME_ORIGIN_READ;
+                Some(path)
+            } else {
+                Some(d.read_url.as_str())
+            }
+        } else {
+            Some(d.read_url.as_str())
+        };
+
+        payload.push(flags);
+        write_len_prefixed_utf8(&mut payload, write_val, "write_url")?;
+        if let Some(read_val) = read_val_opt {
+            write_len_prefixed_utf8(&mut payload, read_val, "read_url")?;
+        }
+        payload.extend_from_slice(drop_vk.as_bytes());
+    }
+
+    let encoded = URL_SAFE_NO_PAD.encode(payload.as_slice());
+    Ok(format!("humoco://kit?v=1&d={}", encoded))
 }
 
-/// Parses a `humoco://kit` URI.
+/// Parses a compact binary `humoco://kit?v=1&d=<base64url_no_pad>` URI.
 pub fn parse_emergency_kit_uri(uri: &str) -> Result<EmergencyKitData, MarketError> {
     if uri.len() > MAX_RECOVERY_URI_INPUT_BYTES {
         return Err(MarketError::PayloadTooLarge(format!(
@@ -2199,10 +2334,7 @@ pub fn parse_emergency_kit_uri(uri: &str) -> Result<EmergencyKitData, MarketErro
     precheck_future_uri_version(&query_str, "EmergencyKitUri")?;
 
     let mut v: Option<u8> = None;
-    let mut ent: Option<String> = None;
-    let mut lang: Option<u8> = None;
-    let mut pass: Option<bool> = None;
-    let mut sync: Option<Vec<DropDescriptor>> = None;
+    let mut d_param: Option<Zeroizing<String>> = None;
 
     for (key, val) in form_urlencoded::parse(query_str.as_bytes()) {
         match key.as_ref() {
@@ -2212,62 +2344,14 @@ pub fn parse_emergency_kit_uri(uri: &str) -> Result<EmergencyKitData, MarketErro
                 })?;
                 v = Some(ver);
             }
-            "ent" => {
-                let ent_str = val.into_owned();
-                let bytes =
-                    Zeroizing::new(hex::decode(&ent_str).map_err(|e| {
-                        MarketError::Validation(format!("Invalid entropy hex: {}", e))
-                    })?);
-                if bytes.len() != 16 && bytes.len() != 32 {
-                    return Err(MarketError::Validation(format!(
-                        "Entropy must be 16 or 32 bytes, got {}",
-                        bytes.len()
-                    )));
-                }
-                ent = Some(ent_str);
-            }
-            "lang" => {
-                let code: u8 = val.parse().map_err(|_| {
-                    MarketError::Validation("Invalid language code in kit".to_string())
-                })?;
-                if code > 11 {
-                    return Err(MarketError::UnsupportedFutureFormat {
-                        component: "EmergencyKitLanguage".to_string(),
-                        found: u32::from(code),
-                        max_supported: 11,
-                    });
-                }
-                if code == 0 {
-                    return Err(MarketError::Validation(format!(
-                        "Language code out of range: {}",
-                        code
-                    )));
-                }
-                lang = Some(code);
-            }
-            "pass" => match val.as_ref() {
-                "1" => pass = Some(true),
-                "0" => pass = Some(false),
-                other => {
-                    return Err(MarketError::Validation(format!(
-                        "Invalid pass flag in kit: {}",
-                        other
-                    )))
-                }
-            },
-            "sync" => {
+            "d" => {
                 if val.len() > MAX_RECOVERY_B64_FIELD_BYTES {
                     return Err(MarketError::PayloadTooLarge(format!(
-                        "Emergency kit sync field exceeds maximum {} bytes",
+                        "Emergency kit payload exceeds maximum {} bytes",
                         MAX_RECOVERY_B64_FIELD_BYTES
                     )));
                 }
-                let sync_bytes = URL_SAFE_NO_PAD.decode(val.as_bytes()).map_err(|e| {
-                    MarketError::Validation(format!("Invalid sync base64url: {}", e))
-                })?;
-                let descriptors = decode_compact_drops_json(&sync_bytes)?;
-                validate_recovery_sync_descriptors(&descriptors, "kit")?;
-                sync = Some(descriptors);
+                d_param = Some(Zeroizing::new(val.into_owned()));
             }
             _ => {}
         }
@@ -2281,19 +2365,162 @@ pub fn parse_emergency_kit_uri(uri: &str) -> Result<EmergencyKitData, MarketErro
             version
         )));
     }
-    let entropy_hex = ent
-        .ok_or_else(|| MarketError::Validation("Missing 'ent' in emergency kit URI".to_string()))?;
-    let language_code = lang.ok_or_else(|| {
-        MarketError::Validation("Missing 'lang' in emergency kit URI".to_string())
+    let d_b64 = d_param
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| MarketError::Validation("Missing 'd' in emergency kit URI".to_string()))?;
+    let raw = Zeroizing::new(
+        URL_SAFE_NO_PAD
+            .decode(d_b64.as_bytes())
+            .map_err(|e| MarketError::Validation(format!("Invalid kit base64url: {}", e)))?,
+    );
+
+    if raw.len() < 2 {
+        return Err(MarketError::Validation(
+            "Truncated emergency kit binary payload".to_string(),
+        ));
+    }
+    let header = raw[0];
+    if (header & KIT_HDR_RESERVED) != 0 {
+        return Err(MarketError::Validation(
+            "Reserved header bit set in emergency kit payload".to_string(),
+        ));
+    }
+    let language_code = header & KIT_HDR_LANG_MASK;
+    if language_code > 11 {
+        return Err(MarketError::UnsupportedFutureFormat {
+            component: "EmergencyKitLanguage".to_string(),
+            found: u32::from(language_code),
+            max_supported: 11,
+        });
+    }
+    if language_code == 0 {
+        return Err(MarketError::Validation(format!(
+            "Language code out of range: {}",
+            language_code
+        )));
+    }
+    let has_bip39_passphrase = (header & KIT_HDR_HAS_PASSPHRASE) != 0;
+    let ent_len = if (header & KIT_HDR_ENTROPY_32B) != 0 {
+        32usize
+    } else {
+        16usize
+    };
+
+    let mut cursor = 1usize;
+    let ent_end = cursor + ent_len;
+    let ent_slice = raw.get(cursor..ent_end).ok_or_else(|| {
+        MarketError::Validation("Truncated emergency kit entropy bytes".to_string())
     })?;
-    let has_bip39_passphrase = pass.ok_or_else(|| {
-        MarketError::Validation("Missing 'pass' in emergency kit URI".to_string())
-    })?;
-    let sync_descriptors = sync.unwrap_or_default();
+    let entropy_hex = Zeroizing::new(hex::encode(ent_slice));
+    cursor = ent_end;
+
+    let server_count = *raw.get(cursor).ok_or_else(|| {
+        MarketError::Validation("Truncated emergency kit server count".to_string())
+    })? as usize;
+    cursor += 1;
+    if server_count > MAX_RECOVERY_SYNC_DESCRIPTORS {
+        return Err(MarketError::Validation(format!(
+            "kit sync descriptor count {} exceeds maximum {}",
+            server_count, MAX_RECOVERY_SYNC_DESCRIPTORS
+        )));
+    }
+
+    let mut sync_descriptors = Vec::with_capacity(server_count);
+    for i in 0..server_count {
+        let flags = *raw.get(cursor).ok_or_else(|| {
+            MarketError::Validation(format!("Truncated emergency kit flags for server {}", i))
+        })?;
+        cursor += 1;
+        if (flags & KIT_SRV_FLAG_RESERVED) != 0 {
+            return Err(MarketError::Validation(format!(
+                "Reserved server flag bit set in emergency kit server {}",
+                i
+            )));
+        }
+        let std_write = (flags & KIT_SRV_FLAG_STD_WRITE) != 0;
+        let std_read = (flags & KIT_SRV_FLAG_STD_READ) != 0;
+        let same_origin_read = (flags & KIT_SRV_FLAG_SAME_ORIGIN_READ) != 0;
+        let is_public_slot = (flags & KIT_SRV_FLAG_PUBLIC_SLOT) != 0;
+        if std_read && same_origin_read {
+            return Err(MarketError::Validation(format!(
+                "Conflicting read_url flags in emergency kit server {}",
+                i
+            )));
+        }
+
+        let write_val = read_len_prefixed_utf8(&raw, &mut cursor, "write_url")?;
+        let write_url = if std_write {
+            format!("https://{}/sync.php", write_val)
+        } else {
+            write_val.to_string()
+        };
+        validate_kit_url(&write_url, &format!("kit sync[{}] write_url", i))?;
+
+        let read_url = if std_read {
+            let write_base = write_url
+                .rsplit_once('/')
+                .map(|(b, _)| b)
+                .unwrap_or(write_url.as_str());
+            format!("{}/postbox_data", write_base)
+        } else if same_origin_read {
+            let path = read_len_prefixed_utf8(&raw, &mut cursor, "read_url")?;
+            if !path.starts_with('/') {
+                return Err(MarketError::Validation(format!(
+                    "Same-origin read_url path in kit sync[{}] must start with '/'",
+                    i
+                )));
+            }
+            let origin = url_origin_prefix(&write_url).ok_or_else(|| {
+                MarketError::Validation(format!(
+                    "Cannot derive origin for kit sync[{}] write_url",
+                    i
+                ))
+            })?;
+            format!("{}{}", origin, path)
+        } else {
+            read_len_prefixed_utf8(&raw, &mut cursor, "read_url")?.to_string()
+        };
+        validate_kit_url(&read_url, &format!("kit sync[{}] read_url", i))?;
+
+        let pk_end = cursor + 32;
+        let pk_slice = raw.get(cursor..pk_end).ok_or_else(|| {
+            MarketError::Validation(format!("Truncated drop_pub in emergency kit server {}", i))
+        })?;
+        let mut pk_bytes = [0u8; 32];
+        pk_bytes.copy_from_slice(pk_slice);
+        cursor = pk_end;
+        let vk = ed25519_dalek::VerifyingKey::from_bytes(&pk_bytes).map_err(|_| {
+            MarketError::Validation(format!(
+                "Invalid Ed25519 drop_pub in emergency kit server {}",
+                i
+            ))
+        })?;
+        if vk.is_weak() {
+            return Err(MarketError::Validation(format!(
+                "Weak small-order Ed25519 drop_pub in emergency kit server {}",
+                i
+            )));
+        }
+        let drop_pub = hex::encode(vk.as_bytes());
+
+        sync_descriptors.push(EmergencyKitSyncDescriptor {
+            write_url,
+            read_url,
+            drop_pub,
+            is_public_slot,
+        });
+    }
+
+    if cursor != raw.len() {
+        return Err(MarketError::Validation(format!(
+            "Trailing unexpected bytes in emergency kit payload ({} extra)",
+            raw.len() - cursor
+        )));
+    }
 
     Ok(EmergencyKitData {
         version,
-        entropy_hex,
+        entropy_hex: (*entropy_hex).clone(),
         language_code,
         has_bip39_passphrase,
         sync_descriptors,

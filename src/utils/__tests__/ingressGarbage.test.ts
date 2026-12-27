@@ -113,9 +113,9 @@ describe('AP-3 ingress garbage & boundary hardening', () => {
         expect(parsed?.note).toBe('Brötchen & Café\nDanke!');
     });
 
-    it('rejects oversized >256 KiB humoco://card env payload before atob', () => {
-        const oversizedEnv = 'A'.repeat(256 * 1024 + 1);
-        const parsed = parseCardUri(`humoco://card?env=${oversizedEnv}`);
+    it('rejects oversized >256 KiB humoco://card c payload', () => {
+        const oversizedWire = 'A'.repeat(256 * 1024 + 1);
+        const parsed = parseCardUri(`humoco://card?c=${oversizedWire}`);
         expect(parsed).toBeNull();
     });
 

@@ -735,7 +735,7 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
         maxHops: 2,
         allowInquiries: true,
         published: true,
-        shareUri: "humoco://card/tour_mock_payload",
+        shareUri: "humoco://card?c=hdr.tour_mock_payload.sig~",
         fileWire: "mock_card_wire_data",
         qrSvg: "<svg viewBox='0 0 100 100'><rect width='100' height='100' fill='#0284c7'/></svg>",
         qrIsPartial: false
@@ -1258,7 +1258,7 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
         "export_forward_card": () => ({
             did: MOCK_USER_DID,
             envelopeJson: "{}",
-            shareUri: "humoco://card/alice_payload",
+            shareUri: "humoco://card?c=hdr.alice_payload.sig~",
             qrSvg: null
         }),
         "import_contact_card": () => ({ status: "imported", did: MOCK_CAROL_DID, replaced: false }),
@@ -1450,7 +1450,7 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
         "start_local_peer_session": () => ({
             active: true,
             sessionId: "mock-peer-01",
-            connectUri: "humoco://peer?v=1&addrs=192.168.1.20:47800&epk=00&tok=00&label=Mock",
+            connectUri: "humoco://peer?v=1&addrs=192.168.1.20:47800&epk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&tok=AAAAAAAAAAAAAAAAAAAAAA&label=Mock",
             localIps: ["192.168.1.20"],
             port: 47800,
             expiresAtUnix: 1800000000,
@@ -1586,7 +1586,7 @@ export function getTauriMockInitScript(initialScenario = 'normal') {
             phrase: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
             languageCode: 0,
             hasBip39Passphrase: false,
-            kitUri: "humoco://kit?v=1&ent=00000000000000000000000000000000&lang=0",
+            kitUri: "humoco://kit?v=1&d=AQARIjNEVWZ3iJmqu8zd7v8A",
             qrSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#eee"/></svg>',
             syncUrls: ["https://sync.humoco.org"],
             guardianNames: ["Bob", "Carol", "David"]

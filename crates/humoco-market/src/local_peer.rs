@@ -1,5 +1,7 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use ed25519_dalek::{Signature, SigningKey};
@@ -80,6 +82,7 @@ pub struct ParsedPeerConnectUri {
 }
 
 /// Builds a compact `humoco://peer?...` one-time connect URI for QR or manual copy/paste.
+/// Encodes `host_epk` (32 B -> 43 chars) and `token` (16 B -> 22 chars) as unpadded Base64url.
 pub fn build_peer_connect_uri(
     addrs: &[SocketAddrV4],
     host_epk: &[u8; 32],
@@ -91,15 +94,15 @@ pub fn build_peer_connect_uri(
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let epk_hex = hex::encode(host_epk);
-    let tok_hex = hex::encode(token);
+    let epk_b64 = URL_SAFE_NO_PAD.encode(host_epk);
+    let tok_b64 = URL_SAFE_NO_PAD.encode(token);
     let clean_label = sanitize_peer_label(label);
     let mut url = Url::parse("humoco://peer").expect("static scheme URL is valid");
     url.query_pairs_mut()
         .append_pair("v", "1")
         .append_pair("addrs", &addr_list)
-        .append_pair("epk", &epk_hex)
-        .append_pair("tok", &tok_hex)
+        .append_pair("epk", &epk_b64)
+        .append_pair("tok", &tok_b64)
         .append_pair("label", &clean_label);
     url.to_string()
 }
@@ -195,13 +198,13 @@ pub fn parse_peer_connect_uri_with_options(
         ));
     }
 
-    let host_epk = decode_fixed_hex::<32>(
+    let host_epk = decode_fixed_b64url::<32>(
         epk_raw
             .as_deref()
             .ok_or_else(|| MarketError::Validation("Missing peer epk parameter".to_string()))?,
         "epk",
     )?;
-    let token = decode_fixed_hex::<16>(
+    let token = decode_fixed_b64url::<16>(
         tok_raw
             .as_deref()
             .ok_or_else(|| MarketError::Validation("Missing peer tok parameter".to_string()))?,
@@ -214,6 +217,21 @@ pub fn parse_peer_connect_uri_with_options(
         token,
         label: sanitize_peer_label(label_raw.as_deref().unwrap_or("HuMoCo")),
     })
+}
+
+fn decode_fixed_b64url<const N: usize>(raw: &str, field: &str) -> Result<[u8; N], MarketError> {
+    let bytes = URL_SAFE_NO_PAD.decode(raw.trim().as_bytes()).map_err(|_| {
+        MarketError::Validation(format!("Invalid base64url in peer field '{field}'"))
+    })?;
+    if bytes.len() != N {
+        return Err(MarketError::Validation(format!(
+            "Peer field '{field}' must be {N} bytes (got {})",
+            bytes.len()
+        )));
+    }
+    let mut out = [0u8; N];
+    out.copy_from_slice(&bytes);
+    Ok(out)
 }
 
 pub fn decode_fixed_hex<const N: usize>(raw: &str, field: &str) -> Result<[u8; N], MarketError> {
@@ -525,39 +543,41 @@ mod tests {
             SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 5), 45123),
         ];
         let uri = build_peer_connect_uri(&addrs, &host_epk, &token, "Alice\nPhone");
+        let parsed_url = Url::parse(&uri).unwrap();
+        let qp: std::collections::HashMap<_, _> = parsed_url.query_pairs().into_owned().collect();
+        assert_eq!(
+            qp["epk"].len(),
+            43,
+            "32 B epk must encode as 43-char base64url"
+        );
+        assert_eq!(
+            qp["tok"].len(),
+            22,
+            "16 B tok must encode as 22-char base64url"
+        );
+
         let parsed = parse_peer_connect_uri(&uri).unwrap();
         assert_eq!(parsed.addrs, addrs);
         assert_eq!(parsed.host_epk, host_epk);
         assert_eq!(parsed.token, token);
         assert_eq!(parsed.label, "AlicePhone");
 
-        // Reject public IPv4, loopback, link-local, zero port, and wrong scheme
+        let epk_b64 = URL_SAFE_NO_PAD.encode(host_epk);
+        let tok_b64 = URL_SAFE_NO_PAD.encode(token);
+
+        // Reject public IPv4, loopback, link-local, zero port, wrong scheme, and legacy hex/bad lengths
         for bad_uri in [
+            format!("humoco://peer?v=1&addrs=8.8.8.8:45123&epk={epk_b64}&tok={tok_b64}"),
+            format!("humoco://peer?v=1&addrs=127.0.0.1:45123&epk={epk_b64}&tok={tok_b64}"),
+            format!("humoco://peer?v=1&addrs=169.254.10.2:45123&epk={epk_b64}&tok={tok_b64}"),
+            format!("humoco://peer?v=1&addrs=192.168.1.5:0&epk={epk_b64}&tok={tok_b64}"),
+            format!("https://peer?v=1&addrs=192.168.1.5:45123&epk={epk_b64}&tok={tok_b64}"),
             format!(
-                "humoco://peer?v=1&addrs=8.8.8.8:45123&epk={}&tok={}",
+                "humoco://peer?v=1&addrs=192.168.1.5:45123&epk={}&tok={}",
                 hex::encode(host_epk),
                 hex::encode(token)
             ),
-            format!(
-                "humoco://peer?v=1&addrs=127.0.0.1:45123&epk={}&tok={}",
-                hex::encode(host_epk),
-                hex::encode(token)
-            ),
-            format!(
-                "humoco://peer?v=1&addrs=169.254.10.2:45123&epk={}&tok={}",
-                hex::encode(host_epk),
-                hex::encode(token)
-            ),
-            format!(
-                "humoco://peer?v=1&addrs=192.168.1.5:0&epk={}&tok={}",
-                hex::encode(host_epk),
-                hex::encode(token)
-            ),
-            format!(
-                "https://peer?v=1&addrs=192.168.1.5:45123&epk={}&tok={}",
-                hex::encode(host_epk),
-                hex::encode(token)
-            ),
+            format!("humoco://peer?v=1&addrs=192.168.1.5:45123&epk=short&tok={tok_b64}"),
         ] {
             assert!(matches!(
                 parse_peer_connect_uri(&bad_uri),

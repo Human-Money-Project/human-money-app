@@ -97,6 +97,17 @@ export interface SyncBackupProbeResultDto {
     localCollision: LocalProfileCollisionDto | null;
     resolvedSyncTargets: ResolvedSyncTargetDto[];
     error: string | null;
+    activeRemoteSeal?: boolean;
+}
+
+export interface RestoreProbeProgressDto {
+    stage: 'connecting' | 'downloading_backup' | 'downloading_delta' | 'inspecting' | string;
+    serverIndex: number;
+    serverTotal: number;
+    serverUrl: string;
+    bytesDownloaded: number;
+    totalBytes: number | null;
+    resumed: boolean;
 }
 
 export interface FrontendRestoreReconcileResultDto {

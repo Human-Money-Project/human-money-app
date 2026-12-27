@@ -279,6 +279,7 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                             seedIsValid={flow.seedState.isValid}
                             syncInput={flow.syncInput}
                             isBusy={flow.isBusy}
+                            probeProgress={flow.probeProgress}
                             onSeedChange={flow.handleSeedStateChange}
                             onSyncInputChange={(val) => {
                                 flow.setSyncInput(val);
@@ -298,6 +299,17 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
 
                     {flow.wordsPhase === 'sync_not_found' && (
                         <div className="space-y-5">
+                            {flow.syncProbe?.activeRemoteSeal && (
+                                <AlertBanner
+                                    variant="warning"
+                                    data-testid="active-remote-seal-warning"
+                                >
+                                    {t(
+                                        'backup.activeRemoteSealWarning',
+                                        'Achtung: Auf diesem Postfach ist bereits ein aktives Gerät für diese Benutzer-ID registriert. Wenn du ohne Sicherung startest, wird der Doppelnutzungs-Schutz sofort ausgelöst (eines der beiden Geräte wird gesperrt) – prüfe zuerst deine Postfach-Adresse oder nutze einen Kontakt-Link.',
+                                    )}
+                                </AlertBanner>
+                            )}
                             <AlertBanner
                                 variant="info"
                                 data-testid="sync-not-found-banner"
@@ -313,7 +325,15 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                                     </Button>
                                 }
                             >
-                                {t('backup.syncNotFoundDesc')}
+                                <div className="space-y-1">
+                                    <p>{t('backup.syncNotFoundDesc')}</p>
+                                    <p className="text-[11px] opacity-85">
+                                        {t(
+                                            'backup.syncNotFoundContactLinkHint',
+                                            'Postfach gewechselt? Füge im vorherigen Schritt einfach deinen Kontakt-Link aus dem Chat eines Freundes ein.',
+                                        )}
+                                    </p>
+                                </div>
                             </AlertBanner>
                             {renderDirectOrCollisionWithoutBackup(false)}
                         </div>

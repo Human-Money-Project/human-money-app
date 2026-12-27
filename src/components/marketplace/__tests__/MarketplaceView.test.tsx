@@ -204,7 +204,7 @@ describe('MarketplaceView Component', () => {
     maxHops: 2,
     allowInquiries: true,
     published: true,
-    shareUri: 'humoco://card?env=self',
+    shareUri: 'humoco://card?c=self',
     fileWire: '{"card_jws":"self"}',
     qrSvg: '<svg></svg>',
     qrIsPartial: false,

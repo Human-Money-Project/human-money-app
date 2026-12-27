@@ -34,7 +34,7 @@ describe('QrScannerModal', () => {
 
     it('keeps image QR scanning and clipboard paste available when BarcodeDetector and camera are absent', async () => {
         vi.mocked(readFromClipboard).mockResolvedValue({
-            text: '  humoco://kit?v=1&ent=abcd  ',
+            text: '  humoco://kit?v=1&d=abcd  ',
             error: false,
         });
 
@@ -46,7 +46,7 @@ describe('QrScannerModal', () => {
         fireEvent.click(screen.getByTestId('qr-scanner-paste-btn'));
 
         await waitFor(() => {
-            expect(onScan).toHaveBeenCalledWith('humoco://kit?v=1&ent=abcd');
+            expect(onScan).toHaveBeenCalledWith('humoco://kit?v=1&d=abcd');
             expect(onClose).toHaveBeenCalled();
         });
     });

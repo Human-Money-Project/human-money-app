@@ -4,7 +4,7 @@
  * Supports:
  * - Contact cards: humoco://contact?did=...&name=...
  * - Payment requests: humoco://pay?to=...&amount=...&unit=...&std=...&note=...
- * - Market contact cards: humoco://card?env=...
+ * - Market contact cards: humoco://card?c=<card_wire>[&h=<hops>]
  */
 
 import type { TFunction } from 'i18next';
@@ -97,7 +97,7 @@ const SYNC_URI_REGEX = /(?<![A-Za-z0-9/._-])humoco:\/\/sync\?([^\s<>"'`„“”
 const CELL_URI_REGEX = /(?<![A-Za-z0-9/._-])humoco:\/\/cell\?([^\s<>"'`„“”‚‘’«»‹›#]+)/i;
 
 const TRAILING_PUNCT_REGEX = /[.,;:!?)\]"'>`„“”‚‘’«»‹›]+$/;
-const CONTINUATION_LINE_REGEX = /^[A-Za-z0-9\-_=+&%.:/@]+$/;
+const CONTINUATION_LINE_REGEX = /^[A-Za-z0-9\-_=+&%.:/@~]+$/;
 const GREETING_WORDS = new Set([
   'danke',
   'hallo',
@@ -168,7 +168,8 @@ export function unwrapHumocoUriLines(input: string, schemePrefix: string): strin
 }
 
 export interface ParsedCardUri {
-  envBase64: string;
+  cardWire: string;
+  hops: number;
   envelopeJson?: string;
 }
 
@@ -881,26 +882,6 @@ export function parsePaymentRequest(input: string): ParsedPaymentRequest | null 
   }
 }
 
-function decodeBase64UrlToUtf8(rawBase64: string): string | undefined {
-  if (!rawBase64 || rawBase64.length > MAX_CARD_URI_BASE64_CHARS) {
-    return undefined;
-  }
-  try {
-    const b64 = rawBase64.replace(/-/g, '+').replace(/_/g, '/');
-    const padLen = (4 - (b64.length % 4)) % 4;
-    const padded = b64 + '='.repeat(padLen);
-    const binStr = typeof globalThis.atob === 'function' ? globalThis.atob(padded) : '';
-    if (!binStr) return undefined;
-    const bytes = new Uint8Array(binStr.length);
-    for (let i = 0; i < binStr.length; i++) {
-      bytes[i] = binStr.charCodeAt(i);
-    }
-    return new TextDecoder().decode(bytes);
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Decodes a 32-byte URL-safe base64 string (e.g. `ps` parameter in `humoco://contact`)
  * to its canonical 64-character lowercase hexadecimal representation.
@@ -1025,7 +1006,7 @@ export function extractPeerUri(rawText?: string | null): string | null {
 /**
  * Parses a humoco://card URI from arbitrary text.
  *
- * Extracts humoco://card?env=... and decodes the CardEnvelope JSON if possible.
+ * Extracts direct humoco://card?c=<card_wire>[&h=<hops>] (SD-JWT wire format).
  */
 export function parseCardUri(input: string): ParsedCardUri | null {
   if (!input || typeof input !== 'string') return null;
@@ -1035,15 +1016,30 @@ export function parseCardUri(input: string): ParsedCardUri | null {
   if (!match || !match[1]) return null;
 
   try {
+    // Strip trailing sentence punctuation without ever stripping '~' (SD-JWT separator).
     const searchParams = new URLSearchParams(stripTrailingPunctuation(match[1]));
-    const env = searchParams.get('env')?.trim();
-    if (!env || env.length > MAX_CARD_URI_BASE64_CHARS) return null;
+    const cardWire = searchParams.get('c')?.trim();
+    if (
+      !cardWire ||
+      cardWire.length > MAX_CARD_URI_BASE64_CHARS ||
+      !/^[A-Za-z0-9\-_.~]+$/.test(cardWire)
+    ) {
+      return null;
+    }
 
-    const envelopeJson = decodeBase64UrlToUtf8(env);
+    const hopsRaw = searchParams.get('h')?.trim();
+    let hops = 1;
+    if (hopsRaw !== undefined && hopsRaw !== '') {
+      if (!/^\d+$/.test(hopsRaw)) return null;
+      const parsedHops = Number.parseInt(hopsRaw, 10);
+      if (!Number.isFinite(parsedHops) || parsedHops < 1 || parsedHops > 255) return null;
+      hops = parsedHops;
+    }
 
     return {
-      envBase64: env,
-      envelopeJson,
+      cardWire,
+      hops,
+      envelopeJson: JSON.stringify({ card_wire: cardWire, hops }),
     };
   } catch {
     return null;
@@ -1051,7 +1047,7 @@ export function parseCardUri(input: string): ParsedCardUri | null {
 }
 
 /**
- * Extracts a canonical CardEnvelope payload string (`humoco://card?env=...` or JSON envelope)
+ * Extracts a canonical CardEnvelope payload string (`humoco://card?c=...` or JSON envelope)
  * from raw text, email messages, or file contents.
  */
 export function extractCardPayload(raw: string): string | null {
@@ -1060,8 +1056,10 @@ export function extractCardPayload(raw: string): string | null {
   if (!trimmed) return null;
 
   const parsedCard = parseCardUri(trimmed);
-  if (parsedCard?.envBase64) {
-    return `humoco://card?env=${parsedCard.envBase64}`;
+  if (parsedCard?.cardWire) {
+    return parsedCard.hops === 1
+      ? `humoco://card?c=${parsedCard.cardWire}`
+      : `humoco://card?c=${parsedCard.cardWire}&h=${parsedCard.hops}`;
   }
 
   const firstBrace = trimmed.indexOf('{');
@@ -1106,7 +1104,10 @@ export function parseHumocoInput(raw: string): ParsedHumocoInput | null {
 
   const parsedCardUri = parseCardUri(trimmed);
   if (parsedCardUri) {
-    const payload = `humoco://card?env=${parsedCardUri.envBase64}`;
+    const payload =
+      parsedCardUri.hops === 1
+        ? `humoco://card?c=${parsedCardUri.cardWire}`
+        : `humoco://card?c=${parsedCardUri.cardWire}&h=${parsedCardUri.hops}`;
     return { kind: 'card', card: parsedCardUri, payload };
   }
 
@@ -1122,9 +1123,20 @@ export function parseHumocoInput(raw: string): ParsedHumocoInput | null {
 
   const cardJsonPayload = extractCardPayload(trimmed);
   if (cardJsonPayload && cardJsonPayload.startsWith('{')) {
+    let parsedWire = '';
+    let parsedHops = 1;
+    try {
+      const obj = JSON.parse(cardJsonPayload) as { card_wire?: unknown; hops?: unknown };
+      if (typeof obj.card_wire === 'string') parsedWire = obj.card_wire;
+      if (typeof obj.hops === 'number' && Number.isInteger(obj.hops) && obj.hops >= 1) {
+        parsedHops = obj.hops;
+      }
+    } catch {
+      // keep defaults
+    }
     return {
       kind: 'card',
-      card: { envBase64: '', envelopeJson: cardJsonPayload },
+      card: { cardWire: parsedWire, hops: parsedHops, envelopeJson: cardJsonPayload },
       payload: cardJsonPayload,
     };
   }

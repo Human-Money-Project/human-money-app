@@ -188,6 +188,21 @@ pub struct SyncBackupProbeResultDto {
     pub local_collision: Option<LocalProfileCollisionDto>,
     pub resolved_sync_targets: Vec<ResolvedSyncTargetDto>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub active_remote_seal: bool,
+}
+
+/// Live progress emitted via `humoco://restore-probe-progress` while probing/downloading sync backups.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreProbeProgressDto {
+    pub stage: String, // "connecting" | "downloading_backup" | "downloading_delta" | "inspecting"
+    pub server_index: usize,
+    pub server_total: usize,
+    pub server_url: String,
+    pub bytes_downloaded: u64,
+    pub total_bytes: Option<u64>,
+    pub resumed: bool,
 }
 
 /// Outcome of reconciling a restored wallet against online L2 gateways.

@@ -89,7 +89,7 @@ describe('ExportSigningRequestModal', () => {
     const input = screen.getByPlaceholderText(en['voucher.export.pasteCardPlaceholder']) as HTMLInputElement;
 
     fireEvent.change(input, {
-      target: { value: 'humoco://card?env=eyJ0ZXN0IjoxfQ' },
+      target: { value: 'humoco://card?c=hdr.payload.sig' },
     });
 
     await waitFor(() => {

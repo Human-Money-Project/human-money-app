@@ -1242,4 +1242,46 @@ describe('RestoreBackupView', () => {
             expect(screen.getByTestId('start-social-recovery-btn')).toBeInTheDocument();
         });
     });
+
+    it('shows active remote seal warning banner and plan-B contact-link hint on genuine not_found', async () => {
+        vi.mocked(backupService.probeSyncBackup).mockResolvedValue({
+            status: 'not_found',
+            stagedPath: null,
+            matchedKeyKind: null,
+            sourceUrl: null,
+            inspection: null,
+            userId: 'did:key:z6MkAlice',
+            localCollision: null,
+            resolvedSyncTargets: [
+                {
+                    writeUrl: 'https://postbox.example.org/sync.php',
+                    readUrl: 'https://postbox.example.org/postbox_data',
+                    dropPub: '11'.repeat(32),
+                    registerUrl: null,
+                },
+            ],
+            error: null,
+            activeRemoteSeal: true,
+        });
+
+        render(<RestoreBackupView onRestoreSuccess={onRestoreSuccess} onBack={onBack} />);
+
+        fireEvent.click(screen.getByTestId('choose-words-or-sheet-btn'));
+        fireEvent.change(screen.getByTestId('restore-words-word-0'), {
+            target: { value: VALID_12 },
+        });
+        fireEvent.change(screen.getByTestId('restore-sync-input'), {
+            target: { value: 'https://postbox.example.org' },
+        });
+        await waitFor(() => {
+            expect(screen.getByTestId('words-continue-btn')).not.toBeDisabled();
+        });
+        fireEvent.click(screen.getByTestId('words-continue-btn'));
+
+        await waitFor(() => {
+            expect(screen.getByTestId('active-remote-seal-warning')).toBeInTheDocument();
+            expect(screen.getByTestId('sync-not-found-banner')).toBeInTheDocument();
+        });
+        expect(screen.getByTestId('sync-not-found-banner')).toHaveTextContent(/contact link/i);
+    });
 });

@@ -122,7 +122,7 @@ describe('SeedPhraseInput Component', () => {
         render(<SeedPhraseInput onChange={onChange} allowKitUri idPrefix="test" />);
 
         fireEvent.change(screen.getByTestId('test-word-0'), {
-            target: { value: 'humoco://kit?v=1&ent=abcd&lang=1&pp=1' },
+            target: { value: 'humoco://kit?v=1&d=AQARIjNEVWZ3iJmqu8zd7v8A' },
         });
 
         await waitFor(() => {
@@ -219,7 +219,7 @@ describe('SeedPhraseInput Component', () => {
         render(<SeedPhraseInput onChange={onChange} allowKitUri idPrefix="test" />);
 
         fireEvent.change(screen.getByTestId('test-word-0'), {
-            target: { value: 'humoco://kit?v=1&ent=bad' },
+            target: { value: 'humoco://kit?v=1&d=bad' },
         });
 
         await waitFor(() => {
@@ -245,7 +245,7 @@ describe('SeedPhraseInput Component', () => {
         expect(screen.queryByTestId('seed-scan-kit-qr-btn')).toBeNull();
 
         fireEvent.change(screen.getByTestId('nokit-word-0'), {
-            target: { value: 'humoco://kit?v=1&ent=abcd' },
+            target: { value: 'humoco://kit?v=1&d=AgECAwQFBgcICQoLDA0ODxAA' },
         });
 
         expect(recoveryService.inspectEmergencyKitUri).not.toHaveBeenCalled();

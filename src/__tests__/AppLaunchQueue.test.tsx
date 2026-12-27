@@ -165,7 +165,7 @@ describe('App FIFO launch queue with deferred ack (H9)', () => {
   });
 
   it('dispatches and acks pre-login kit links immediately while logged out', async () => {
-    const kitUri = 'humoco://kit?v=1&ent=abcd&lang=1&pass=0&sync=W10';
+    const kitUri = 'humoco://kit?v=1&d=AQARIjNEVWZ3iJmqu8zd7v8A';
     const acked: string[] = [];
 
     (invoke as Mock).mockImplementation(async (cmd: string, args?: { item?: string }) => {
@@ -265,7 +265,7 @@ describe('App FIFO launch queue with deferred ack (H9)', () => {
   });
 
   it('H11: does not ack card deep links when protectAction is cancelled', async () => {
-    const cardUri = 'humoco://card?env=eyJjYXJkX3dpcmUiOiJhLmIuYyJ9';
+    const cardUri = 'humoco://card?c=a.b.c~';
     const acked: string[] = [];
     mockSessionState.protectAction.mockResolvedValueOnce(undefined);
     mockSessionState.isAuthenticated = true;
@@ -360,7 +360,7 @@ describe('App FIFO launch queue with deferred ack (H9)', () => {
   });
 
   it('routes accepted card URI to marketplace, surfaces rejected_offender feedback, and keeps un-acked on auth cancel', async () => {
-    const cardUri = 'humoco://card?env=eyJjYXJkX3dpcmUiOiJhLmIuYyJ9';
+    const cardUri = 'humoco://card?c=a.b.c~';
     const acked: string[] = [];
 
     (invoke as Mock).mockImplementation(async (cmd: string, args?: { item?: string }) => {
@@ -475,7 +475,7 @@ describe('App FIFO launch queue with deferred ack (H9)', () => {
     first.unmount();
 
     // Authenticated user also stays logged in on humoco://kit deep link
-    const kitUri = 'humoco://kit?v=1&ent=abcd';
+    const kitUri = 'humoco://kit?v=1&d=AQARIjNEVWZ3iJmqu8zd7v8A';
     mockNavigate.mockClear();
     acked.length = 0;
     (invoke as Mock).mockImplementation(async (cmd: string, args?: { item?: string }) => {

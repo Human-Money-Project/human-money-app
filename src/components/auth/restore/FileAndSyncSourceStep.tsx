@@ -12,6 +12,7 @@ import {
 import { Button } from '../../ui/Button';
 import { Input } from '../../ui/Input';
 import { SeedPhraseInput, SeedPhraseValue } from '../SeedPhraseInput';
+import { RestoreProbeProgressDto } from '../../../types';
 import { isAndroidPlatform } from '../../../utils/platform';
 
 export interface WordsAndSyncSourceFormProps {
@@ -20,9 +21,16 @@ export interface WordsAndSyncSourceFormProps {
     seedIsValid: boolean;
     syncInput: string;
     isBusy: boolean;
+    probeProgress?: RestoreProbeProgressDto | null;
     onSeedChange: (value: SeedPhraseValue) => void;
     onSyncInputChange: (value: string) => void;
     onSubmit: (e?: React.FormEvent) => void;
+}
+
+function formatProbeBytes(bytes: number): string {
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+    return `${bytes} B`;
 }
 
 /**
@@ -34,11 +42,40 @@ export const WordsAndSyncSourceForm: React.FC<WordsAndSyncSourceFormProps> = ({
     seedIsValid,
     syncInput,
     isBusy,
+    probeProgress,
     onSeedChange,
     onSyncInputChange,
     onSubmit,
 }) => {
     const { t } = useTranslation();
+
+    const pct =
+        probeProgress?.totalBytes && probeProgress.totalBytes > 0
+            ? Math.min(100, Math.round((probeProgress.bytesDownloaded / probeProgress.totalBytes) * 100))
+            : null;
+    const progressLabel = (() => {
+        if (!probeProgress) return t('profile.backupRestoreFetchingSync');
+        if (probeProgress.stage === 'inspecting') {
+            return t('backup.probeInspecting', 'Backup wird geprüft…');
+        }
+        const serverPrefix =
+            probeProgress.serverTotal > 1
+                ? t('backup.probeServerProgress', 'Postfach {{index}}/{{total}}: ', {
+                      index: probeProgress.serverIndex,
+                      total: probeProgress.serverTotal,
+                  })
+                : '';
+        if (probeProgress.stage === 'connecting') {
+            return `${serverPrefix}${t('backup.probeConnecting', 'Verbinde…')}`;
+        }
+        const bytesLabel = probeProgress.totalBytes
+            ? `${formatProbeBytes(probeProgress.bytesDownloaded)} / ${formatProbeBytes(probeProgress.totalBytes)}`
+            : formatProbeBytes(probeProgress.bytesDownloaded);
+        const resumedSuffix = probeProgress.resumed
+            ? ` (${t('backup.probeResumed', 'fortgesetzt')})`
+            : '';
+        return `${serverPrefix}${t('backup.probeDownloading', 'Lade Sicherung')} (${bytesLabel})${resumedSuffix}`;
+    })();
 
     return (
         <form onSubmit={onSubmit} className="space-y-5">
@@ -72,6 +109,26 @@ export const WordsAndSyncSourceForm: React.FC<WordsAndSyncSourceFormProps> = ({
                 </p>
             </div>
 
+            {isBusy && probeProgress && (
+                <div
+                    data-testid="restore-probe-progress"
+                    className="p-3 bg-slate-50 border border-slate-200 rounded-2xl space-y-2"
+                >
+                    <div className="flex items-center justify-between text-xs font-medium text-theme-secondary">
+                        <span>{progressLabel}</span>
+                        {pct !== null && <span className="font-mono">{pct}%</span>}
+                    </div>
+                    {pct !== null && (
+                        <div className="h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
+                            <div
+                                className="h-full bg-theme-primary transition-all duration-150"
+                                style={{ width: `${pct}%` }}
+                            />
+                        </div>
+                    )}
+                </div>
+            )}
+
             <Button
                 type="submit"
                 variant="primary"
@@ -82,7 +139,7 @@ export const WordsAndSyncSourceForm: React.FC<WordsAndSyncSourceFormProps> = ({
                 {isBusy ? (
                     <>
                         <RefreshCw size={15} className="animate-spin mr-2" />
-                        {t('profile.backupRestoreFetchingSync')}
+                        {progressLabel}
                     </>
                 ) : (
                     <>

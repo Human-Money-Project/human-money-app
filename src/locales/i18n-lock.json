@@ -843,6 +843,16 @@
       "it": "ai-translated"
     }
   },
+  "backup.activeRemoteSealWarning": {
+    "source_text": "Warning: An active device is already registered for this user ID on this postbox. Starting without a backup will immediately trigger duplicate-use protection (locking one of the two devices) — verify your postbox address or try a contact link first.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "backup.addReplyLink": {
     "source_text": "Add approval",
     "status": {
@@ -1935,6 +1945,56 @@
   },
   "backup.pauseSessionButton": {
     "source_text": "Continue later (progress saved)",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "backup.probeConnecting": {
+    "source_text": "Connecting…",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "backup.probeDownloading": {
+    "source_text": "Downloading backup",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "backup.probeInspecting": {
+    "source_text": "Checking backup…",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "backup.probeResumed": {
+    "source_text": "resumed",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "backup.probeServerProgress": {
+    "source_text": "Postbox {{index}}/{{total}}: ",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -3037,6 +3097,16 @@
   },
   "backup.syncInboxNowButton": {
     "source_text": "Sync inbox now",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "backup.syncNotFoundContactLinkHint": {
+    "source_text": "Switched Postbox? Paste your contact link from a friend’s chat in the previous step.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -15706,7 +15776,7 @@
     }
   },
   "marketplace.pasteCardPayloadPlaceholder": {
-    "source_text": "Paste humoco://card?env=... or JSON",
+    "source_text": "Paste humoco://card?c=... or JSON",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",

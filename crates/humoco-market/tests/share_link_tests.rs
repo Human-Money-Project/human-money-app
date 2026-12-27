@@ -94,27 +94,34 @@ fn shared_vectors_reject_invalid_and_excluded_links() {
 #[test]
 fn wrap_rejects_excluded_types_and_select_qr_respects_boundary() {
     assert_eq!(
-        wrap_share_link("humoco://kit?v=1&ent=00112233445566778899aabbccddeeff&lang=1&pass=0&sync=W10"),
+        wrap_share_link("humoco://kit?v=1&d=AQARIjNEVWZ3iJmqu8zd7v8A"),
         None
     );
     assert_eq!(
         wrap_share_link("humoco://peer?v=1&addrs=192.168.1.5:45123"),
         None
     );
-    assert_eq!(wrap_share_link("humoco://card?env=eyJhIjoxfQ"), None);
+    assert_eq!(wrap_share_link("humoco://card?c=hdr.payload.sig~"), None);
     assert_eq!(
-        wrap_share_link("humoco://recovery-reply?v=2&data=DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"),
+        wrap_share_link(
+            "humoco://recovery-reply?v=2&data=DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+        ),
         None
     );
     assert_eq!(
-        wrap_share_link("humoco://recovery-reply?v=1&v=1&data=DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"),
+        wrap_share_link(
+            "humoco://recovery-reply?v=1&v=1&data=DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+        ),
         None
     );
 
     let short_sync = "humoco://sync?url=https%3A%2F%2Fpostfach.example.org";
     let short_web = wrap_share_link(short_sync).unwrap();
     assert!(short_web.len() <= MAX_SCREEN_QR_BYTES);
-    assert_eq!(select_qr_share_uri(short_sync, MAX_SCREEN_QR_BYTES), short_web);
+    assert_eq!(
+        select_qr_share_uri(short_sync, MAX_SCREEN_QR_BYTES),
+        short_web
+    );
     // Exact boundary: limit = web.len() uses web, limit = web.len() - 1 falls back to humoco://
     assert_eq!(select_qr_share_uri(short_sync, short_web.len()), short_web);
     assert_eq!(
@@ -123,6 +130,15 @@ fn wrap_rejects_excluded_types_and_select_qr_respects_boundary() {
     );
 
     // Excluded kit ALWAYS stays humoco:// even when short enough for QR.
-    let kit_uri = "humoco://kit?v=1&ent=00112233445566778899aabbccddeeff&lang=1&pass=0&sync=W10";
+    let kit_uri = "humoco://kit?v=1&d=AQARIjNEVWZ3iJmqu8zd7v8A";
     assert_eq!(select_qr_share_uri(kit_uri, 850), kit_uri);
+}
+
+#[test]
+fn wrapped_sd_jwt_card_uri_preserves_tilde_continuation_lines() {
+    let jws = "eyJhbGciOiJFZERTQSJ9.eyJkaWQiOiJkaWQ6a2V5Ono2TWsifQ.sig";
+    let disc = "WyJzYWx0IiwyLHsiayI6Im5hbWUifV0";
+    let expected = format!("humoco://card?c={jws}~{disc}~");
+    let wrapped = format!("Hallo,\nhumoco://card?c={jws}~\n{disc}~\nDanke!");
+    assert_eq!(normalize_share_link(&wrapped), Some(expected));
 }

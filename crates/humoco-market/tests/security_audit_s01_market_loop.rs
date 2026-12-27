@@ -659,15 +659,11 @@ fn s01_f5_and_q2_stale_future_links_share_mismatch_and_kit_limits() {
         Err(MarketError::Validation(ref msg)) if msg.contains("Mismatched question_ids in entry 1")
     ));
 
-    let oversized_kit = format!(
-        "humoco://kit?v=1&ent={}&lang=1&pass=0&sync={}",
-        "11".repeat(16),
-        "A".repeat(100 * 1024)
-    );
+    let oversized_kit = format!("humoco://kit?v=1&d={}", "A".repeat(100 * 1024));
     let kit_err = parse_emergency_kit_uri(&oversized_kit).unwrap_err();
     assert!(
-        matches!(kit_err, MarketError::PayloadTooLarge(ref msg) if msg.contains("Emergency kit sync field exceeds maximum 98304 bytes")),
-        "expected PayloadTooLarge for oversized kit sync field, got: {:?}",
+        matches!(kit_err, MarketError::PayloadTooLarge(ref msg) if msg.contains("Emergency kit payload exceeds maximum 98304 bytes")),
+        "expected PayloadTooLarge for oversized kit payload, got: {:?}",
         kit_err
     );
 }

@@ -75,8 +75,8 @@
     },
     {
       "name": "legacy_humoco_kit_still_accepted_locally",
-      "input": "humoco://kit?v=1&ent=00112233445566778899aabbccddeeff&lang=1&pass=0&sync=W10",
-      "expected_canonical": "humoco://kit?v=1&ent=00112233445566778899aabbccddeeff&lang=1&pass=0&sync=W10"
+      "input": "humoco://kit?v=1&d=AQARIjNEVWZ3iJmqu8zd7v8A",
+      "expected_canonical": "humoco://kit?v=1&d=AQARIjNEVWZ3iJmqu8zd7v8A"
     }
   ],
   "reject_cases": [

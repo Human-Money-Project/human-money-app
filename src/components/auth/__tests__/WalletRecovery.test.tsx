@@ -159,13 +159,13 @@ describe('WalletRecovery Component', () => {
             <WalletRecovery
                 onRecoverySuccess={mockOnRecoverySuccess}
                 onSwitchToLogin={mockOnSwitchToLogin}
-                initialPayload="humoco://kit?v=1&ent=abcd"
+                initialPayload="humoco://kit?v=1&d=AQARIjNEVWZ3iJmqu8zd7v8A"
             />
         );
 
         await waitFor(() => {
             expect(invoke).toHaveBeenCalledWith('inspect_emergency_kit_uri', {
-                uri: 'humoco://kit?v=1&ent=abcd',
+                uri: 'humoco://kit?v=1&d=AQARIjNEVWZ3iJmqu8zd7v8A',
             });
             expect(screen.getByTestId('detected-kit-banner')).toBeInTheDocument();
         });

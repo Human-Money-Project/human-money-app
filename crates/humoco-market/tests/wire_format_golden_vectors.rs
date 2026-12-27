@@ -25,8 +25,7 @@ use x25519_dalek::StaticSecret;
 const FROZEN_SD_CARD_V1: &str = "eyJhbGciOiJFZERTQSIsInR5cCI6Imh1bW9jby1jYXJkK3NkLWp3dCJ9.eyJfc2QiOlsiLXRVbzdRZHdCWVQwVzF1U0ZWZjRzZyIsIjBMelNQazdWcHNkM3l0Q0syakdkenciLCIwVkRFd1JWTWhOa2RDQV9ZeUxpYzdBIiwiMkJCX1R2QTVHNEppMHdwempPUGIzUSIsIjJlU01vN0lpeXI1SjluUjJtUWdZUUEiLCIzWHpSOWg0ck9xN21DYVVoM0xpenNnIiwiNmpDYXB4NG1uQjBwVVF6S2FVQVVnUSIsIkJkRnhYTi00dmMyN01wTmZ2LS1ST3ciLCJDbmczZWk4Z1F5OEprT3JyLTJoWjR3IiwiRFItVGZnc2doR0tlbkhOSjBCX3RMQSIsIkd3Mm5aLUV0ZDBfMGRJZ1hVeVZzeGciLCJIMTRaZzEycHgwUEJUeFZDZW8wU0l3IiwiSWpCdGFxMmd4R3hYY1dhSDFiZ3dOUSIsIkpmcWphSXQta0t5NVFHRzNqWDl0VUEiLCJLYjdUNkdmZTQyLV9ESnJ0NlZ4YmhRIiwiTVlMa0JiTERRd2lNTmtHNUF4RDdLUSIsIk1qbS1aSFBBYlB2S3JqU28zWE13VmciLCJQbi1tQl83eXFFcVpoaUZoNVVNZ0p3IiwiVURPT2NWb2hLdUNDbjFCQmlGWTdlQSIsIlcySDA3OU9Wa3FKZmJRQXVqaHdZSVEiLCJaRUdNNmYwOEUzWjVyaXFKc3FnbGhnIiwiXzhfcEJKTlgwRHNHdUtXQjJpT0NUQSIsIl9SWTFyblRrZXNMSnczQkpDYmIxRnciLCJiUVBkMzAxMW9OTjNCaS1vd3dzMndRIiwiYlQ4UWk3alh6WHVSUGh4bjZKLUlaUSIsImNaTlp4NjlZaWh0Sm5GLUZwNkcwaVEiLCJlNHFabl8wR1h2emJUZ1FBMm9naWJ3IiwicGhJckxyTEQzZW16ZFk1dVdxVGN5dyIsInE2ck13VTdkR3lJMHZESjdTVXpyZGciLCJ3RGctaExNamMzazBXZW1MTmtCWTJBIiwid0xMUnFETUVnS3lLNERGWkRWRld5USIsIndYc3Bxc0JYM2lFZkpPODYzejBjaVEiXSwiYWRfY291bnQiOjAsImFsbG93X2lucXVpcmllcyI6dHJ1ZSwiZGlkIjoiZGlkOmtleTp6Nk1rbU5MNnhrc2RFSkVOR2s5WjFxcUdzWTVuaktRZGpVMVVoblVFVXZXeVFVVlgiLCJtYXhfaG9wcyI6MywidiI6MTc5NTAwMDAwMCwidmFsaWRfdW50aWwiOjE4OTUwMDAwMDB9.JN1Mjb1o9lzjLvJiFds288T9A6V_LYcOACHr91d49E9xOGasMPBraCrtSwge7z6D20EToeWvUOBBic_7JgIZAA~WyJ1b0dFdFJMNWJzSkd1SGdYbkExaU9BIiwyLHsiayI6Im5hbWUiLCJ2Ijp7ImZpcnN0X25hbWUiOiJBbGljZSJ9fV0~";
 
 const FROZEN_RECOVERY_REQ_V1: &str = "humoco://recovery-req?v=1&pk=AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA&ts=1795000000&name=Alice";
-const FROZEN_EMERGENCY_KIT_V1: &str =
-    "humoco://kit?v=1&ent=0102030405060708090a0b0c0d0e0f10&lang=2&pass=0&sync=W10";
+const FROZEN_EMERGENCY_KIT_V1: &str = "humoco://kit?v=1&d=AgECAwQFBgcICQoLDA0ODxAA";
 
 #[test]
 fn golden_v1_sd_card_recovery_and_kit_vectors_verify() {
@@ -262,8 +261,7 @@ fn reject_future_versions_and_magics_with_unsupported_future_format() {
         }
     );
     assert_eq!(
-        parse_emergency_kit_uri(&FROZEN_EMERGENCY_KIT_V1.replacen("lang=2", "lang=12", 1))
-            .unwrap_err(),
+        parse_emergency_kit_uri("humoco://kit?v=1&d=DAECAwQFBgcICQoLDA0ODxAA").unwrap_err(),
         MarketError::UnsupportedFutureFormat {
             component: "EmergencyKitLanguage".to_string(),
             found: 12,
@@ -483,13 +481,11 @@ fn recovery_and_kit_zero_boundary_and_future_uri_precheck() {
             max_supported: 1,
         }
     );
-    let max_lang_kit =
-        parse_emergency_kit_uri(&FROZEN_EMERGENCY_KIT_V1.replacen("lang=2", "lang=11", 1))
-            .expect("lang=11 boundary must remain supported");
+    let max_lang_kit = parse_emergency_kit_uri("humoco://kit?v=1&d=CwECAwQFBgcICQoLDA0ODxAA")
+        .expect("lang=11 boundary must remain supported");
     assert_eq!(max_lang_kit.language_code, 11);
     assert!(matches!(
-        parse_emergency_kit_uri(&FROZEN_EMERGENCY_KIT_V1.replacen("lang=2", "lang=0", 1))
-            .unwrap_err(),
+        parse_emergency_kit_uri("humoco://kit?v=1&d=AAECAwQFBgcICQoLDA0ODxAA").unwrap_err(),
         MarketError::Validation(_)
     ));
 }

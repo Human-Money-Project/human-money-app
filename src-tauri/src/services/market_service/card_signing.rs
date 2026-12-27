@@ -12,15 +12,21 @@ pub struct ShareArtifacts {
     pub qr_is_partial: bool,
 }
 
+const CARD_SHARE_URI_PREFIX: &str = "humoco://card?c=";
+
 pub(crate) fn build_envelope_share_uri_and_qr(
     envelope: &humoco_market::CardEnvelope,
 ) -> Result<(String, String, Option<String>), FrontendError> {
     let envelope_json = serde_json::to_string(envelope)
         .map_err(|e| FrontendError::from(format!("Failed to serialize CardEnvelope: {}", e)))?;
-    let share_uri = format!(
-        "humoco://card?env={}",
-        human_money_core::crypto::encode_base64(envelope_json.as_bytes())
-    );
+    let share_uri = if envelope.hops == 1 {
+        format!("{}{}", CARD_SHARE_URI_PREFIX, envelope.card_wire)
+    } else {
+        format!(
+            "{}{}&h={}",
+            CARD_SHARE_URI_PREFIX, envelope.card_wire, envelope.hops
+        )
+    };
     let qr_svg = if share_uri.len() <= humoco_market::MAX_SCREEN_QR_BYTES {
         humoco_market::encode_qr_svg(share_uri.as_bytes()).ok()
     } else {
@@ -41,11 +47,13 @@ pub fn build_share_artifacts(
     })?;
     let (_, full_share_uri, _) = build_envelope_share_uri_and_qr(&file_env)?;
 
-    if let Some(qr_wire) = humoco_market::render_wire(
-        card,
-        1,
-        humoco_market::WireFilter::FitBytes(humoco_market::MAX_SCREEN_QR_BYTES),
-    ) {
+    // Account honestly for `humoco://card?c=` prefix BEFORE FitBytes truncation so every
+    // card that passes FitBytes reliably fits MAX_SCREEN_QR_BYTES and renders a QR SVG.
+    let qr_wire_budget =
+        humoco_market::MAX_SCREEN_QR_BYTES.saturating_sub(CARD_SHARE_URI_PREFIX.len());
+    if let Some(qr_wire) =
+        humoco_market::render_wire(card, 1, humoco_market::WireFilter::FitBytes(qr_wire_budget))
+    {
         let qr_env = humoco_market::own_envelope(qr_wire.clone());
         let (_, _, qr_svg) = build_envelope_share_uri_and_qr(&qr_env)?;
         if qr_svg.is_some() {

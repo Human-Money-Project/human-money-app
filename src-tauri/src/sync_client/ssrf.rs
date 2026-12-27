@@ -250,6 +250,23 @@ pub fn create_sync_probe_client() -> reqwest::Client {
         .expect("failed to build SSRF-safe sync probe HTTP client")
 }
 
+/// Download client for potentially large encrypted backups over slow mobile networks:
+/// short connect timeout, per-chunk idle read timeout (keeps active slow streams alive),
+/// and a generous 180s hard ceiling.
+pub fn create_sync_download_client() -> reqwest::Client {
+    apply_platform_tls(reqwest::Client::builder())
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(std::sync::Arc::new(SsrfSafeDnsResolver::new(
+            loopback_sync_allowed(),
+        )))
+        .connect_timeout(std::time::Duration::from_secs(8))
+        .read_timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(180))
+        .build()
+        .expect("failed to build SSRF-safe sync download HTTP client")
+}
+
 /// Canonical `(scheme, lowercase host, effective port)` key for per-origin rate-limit cooldowns.
 pub fn sync_origin_key(url: &str) -> Option<String> {
     let parsed = reqwest::Url::parse(url.trim()).ok()?;

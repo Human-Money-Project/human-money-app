@@ -85,9 +85,7 @@ fn is_trailing_punct(c: char) -> bool {
 fn is_boundary_before_scheme(prefix: &str) -> bool {
     match prefix.chars().next_back() {
         None => true,
-        Some(c) => {
-            !c.is_ascii_alphanumeric() && !matches!(c, '/' | '.' | '_' | '-' | ':')
-        }
+        Some(c) => !c.is_ascii_alphanumeric() && !matches!(c, '/' | '.' | '_' | '-' | ':'),
     }
 }
 
@@ -110,14 +108,16 @@ fn is_wrapped_continuation_line(line: &str, prev_line_len: usize) -> bool {
         c.is_ascii_alphanumeric()
             || matches!(
                 c,
-                '-' | '_' | '=' | '+' | '&' | '%' | '.' | ':' | '/' | '@' | '#'
+                '-' | '_' | '=' | '+' | '&' | '%' | '.' | ':' | '/' | '@' | '#' | '~'
             )
     }) {
         return false;
     }
     if (line.ends_with('!') || line.ends_with('?'))
         && stripped.len() < 32
-        && stripped.chars().all(|c| c.is_ascii_alphabetic() || c == '.')
+        && stripped
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || c == '.')
     {
         return false;
     }
@@ -127,9 +127,7 @@ fn is_wrapped_continuation_line(line: &str, prev_line_len: usize) -> bool {
             return false;
         }
         let mut chars = stripped.chars();
-        let is_capitalized = chars
-            .next()
-            .is_some_and(|first| first.is_ascii_uppercase())
+        let is_capitalized = chars.next().is_some_and(|first| first.is_ascii_uppercase())
             && chars.all(|c| c.is_ascii_lowercase());
         if is_capitalized
             && stripped.len() >= 3
@@ -173,8 +171,20 @@ fn strip_token_end(s: &str) -> &str {
             c.is_whitespace()
                 || matches!(
                     c,
-                    '"' | '\'' | '`' | '<' | '>' | '„' | '“' | '”' | '‚' | '‘' | '’' | '«' | '»'
-                        | '‹' | '›'
+                    '"' | '\''
+                        | '`'
+                        | '<'
+                        | '>'
+                        | '„'
+                        | '“'
+                        | '”'
+                        | '‚'
+                        | '‘'
+                        | '’'
+                        | '«'
+                        | '»'
+                        | '‹'
+                        | '›'
                 )
         })
         .unwrap_or(s.len());
@@ -290,9 +300,7 @@ fn find_humoco_uri(cleaned: &str) -> Option<String> {
             let unwrapped = unwrap_from_index(cleaned, abs);
             let token = strip_token_end(&unwrapped);
             let after_scheme = &token[needle.len()..];
-            let kind_end = after_scheme
-                .find(['?', '#'])
-                .unwrap_or(after_scheme.len());
+            let kind_end = after_scheme.find(['?', '#']).unwrap_or(after_scheme.len());
             let kind = after_scheme[..kind_end].to_ascii_lowercase();
             if ALL_EXTERNAL_HUMOCO_TYPES.contains(&kind.as_str()) {
                 let canonical = if let Some(rest) = after_scheme.get(kind_end..) {

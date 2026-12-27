@@ -43,8 +43,7 @@ pub fn inspect_emergency_kit_uri_impl(
         .sync_descriptors
         .iter()
         .filter(|d| !d.write_url.trim().is_empty())
-        .map(|d| crate::models::FrontendSyncDescriptor::from(d.clone()))
-        .filter_map(|d| serde_json::to_string(&d).ok())
+        .filter_map(|d| serde_json::to_string(d).ok())
         .collect();
 
     Ok(InspectedEmergencyKitDto {
@@ -78,7 +77,7 @@ pub fn export_profile_mnemonic_impl(
             state,
             &mut service,
             Some(&password),
-            Some(humoco_market::MAX_CARD_DROPS),
+            Some(MAX_RECOVERY_SYNC_DESCRIPTORS),
         )?;
         let guardian_names = load_recovery_owner_state(&mut service, Some(&password))?
             .map(|s| s.guardians.into_iter().map(|g| g.display_name).collect())
@@ -98,24 +97,40 @@ pub fn export_profile_mnemonic_impl(
     );
     let entropy_hex = zeroize::Zeroizing::new(hex::encode(entropy_bytes.as_slice()));
 
-    let kit = humoco_market::EmergencyKitData {
-        version: 1,
-        entropy_hex: (*entropy_hex).clone(),
-        language_code: mnemonic_language_to_code(lang),
-        has_bip39_passphrase,
-        sync_descriptors: active_descriptors.clone(),
-    };
-
-    let kit_uri = build_emergency_kit_uri(&kit).map_err(FrontendError::from)?;
-    let qr_svg = encode_qr_svg_print(kit_uri.as_bytes()).ok();
-    let sync_urls = active_descriptors
+    let kit_descriptors: Vec<humoco_market::EmergencyKitSyncDescriptor> = active_descriptors
+        .iter()
+        .map(humoco_market::EmergencyKitSyncDescriptor::from)
+        .collect();
+    let sync_urls: Vec<String> = active_descriptors
         .into_iter()
         .map(|d| d.write_url)
         .collect();
 
+    // Keep all up to 8 URLs in cleartext `sync_urls`; omit >255 B URLs from the compact
+    // binary QR format (u8 length prefix) and trim trailing entries when over MAX_PRINT_QR_BYTES.
+    let mut qr_descriptors: Vec<humoco_market::EmergencyKitSyncDescriptor> = kit_descriptors
+        .into_iter()
+        .filter(|d| d.write_url.len() <= u8::MAX as usize && d.read_url.len() <= u8::MAX as usize)
+        .collect();
+    let (kit_uri, qr_svg) = loop {
+        let candidate_kit = humoco_market::EmergencyKitData {
+            version: 1,
+            entropy_hex: (*entropy_hex).clone(),
+            language_code: mnemonic_language_to_code(lang),
+            has_bip39_passphrase,
+            sync_descriptors: qr_descriptors.clone(),
+        };
+        let uri = build_emergency_kit_uri(&candidate_kit).map_err(FrontendError::from)?;
+        if uri.len() <= humoco_market::MAX_PRINT_QR_BYTES || qr_descriptors.is_empty() {
+            let svg = encode_qr_svg_print(uri.as_bytes()).ok();
+            break (uri, svg);
+        }
+        qr_descriptors.pop();
+    };
+
     Ok(Some(ExportedMnemonicKitDto {
         phrase,
-        language_code: kit.language_code,
+        language_code: mnemonic_language_to_code(lang),
         has_bip39_passphrase,
         kit_uri,
         qr_svg,

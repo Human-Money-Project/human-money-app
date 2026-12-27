@@ -1,4 +1,3 @@
-import { Buffer } from 'node:buffer';
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi, Mock } from 'vitest';
 import { SendView } from '../SendView';
@@ -962,9 +961,6 @@ amount_decimal_places = 4`,
     expect(recipientInput).toHaveValue(contactDid);
 
     const cardDid = 'did:key:z6MkwCardUser22222222222222222222';
-    const cardWirePayload = Buffer.from(JSON.stringify({ did: cardDid }), 'utf8').toString('base64url');
-    const cardB64 = Buffer.from(JSON.stringify({ card_wire: `header.${cardWirePayload}.sig` }), 'utf8')
-      .toString('base64url');
     const prevImpl = (invoke as Mock).getMockImplementation();
     (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
       if (cmd === 'resolve_card_recipient') {
@@ -977,7 +973,7 @@ amount_decimal_places = 4`,
       return prevImpl ? prevImpl(cmd, args) : Promise.resolve(undefined);
     });
     fireEvent.change(recipientInput, {
-      target: { value: `humoco://card?env=${cardB64}` },
+      target: { value: 'humoco://card?c=hdr.payload.sig' },
     });
     await waitFor(() => {
       expect(recipientInput).toHaveValue(cardDid);
@@ -1143,16 +1139,11 @@ amount_decimal_places = 4`,
       return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
     });
 
-    const cardPayloadB64 = Buffer.from(
-      JSON.stringify({ card_wire: 'hdr.payload.sig' }),
-      'utf8',
-    ).toString('base64url');
-
     render(<UiModeProvider initialMode="expert"><SendView /></UiModeProvider>);
     const recipientInput = await screen.findByTestId('recipient-search-input');
 
     fireEvent.change(recipientInput, {
-      target: { value: `humoco://card?env=${cardPayloadB64}` },
+      target: { value: 'humoco://card?c=hdr.payload.sig' },
     });
 
     await waitFor(() => {

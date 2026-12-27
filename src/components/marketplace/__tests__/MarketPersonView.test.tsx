@@ -358,7 +358,7 @@ describe('MarketPersonView Component', () => {
       .mockRejectedValueOnce(new Error('Hop limit reached'))
       .mockResolvedValueOnce({
         envelopeJson: '{"card_jws":"fwd"}',
-        shareUri: 'humoco://card?env=fwd',
+        shareUri: 'humoco://card?c=fwd',
         qrSvg: '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>',
         did: basePerson.did,
       });

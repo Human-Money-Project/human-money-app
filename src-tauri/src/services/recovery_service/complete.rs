@@ -298,6 +298,7 @@ fn collect_recovery_sync_inputs(
             drop_pub: (!d.drop_pub.trim().is_empty()).then_some(d.drop_pub),
             slot_id: d.slot_id.filter(|s| !s.trim().is_empty()),
             register_url: None,
+            is_public_slot: None,
         })
         .collect()
 }

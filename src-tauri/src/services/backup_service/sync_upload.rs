@@ -108,11 +108,8 @@ pub fn compute_backup_status_dto(
         false
     };
 
-    let has_sync_target = is_sync_backup_effective(
-        security_policy,
-        has_own_sync,
-        all_sync_targets_unauthorized,
-    );
+    let has_sync_target =
+        is_sync_backup_effective(security_policy, has_own_sync, all_sync_targets_unauthorized);
     let backup_mode = if has_sync_target {
         "onlinePostbox"
     } else if local_configured {
@@ -169,6 +166,11 @@ pub fn compute_backup_status_dto(
             && lifecycle.last_backup_at.is_some()
             && is_older_than_14_days(&lifecycle.last_backup_at));
 
+    let has_baseline_backup = match backup_mode {
+        "onlinePostbox" => last_sync_backup_at.is_some(),
+        _ => lifecycle.last_backup_at.is_some(),
+    };
+
     let status = if backup_mode == "none" {
         "notConfigured"
     } else if local_current || sync_current || manual_current {
@@ -179,11 +181,9 @@ pub fn compute_backup_status_dto(
         "disconnected"
     } else if is_outdated_14d {
         "outdated"
-    } else if has_unsaved_changes {
+    } else if has_unsaved_changes && has_baseline_backup {
         "pending"
-    } else if (backup_mode == "onlinePostbox" && last_sync_backup_at.is_some())
-        || (backup_mode != "onlinePostbox" && lifecycle.last_backup_at.is_some())
-    {
+    } else if has_baseline_backup {
         "outdated"
     } else {
         "warning"
@@ -531,6 +531,7 @@ pub(crate) enum RemoteBackupFetchOutcome {
         delta_error: String,
         is_base_mismatch: bool,
     },
+    NotFound,
     UnsupportedFutureFormat(String),
     UnreadableLegacyOrCorrupt(String),
     TransientFailure(String),
@@ -556,88 +557,192 @@ fn classify_slot_open_error(
     }
 }
 
-async fn fetch_backup_pair_once(
+pub(crate) async fn fetch_backup_pair_resumable<F>(
     client: &reqwest::Client,
     read_url: &str,
     pubkey_hex: &str,
     master_seed: &[u8; 32],
     expected_etags: Option<(Option<&str>, Option<&str>)>,
-) -> RemoteBackupFetchOutcome {
-    let (base_res, delta_res) = tokio::join!(
-        crate::sync_client::get_slot(client, read_url, pubkey_hex, "backup", None),
-        crate::sync_client::get_slot(client, read_url, pubkey_hex, "backup_delta", None),
-    );
+    seen_base_etags: Option<&std::collections::HashMap<String, Vec<u8>>>,
+    mut on_progress: F,
+) -> (RemoteBackupFetchOutcome, Option<(String, Vec<u8>)>)
+where
+    F: FnMut(&'static str, crate::sync_client::DownloadProgress),
+{
+    let if_none_match_header = seen_base_etags
+        .filter(|m| !m.is_empty())
+        .map(|m| m.keys().cloned().collect::<Vec<_>>().join(", "));
 
-    let base_slot_bytes = match base_res {
-        Ok(crate::sync_client::SlotFetchResult::Modified { bytes, .. }) => bytes,
-        Ok(crate::sync_client::SlotFetchResult::NotFound)
-        | Ok(crate::sync_client::SlotFetchResult::NotModified) => {
-            return RemoteBackupFetchOutcome::TransientFailure(format!(
-                "Remote backup base slot on {} disappeared or returned NotModified unexpectedly",
-                read_url
-            ));
+    let base_res = crate::sync_client::get_slot_resumable(
+        client,
+        read_url,
+        pubkey_hex,
+        "backup",
+        crate::sync_client::MAX_SLOT_BLOB_BODY_BYTES,
+        if_none_match_header.as_deref(),
+        |p| on_progress("downloading_backup", p),
+    )
+    .await;
+
+    let (base_slot_bytes, downloaded_base_entry) = match base_res {
+        Ok(crate::sync_client::DownloadSlotResult::Found { bytes, etag: _ }) => {
+            // Key cross-mirror deduplication strictly by SHA-256 content hash, never opaque
+            // Apache/Nginx ETags (which can collide across fixed-size padded backup buckets).
+            let entry = Some((sha256_hex(&bytes), bytes.clone()));
+            (bytes, entry)
+        }
+        Ok(crate::sync_client::DownloadSlotResult::NotModified { etag }) => {
+            // Re-use cached base bytes strictly by matching ETag (only fall back to sole entry
+            // when exactly one base has been seen; otherwise re-fetch without If-None-Match).
+            let matched = seen_base_etags.and_then(|m| {
+                etag.as_deref()
+                    .and_then(|t| m.get(t))
+                    .or_else(|| (m.len() == 1).then(|| m.values().next()).flatten())
+            });
+            if let Some(cached) = matched {
+                (cached.clone(), None)
+            } else {
+                match crate::sync_client::get_slot_resumable(
+                    client,
+                    read_url,
+                    pubkey_hex,
+                    "backup",
+                    crate::sync_client::MAX_SLOT_BLOB_BODY_BYTES,
+                    None,
+                    |p| on_progress("downloading_backup", p),
+                )
+                .await
+                {
+                    Ok(crate::sync_client::DownloadSlotResult::Found { bytes, etag: _ }) => {
+                        let entry = Some((sha256_hex(&bytes), bytes.clone()));
+                        (bytes, entry)
+                    }
+                    Ok(crate::sync_client::DownloadSlotResult::NotFound) => {
+                        return (RemoteBackupFetchOutcome::NotFound, None);
+                    }
+                    Ok(crate::sync_client::DownloadSlotResult::NotModified { .. }) => {
+                        return (
+                            RemoteBackupFetchOutcome::TransientFailure(format!(
+                                "Unexpected 304 NotModified without If-None-Match on {}",
+                                read_url
+                            )),
+                            None,
+                        );
+                    }
+                    Err(e) => {
+                        return (
+                            RemoteBackupFetchOutcome::TransientFailure(format!(
+                                "Failed to re-fetch backup base from {}: {}",
+                                read_url, e
+                            )),
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+        Ok(crate::sync_client::DownloadSlotResult::NotFound) => {
+            return (RemoteBackupFetchOutcome::NotFound, None);
         }
         Err(e) => {
-            return RemoteBackupFetchOutcome::TransientFailure(format!(
-                "Failed to fetch backup base from {}: {}",
-                read_url, e
-            ));
+            return (
+                RemoteBackupFetchOutcome::TransientFailure(format!(
+                    "Failed to fetch backup base from {}: {}",
+                    read_url, e
+                )),
+                None,
+            );
         }
     };
 
+    let delta_res = crate::sync_client::get_slot_resumable(
+        client,
+        read_url,
+        pubkey_hex,
+        "backup_delta",
+        crate::sync_client::MAX_SLOT_BLOB_BODY_BYTES,
+        None,
+        |p| on_progress("downloading_delta", p),
+    )
+    .await;
+
     let delta_slot_bytes_opt = match delta_res {
-        Ok(crate::sync_client::SlotFetchResult::Modified { bytes, .. }) => Some(bytes),
-        Ok(crate::sync_client::SlotFetchResult::NotFound) => None,
-        Ok(crate::sync_client::SlotFetchResult::NotModified) => {
-            return RemoteBackupFetchOutcome::TransientFailure(format!(
-                "Unexpected NotModified on backup_delta fetch from {}",
-                read_url
-            ));
+        Ok(crate::sync_client::DownloadSlotResult::Found { bytes, .. }) => Some(bytes),
+        Ok(crate::sync_client::DownloadSlotResult::NotFound) => None,
+        Ok(crate::sync_client::DownloadSlotResult::NotModified { .. }) => {
+            return (
+                RemoteBackupFetchOutcome::TransientFailure(format!(
+                    "Unexpected NotModified on backup_delta fetch from {}",
+                    read_url
+                )),
+                downloaded_base_entry,
+            );
         }
         Err(e) => {
-            return RemoteBackupFetchOutcome::TransientFailure(format!(
-                "Failed to fetch backup_delta from {}: {}",
-                read_url, e
-            ));
+            // CRITICAL anti-double-spend invariant: transient delta failure MUST NOT fall back to base!
+            return (
+                RemoteBackupFetchOutcome::TransientFailure(format!(
+                    "Failed to fetch backup_delta from {}: {}",
+                    read_url, e
+                )),
+                downloaded_base_entry,
+            );
         }
     };
 
     if let Some((exp_base_opt, exp_delta_opt)) = expected_etags {
         let actual_base_sha = sha256_hex(&base_slot_bytes);
         if exp_base_opt != Some(actual_base_sha.as_str()) {
-            return RemoteBackupFetchOutcome::TransientFailure(format!(
-                "Remote backup base ETag drifted during GET on {}",
-                read_url
-            ));
+            return (
+                RemoteBackupFetchOutcome::TransientFailure(format!(
+                    "Remote backup base ETag drifted during GET on {}",
+                    read_url
+                )),
+                downloaded_base_entry,
+            );
         }
         let actual_delta_sha = delta_slot_bytes_opt.as_deref().map(sha256_hex);
         if exp_delta_opt != actual_delta_sha.as_deref() {
-            return RemoteBackupFetchOutcome::TransientFailure(format!(
-                "Remote backup_delta ETag drifted during GET on {}",
-                read_url
-            ));
+            return (
+                RemoteBackupFetchOutcome::TransientFailure(format!(
+                    "Remote backup_delta ETag drifted during GET on {}",
+                    read_url
+                )),
+                downloaded_base_entry,
+            );
         }
     }
 
     let unpadded_base =
         match humoco_market::open_backup_slot_bytes(&base_slot_bytes, master_seed, "backup") {
             Ok(bytes) => bytes,
-            Err(e) => return classify_slot_open_error(e, "backup slot"),
+            Err(e) => {
+                return (
+                    classify_slot_open_error(e, "backup slot"),
+                    downloaded_base_entry,
+                )
+            }
         };
     let mut base_container = match parse_portable_backup_container(&unpadded_base) {
         Ok(c) => c,
         Err(e) => {
-            return RemoteBackupFetchOutcome::UnreadableLegacyOrCorrupt(format!(
-                "Unreadable backup container on {}: {}",
-                read_url, e.message
-            ));
+            return (
+                RemoteBackupFetchOutcome::UnreadableLegacyOrCorrupt(format!(
+                    "Unreadable backup container on {}: {}",
+                    read_url, e.message
+                )),
+                downloaded_base_entry,
+            );
         }
     };
     if human_money_core::hex::decode(&base_container.manifest_hex).is_err() {
-        return RemoteBackupFetchOutcome::UnreadableLegacyOrCorrupt(format!(
-            "Invalid backup manifest hex on {}",
-            read_url
-        ));
+        return (
+            RemoteBackupFetchOutcome::UnreadableLegacyOrCorrupt(format!(
+                "Invalid backup manifest hex on {}",
+                read_url
+            )),
+            downloaded_base_entry,
+        );
     }
 
     if let Some(delta_slot_bytes) = delta_slot_bytes_opt {
@@ -648,44 +753,79 @@ async fn fetch_backup_pair_once(
         ) {
             Ok(bytes) => bytes,
             Err(e @ humoco_market::MarketError::UnsupportedFutureFormat { .. }) => {
-                return classify_slot_open_error(e, "backup_delta slot");
+                return (
+                    classify_slot_open_error(e, "backup_delta slot"),
+                    downloaded_base_entry,
+                );
             }
             Err(e) => {
-                return RemoteBackupFetchOutcome::BaseReadyWithUnreadableDelta {
-                    base: base_container,
-                    delta_error: format!("Failed to open backup_delta slot: {}", e),
-                    is_base_mismatch: false,
-                };
+                return (
+                    RemoteBackupFetchOutcome::BaseReadyWithUnreadableDelta {
+                        base: base_container,
+                        delta_error: format!("Failed to open backup_delta slot: {}", e),
+                        is_base_mismatch: false,
+                    },
+                    downloaded_base_entry,
+                );
             }
         };
         let delta_container: BackupDeltaContainer = match serde_json::from_slice(&unpadded_delta) {
             Ok(d) => d,
             Err(e) => {
-                return RemoteBackupFetchOutcome::BaseReadyWithUnreadableDelta {
-                    base: base_container,
-                    delta_error: format!(
-                        "Unreadable backup_delta container on {}: {}",
-                        read_url, e
-                    ),
-                    is_base_mismatch: false,
-                };
+                return (
+                    RemoteBackupFetchOutcome::BaseReadyWithUnreadableDelta {
+                        base: base_container,
+                        delta_error: format!(
+                            "Unreadable backup_delta container on {}: {}",
+                            read_url, e
+                        ),
+                        is_base_mismatch: false,
+                    },
+                    downloaded_base_entry,
+                );
             }
         };
         if let Err(e) =
             merge_backup_delta_into_base_classified(&mut base_container, &delta_container)
         {
-            return RemoteBackupFetchOutcome::BaseReadyWithUnreadableDelta {
-                base: base_container,
-                delta_error: format!(
-                    "Failed to merge backup_delta on {}: {}",
-                    read_url, e.message
-                ),
-                is_base_mismatch: e.is_base_mismatch,
-            };
+            return (
+                RemoteBackupFetchOutcome::BaseReadyWithUnreadableDelta {
+                    base: base_container,
+                    delta_error: format!(
+                        "Failed to merge backup_delta on {}: {}",
+                        read_url, e.message
+                    ),
+                    is_base_mismatch: e.is_base_mismatch,
+                },
+                downloaded_base_entry,
+            );
         }
     }
 
-    RemoteBackupFetchOutcome::Ready(base_container)
+    (
+        RemoteBackupFetchOutcome::Ready(base_container),
+        downloaded_base_entry,
+    )
+}
+
+async fn fetch_backup_pair_once(
+    client: &reqwest::Client,
+    read_url: &str,
+    pubkey_hex: &str,
+    master_seed: &[u8; 32],
+    expected_etags: Option<(Option<&str>, Option<&str>)>,
+) -> RemoteBackupFetchOutcome {
+    fetch_backup_pair_resumable(
+        client,
+        read_url,
+        pubkey_hex,
+        master_seed,
+        expected_etags,
+        None,
+        |_, _| {},
+    )
+    .await
+    .0
 }
 
 pub(crate) async fn fetch_and_merge_backup_slot_strict(
@@ -1335,6 +1475,14 @@ async fn inspect_remote_mirrors_for_anomalies(
                     ));
                     continue;
                 }
+                RemoteBackupFetchOutcome::NotFound => {
+                    skip_urls.insert(target.norm_write_url.clone());
+                    errors.push(format!(
+                        "Inspection skipped for {}: remote backup base disappeared unexpectedly",
+                        target.desc.write_url
+                    ));
+                    continue;
+                }
                 RemoteBackupFetchOutcome::TransientFailure(msg) => {
                     skip_urls.insert(target.norm_write_url.clone());
                     errors.push(format!(
@@ -1364,32 +1512,44 @@ async fn inspect_remote_mirrors_for_anomalies(
                 continue;
             };
 
-            let (report, classification, inspect_err) = state.with_session_required(
-                session,
-                "Active wallet session changed during backup inspection",
-                |service| {
-                    let report = match service
-                        .inspect_mnemonic_backup_with_unlocked_identity(&manifest_bytes, pw)
-                    {
-                        Ok(r) => r,
-                        Err(err) => return Ok((None, None, Some(err))),
-                    };
-                    let cls = match report.sync_state {
-                        Some(human_money_core::SealSyncState::RemoteIsNewer)
-                        | Some(human_money_core::SealSyncState::ForkDetected) => Some(
-                            service
-                                .classify_remote_seal_chain(
-                                    &report.manifest.seal,
-                                    &report.manifest.seal_chain,
-                                    pw,
-                                )
-                                .map_err(FrontendError::from)?,
-                        ),
-                        _ => None,
-                    };
-                    Ok((Some(report), cls, None))
-                },
-            )?;
+            let (report, classification, local_seed_recovery_info, inspect_err) = state
+                .with_session_required(
+                    session,
+                    "Active wallet session changed during backup inspection",
+                    |service| {
+                        let report = match service
+                            .inspect_mnemonic_backup_with_unlocked_identity(&manifest_bytes, pw)
+                        {
+                            Ok(r) => r,
+                            Err(err) => return Ok((None, None, None, Some(err))),
+                        };
+                        let local_is_seed_recovery = service
+                            .is_current_epoch_seed_recovery(pw)
+                            .map_err(FrontendError::from)?;
+                        let local_instance_id = service
+                            .with_wallet_and_identity(|w, _id| w.local_instance_id.clone())
+                            .map_err(FrontendError::from)?;
+                        let cls = match report.sync_state {
+                            Some(human_money_core::SealSyncState::RemoteIsNewer)
+                            | Some(human_money_core::SealSyncState::ForkDetected) => Some(
+                                service
+                                    .classify_remote_seal_chain(
+                                        &report.manifest.seal,
+                                        &report.manifest.seal_chain,
+                                        pw,
+                                    )
+                                    .map_err(FrontendError::from)?,
+                            ),
+                            _ => None,
+                        };
+                        Ok((
+                            Some(report),
+                            cls,
+                            Some((local_is_seed_recovery, local_instance_id)),
+                            None,
+                        ))
+                    },
+                )?;
             if let Some(err) = inspect_err {
                 skip_urls.insert(target.norm_write_url.clone());
                 errors.push(format!(
@@ -1399,6 +1559,62 @@ async fn inspect_remote_mirrors_for_anomalies(
                 continue;
             }
             let report = report.expect("report present when inspect_err is None");
+
+            // CRITICAL data-loss guard (checked BEFORE LocalIsNewer/classification!):
+            // A freshly seed-recovered empty wallet (Epoch 1) that has NEVER uploaded to any
+            // mirror must NEVER silently overwrite a valid remote backup from another device
+            // (e.g. Device A's Epoch-0 backup).
+            if let Some((true, ref local_instance_id)) = local_seed_recovery_info {
+                if mirror_opt.is_none()
+                    && report.manifest.seal.payload.instance_id != *local_instance_id
+                {
+                    let has_signed_ack_proof = mirror_opt
+                        .as_ref()
+                        .and_then(|m| m.last_slot_ack.as_ref())
+                        .is_some();
+                    let stale_cls =
+                        human_money_core::models::seal::RemoteSealClassification::StaleLocalBackup {
+                            remote_epoch: report.manifest.seal.payload.epoch,
+                            remote_tx_nonce: report.manifest.seal.payload.tx_nonce,
+                        };
+                    let _locked_down =
+                        crate::services::seal_sync::apply_remote_seal_classification(
+                            state,
+                            app,
+                            session,
+                            pw,
+                            &stale_cls,
+                            &target.desc.write_url,
+                            Some(report.manifest.seal.payload.epoch),
+                            Some(report.manifest.seal.payload.tx_nonce),
+                            preflight_epoch,
+                            preflight_tx_nonce,
+                            has_signed_ack_proof,
+                        )?;
+                    let err_msg = format!(
+                        "SEED_RECOVERY_EXISTING_BACKUP_GUARD: Existing valid backup (epoch {}, nonce {}) found on {} — refusing to overwrite with empty seed-recovered wallet",
+                        report.manifest.seal.payload.epoch,
+                        report.manifest.seal.payload.tx_nonce,
+                        target.desc.write_url
+                    );
+                    return Ok(MirrorInspectionOutcome {
+                        errors,
+                        skip_urls,
+                        force_base_urls,
+                        mirror_anomalies,
+                        pending_sync_alert,
+                        early_abort: Some(FrontendBackupSyncResult {
+                            uploaded_to: 0,
+                            authorized_targets: authorized_targets.len(),
+                            padded_bytes: 0,
+                            timestamp: None,
+                            errors: vec![err_msg],
+                            retry_after_secs: None,
+                            skipped_wifi_only: false,
+                        }),
+                    });
+                }
+            }
             if let Some(cls) = classification {
                 match cls {
                     human_money_core::models::seal::RemoteSealClassification::Synchronized
@@ -2999,7 +3215,8 @@ mod tests {
 
         // Positive baseline: auto_sync_enabled && sync_backup_enabled -> onlinePostbox / ok
         assert!(is_sync_backup_effective(&policy, false, false));
-        let dto_on = compute_backup_status_dto(&policy, &lifecycle, false, false, false, None, None);
+        let dto_on =
+            compute_backup_status_dto(&policy, &lifecycle, false, false, false, None, None);
         assert_eq!(dto_on.backup_mode, "onlinePostbox");
         assert_eq!(dto_on.status, "ok");
 

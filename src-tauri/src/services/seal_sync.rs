@@ -244,6 +244,7 @@ struct SealSyncPrep {
     local_epoch: u32,
     local_tx_nonce: u64,
     local_instance_id: String,
+    local_is_seed_recovery: bool,
     sync_backup_enabled: bool,
     my_ed_sk: ed25519_dalek::SigningKey,
     master_seed: zeroize::Zeroizing<[u8; 32]>,
@@ -285,6 +286,9 @@ fn load_seal_sync_prep(
                     (id.signing_key.clone(), w.local_instance_id.clone())
                 })
                 .map_err(FrontendError::from)?;
+            let local_is_seed_recovery = service
+                .is_current_epoch_seed_recovery(pw)
+                .map_err(FrontendError::from)?;
             let master_seed = zeroize::Zeroizing::new(my_ed_sk.to_bytes());
             let mut stored_state: StoredSealSyncState =
                 load_store_or_default(service, STORE_SEAL_SYNC_STATE, pw)
@@ -317,6 +321,7 @@ fn load_seal_sync_prep(
                 local_epoch,
                 local_tx_nonce,
                 local_instance_id,
+                local_is_seed_recovery,
                 sync_backup_enabled: security_policy.sync_backup_enabled,
                 my_ed_sk,
                 master_seed,
@@ -431,7 +436,15 @@ async fn fetch_and_inspect_remote_seal(
     prep: &SealSyncPrep,
     existing_mirror: Option<&crate::state::SealMirrorState>,
     has_signed_ack_proof: bool,
-) -> Result<(Option<RemoteSealClassification>, Option<String>, bool), FrontendError> {
+) -> Result<
+    (
+        Option<RemoteSealClassification>,
+        Option<String>,
+        Option<(u32, u64)>,
+        bool,
+    ),
+    FrontendError,
+> {
     let fetch = match get_slot_bounded(
         client,
         &desc.read_url,
@@ -459,9 +472,14 @@ async fn fetch_and_inspect_remote_seal(
             let content_etag = crate::sync_client::slot_content_etag(&bytes);
             (bytes, Some(content_etag))
         }
-        SlotFetchResult::NotFound => return Ok((None, None, false)),
+        SlotFetchResult::NotFound => return Ok((None, None, None, false)),
         SlotFetchResult::NotModified => {
-            return Ok((Some(RemoteSealClassification::Synchronized), None, false))
+            return Ok((
+                Some(RemoteSealClassification::Synchronized),
+                None,
+                None,
+                false,
+            ))
         }
     };
 
@@ -531,7 +549,11 @@ async fn fetch_and_inspect_remote_seal(
         has_signed_ack_proof,
     )?;
 
-    Ok((Some(classification), etag, locked_down))
+    let remote_coords = (
+        report.remote_seal.payload.epoch,
+        report.remote_seal.payload.tx_nonce,
+    );
+    Ok((Some(classification), etag, Some(remote_coords), locked_down))
 }
 
 /// Polls and updates the lightweight `16 KiB` Postbox `seal` channel independently of
@@ -542,6 +564,7 @@ pub(crate) async fn poll_and_sync_seal_impl(
     password: Option<String>,
     force_upload: bool,
 ) -> Result<SealSyncPassResult, FrontendError> {
+    let _seal_guard = state.seal_op_lock.lock().await;
     let (session, resolved_pw) =
         state.authorize_and_begin_session_secret(RequiredAccess::Unlocked, password.as_deref())?;
     let pw = resolved_pw.as_deref().map(String::as_str);
@@ -642,6 +665,7 @@ pub(crate) async fn poll_and_sync_seal_impl(
                     .is_none());
 
         let mut inspected_classification: Option<RemoteSealClassification> = None;
+        let mut remote_seal_coords: Option<(u32, u64)> = None;
         let mut effective_etag = remote_etag.clone();
         if needs_get {
             match fetch_and_inspect_remote_seal(
@@ -659,7 +683,7 @@ pub(crate) async fn poll_and_sync_seal_impl(
             )
             .await
             {
-                Ok((cls, fetched_etag, locked_down)) => {
+                Ok((cls, fetched_etag, coords, locked_down)) => {
                     if locked_down {
                         result.locked_down = true;
                         return Ok(result);
@@ -671,6 +695,7 @@ pub(crate) async fn poll_and_sync_seal_impl(
                         effective_etag = Some(fe);
                     }
                     inspected_classification = cls;
+                    remote_seal_coords = coords;
                 }
                 Err(err) => {
                     result.errors.push(err.message);
@@ -698,6 +723,50 @@ pub(crate) async fn poll_and_sync_seal_impl(
                 continue;
             }
             _ => {}
+        }
+
+        // Protect Device A's Epoch-0 seal during initial SeedOnlyRecovery when a remote backup
+        // exists on this mirror: never overwrite the seal before the user can restore that backup.
+        if prep.local_is_seed_recovery
+            && existing_mirror.is_none()
+            && matches!(
+                inspected_classification,
+                Some(RemoteSealClassification::LocalIsNewer)
+            )
+        {
+            match head_slot_capability(&probe_client, &desc.write_url, &cap_pubkey, "backup").await
+            {
+                Ok(backup_cap) if backup_cap.slot_etag.is_some() => {
+                    let (remote_epoch, remote_tx_nonce) = remote_seal_coords.unwrap_or((0, 0));
+                    let stale_cls = RemoteSealClassification::StaleLocalBackup {
+                        remote_epoch,
+                        remote_tx_nonce,
+                    };
+                    let _ = apply_remote_seal_classification(
+                        state,
+                        app,
+                        &session,
+                        pw,
+                        &stale_cls,
+                        &norm_write,
+                        Some(remote_epoch),
+                        Some(remote_tx_nonce),
+                        prep.local_epoch,
+                        prep.local_tx_nonce,
+                        has_signed_ack,
+                    )?;
+                    result.stale_backup_detected = true;
+                    continue;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    result.errors.push(format!(
+                        "HEAD backup pre-check failed on {}: {}",
+                        desc.write_url, err
+                    ));
+                    continue;
+                }
+            }
         }
 
         let hash_differs = existing_mirror
@@ -785,7 +854,7 @@ pub(crate) async fn poll_and_sync_seal_impl(
                 )
                 .await
                 {
-                    Ok((cls, fetched_etag, locked_down)) => {
+                    Ok((cls, fetched_etag, _remote_coords, locked_down)) => {
                         if locked_down {
                             result.locked_down = true;
                             return Ok(result);
@@ -916,8 +985,18 @@ mod tests {
                     let (status_line, extra_headers, resp_body) = match method.as_str() {
                         "HEAD" => {
                             let guard = st.lock().unwrap();
-                            let mut hdrs = "X-Drop-Authorized: true\r\nX-Channel-Max-Bytes: 16384\r\nX-Channel-TTL-Days: 365\r\n".to_string();
-                            if let Some(ref etag) = guard.seal_etag {
+                            let is_backup_head =
+                                headers.get("x-channel").is_some_and(|v| v == "backup");
+                            let max_bytes = if is_backup_head { 262144 } else { 16384 };
+                            let mut hdrs = format!(
+                                "X-Drop-Authorized: true\r\nX-Channel-Max-Bytes: {max_bytes}\r\nX-Channel-TTL-Days: 365\r\n"
+                            );
+                            if is_backup_head {
+                                if let Some(ref b_blob) = guard.backup_blob {
+                                    let b_etag = crate::sync_client::slot_content_etag(b_blob);
+                                    hdrs.push_str(&format!("ETag: \"{b_etag}\"\r\n"));
+                                }
+                            } else if let Some(ref etag) = guard.seal_etag {
                                 hdrs.push_str(&format!("ETag: \"{etag}\"\r\n"));
                             }
                             ("200 OK", hdrs, Vec::new())
@@ -1494,6 +1573,76 @@ mod tests {
             "Device B must replace the old epoch 0 seal with its epoch 1 seed-recovery seal"
         );
         assert!(state_b.lock_service().unwrap().is_wallet_unlocked());
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn seed_recovery_device_b_does_not_overwrite_epoch_0_seal_when_remote_backup_exists() {
+        let dir_a = TempDirGuard(crate::test_support::temp_test_dir("seal_seed_bkp_a"));
+        let dir_b = TempDirGuard(crate::test_support::temp_test_dir("seal_seed_bkp_b"));
+        let pw = "pw-seal-seed-bkp";
+        let postbox_state = Arc::new(StdMutex::new(MockPostboxState::default()));
+        let drop_pub = hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[0x49u8; 32])
+                .verifying_key()
+                .to_bytes(),
+        );
+        let (desc, srv) = spawn_mock_seal_postbox(Arc::clone(&postbox_state), drop_pub).await;
+
+        let (state_a, _folder_a) =
+            setup_profile_with_seal_target(&dir_a.0, pw, &desc, false, false);
+        let pass_a = poll_and_sync_seal_impl(&state_a, None, Some(pw.to_string()), true)
+            .await
+            .unwrap();
+        assert_eq!(pass_a.uploaded_to, 1);
+        let orig_seal_blob = postbox_state.lock().unwrap().seal_blob.clone().unwrap();
+        postbox_state.lock().unwrap().backup_blob = Some(vec![0xAB; 64]);
+
+        let mut svc_b = human_money_core::app_service::AppService::new(&dir_b.0).unwrap();
+        svc_b
+            .create_profile(
+                "Alice-SeedB-Bkp",
+                crate::test_support::ALICE_PHRASE,
+                None,
+                pw,
+                human_money_core::MnemonicLanguage::English,
+                "seed-device-b-bkp".to_string(),
+                false,
+                human_money_core::models::seal::ProfileCreationOrigin::SeedOnlyRecovery,
+            )
+            .unwrap();
+        svc_b.unlock_session(pw, 600).unwrap();
+        let state_b = crate::test_support::create_test_state(svc_b);
+        {
+            let mut s = state_b.lock_service().unwrap();
+            let mut policy = state_b
+                .get_or_load_security_policy(&mut s, Some(pw))
+                .unwrap();
+            policy.sync_backup_enabled = false;
+            let mut fe_desc = crate::models::FrontendSyncDescriptor::from(desc.clone());
+            fe_desc.status = "active".to_string();
+            policy.market_selected_syncs.push(fe_desc);
+            state_b
+                .save_security_policy(&mut s, policy, Some(pw))
+                .unwrap();
+        }
+
+        let pass_b = poll_and_sync_seal_impl(&state_b, None, Some(pw.to_string()), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            pass_b.uploaded_to, 0,
+            "SeedOnlyRecovery must NOT overwrite Device A's Epoch-0 seal when a remote backup exists"
+        );
+        assert!(
+            pass_b.stale_backup_detected,
+            "SeedOnlyRecovery must surface stale_backup_detected when remote backup exists"
+        );
+        assert_eq!(
+            postbox_state.lock().unwrap().seal_blob.as_deref(),
+            Some(orig_seal_blob.as_slice()),
+            "Device A's remote seal must stay bit-for-bit untouched"
+        );
         srv.abort();
     }
 

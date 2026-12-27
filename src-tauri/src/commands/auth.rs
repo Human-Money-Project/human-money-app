@@ -247,12 +247,14 @@ pub async fn create_profile(
         }
     }
 
+    let seed_recovery_mode = is_seed_recovery.unwrap_or(false);
+    let mut configured_any_sync_target = false;
     if let Some(targets) = initial_sync_targets {
         for target in targets {
             if !state.is_generation_current(session.generation) {
                 break;
             }
-            let _ = crate::services::sync_engine::save_public_sync_impl(
+            if crate::services::sync_engine::save_public_sync_impl(
                 target.write_url,
                 target.read_url,
                 target.drop_pub,
@@ -261,7 +263,34 @@ pub async fn create_profile(
                 Some(password.clone()),
                 &state,
             )
+            .await
+            .is_ok()
+            {
+                configured_any_sync_target = true;
+            }
+        }
+    }
+
+    if configured_any_sync_target && state.is_generation_current(session.generation) {
+        if seed_recovery_mode {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(6),
+                crate::services::seal_sync::poll_and_sync_seal_impl(
+                    &state,
+                    Some(&app),
+                    Some(password.clone()),
+                    true,
+                ),
+            )
             .await;
+        }
+        if state.is_generation_current(session.generation) {
+            state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+                seal: true,
+                seal_net_immediate: true,
+                sync_backup: true,
+                ..Default::default()
+            });
         }
     }
 
@@ -590,7 +619,10 @@ pub fn logout_impl(state: &AppState) {
 }
 
 #[tauri::command]
-pub async fn logout(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result<(), FrontendError> {
+pub async fn logout(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), FrontendError> {
     crate::services::sync_coordinator::flush_critical_backup_best_effort(
         &app,
         std::time::Duration::from_secs(2),

@@ -92,11 +92,9 @@ describe('share_link cross-layer parity (TS ↔ Rust ↔ hmon.me)', () => {
   });
 
   it('enforces excluded wrap types and exact QR fallback boundary', () => {
-    expect(
-      wrapShareLink('humoco://kit?v=1&ent=00112233445566778899aabbccddeeff&lang=1&pass=0&sync=W10'),
-    ).toBeNull();
+    expect(wrapShareLink('humoco://kit?v=1&d=AQARIjNEVWZ3iJmqu8zd7v8A')).toBeNull();
     expect(wrapShareLink('humoco://peer?v=1&addrs=192.168.1.5:45123')).toBeNull();
-    expect(wrapShareLink('humoco://card?env=eyJhIjoxfQ')).toBeNull();
+    expect(wrapShareLink('humoco://card?c=hdr.payload.sig~')).toBeNull();
     expect(
       wrapShareLink('humoco://recovery-reply?v=1&v=1&data=DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD'),
     ).toBeNull();
@@ -108,7 +106,7 @@ describe('share_link cross-layer parity (TS ↔ Rust ↔ hmon.me)', () => {
     expect(selectQrShareUri(syncUri, webUri.length)).toBe(webUri);
     expect(selectQrShareUri(syncUri, webUri.length - 1)).toBe(syncUri);
 
-    const kitUri = 'humoco://kit?v=1&ent=00112233445566778899aabbccddeeff&lang=1&pass=0&sync=W10';
+    const kitUri = 'humoco://kit?v=1&d=AQARIjNEVWZ3iJmqu8zd7v8A';
     expect(selectQrShareUri(kitUri, 850)).toBe(kitUri);
   });
 });

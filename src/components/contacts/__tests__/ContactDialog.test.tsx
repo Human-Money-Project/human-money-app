@@ -391,7 +391,7 @@ describe('ContactDialog Component', () => {
     const saveBtn = screen.getByRole('button', { name: /contacts\.saveContact|Kontakt speichern|Save Contact/i });
 
     fireEvent.change(didInput, {
-      target: { value: 'humoco://card?env=eyJ0ZXN0IjoxfQ' },
+      target: { value: 'humoco://card?c=hdr.payload.sig' },
     });
 
     await waitFor(() => {
@@ -712,7 +712,7 @@ describe('ContactDialog Component', () => {
 
     const didInput = screen.getByTestId('contact-did-input');
     fireEvent.change(didInput, {
-      target: { value: 'humoco://card?env=eyJ0ZXN0IjoxfQ' },
+      target: { value: 'humoco://card?c=hdr.payload.sig' },
     });
 
     await waitFor(() => {

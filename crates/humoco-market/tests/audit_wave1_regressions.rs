@@ -410,16 +410,24 @@ fn test_f8_and_f9_uri_boundaries_loopback_host_decode_cap_and_kit_limits() {
 
     let mut kit_too_many_syncs = kit_ok;
     kit_too_many_syncs.sync_descriptors = (0..9)
-        .map(|i| DropDescriptor {
+        .map(|i| humoco_market::EmergencyKitSyncDescriptor {
             write_url: format!("https://s{}.example/sync.php", i),
-            read_url: format!("https://s{}.example/read.php", i),
-            slot_id: None,
-            drop_pub: format!("pub_{}", i),
+            read_url: format!("https://s{}.example/postbox_data", i),
+            drop_pub: hex::encode(
+                ed25519_dalek::SigningKey::from_bytes(&[i as u8 + 1; 32])
+                    .verifying_key()
+                    .as_bytes(),
+            ),
+            is_public_slot: false,
         })
         .collect();
-    let uri_too_many = build_emergency_kit_uri(&kit_too_many_syncs).unwrap();
     assert_validation_err(
-        parse_emergency_kit_uri(&uri_too_many),
+        build_emergency_kit_uri(&kit_too_many_syncs),
+        "kit sync descriptor count 9 exceeds maximum 8",
+    );
+    // Direct binary payload with server_count = 9 must also be rejected on decode.
+    assert_validation_err(
+        parse_emergency_kit_uri("humoco://kit?v=1&d=AVVVVVVVVVVVVVVVVVVVVVUJ"),
         "kit sync descriptor count 9 exceeds maximum 8",
     );
 }

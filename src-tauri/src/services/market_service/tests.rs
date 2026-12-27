@@ -943,7 +943,7 @@ async fn test_full_marketplace_flow_import_forward_and_board() {
         .share_uri
         .as_deref()
         .expect("published card must expose share_uri");
-    assert!(share_uri.starts_with("humoco://card?env="));
+    assert!(share_uri.starts_with("humoco://card?c="));
 
     // Alice's own active ad must appear on her own board with is_own = true
     let alice_view = get_market_view_impl(Some(password.to_string()), &alice_state).unwrap();
@@ -1491,16 +1491,9 @@ fn test_import_contact_card_uri_with_surrounding_chat_text() {
     );
     let alice_state = create_test_state(alice_service);
 
-    let env_json = serde_json::to_string(&humoco_market::CardEnvelope {
-        card_wire: "not-a-real-jws".to_string(),
-        hops: 1,
-    })
-    .unwrap();
-    let b64 = human_money_core::crypto::encode_base64(env_json.as_bytes());
-    let chat_msg = format!(
-        "Hallo Alice,\nhier ist meine Visitenkarte:\n\"humoco://card?env={}\"\nViele Grüße, Bob!",
-        b64
-    );
+    let chat_msg =
+        "Hallo Alice,\nhier ist meine Visitenkarte:\n\"humoco://card?c=not-a-real-jws\"\nViele Grüße, Bob!"
+            .to_string();
 
     let res = import_contact_card_impl(chat_msg, Some(password.to_string()), &alice_state)
         .expect("URI extraction and CardEnvelope JSON parsing should succeed");
@@ -1825,9 +1818,11 @@ fn h5_resolve_card_recipient_rejects_tampered_did_and_signature() {
     assert_eq!(resolved.display_name.as_deref(), Some("Alice Shop"));
 
     // Tampering payload.did fails Identity check early
-    let b64_part = share_uri.split("env=").nth(1).unwrap();
-    let env_bytes = human_money_core::crypto::decode_base64(b64_part).unwrap();
-    let env: humoco_market::CardEnvelope = serde_json::from_slice(&env_bytes).unwrap();
+    assert!(
+        share_uri.starts_with("humoco://card?c="),
+        "published share_uri must use compact ?c= format, got: {share_uri}"
+    );
+    let env = parse_card_envelope_payload(&share_uri).unwrap();
     let parts: Vec<String> = env.card_wire.split('.').map(str::to_string).collect();
     let payload_bytes = human_money_core::crypto::decode_base64(&parts[1]).unwrap();
     let payload_val: serde_json::Value = serde_json::from_slice(&payload_bytes).unwrap();
@@ -1997,21 +1992,28 @@ fn test_f2_f3_strict_card_envelope_and_no_subaccount_sibling_fallback() {
     let alice_svc = setup_test_app(&dir.path().join("alice"), "Alice", ALICE_PHRASE, pw);
     let state = create_test_state(alice_svc);
 
-    let sample_env = serde_json::json!({
-        "card_wire": "hdr.payload.sig",
-        "hops": 1
-    });
-    let b64 = human_money_core::crypto::encode_base64(sample_env.to_string().as_bytes());
-    assert!(parse_card_envelope_payload(&format!("humoco://card?env={}", b64)).is_ok());
-    assert!(parse_card_envelope_payload(&format!("HUMOCO://CARD?foo=bar&env={}", b64)).is_ok());
+    assert!(parse_card_envelope_payload("humoco://card?c=hdr.payload.sig").is_ok());
+    assert!(parse_card_envelope_payload("HUMOCO://CARD?foo=bar&c=hdr.payload.sig&h=2").is_ok());
+    assert_eq!(
+        parse_card_envelope_payload("humoco://card?c=hdr.payload.sig&h=3")
+            .unwrap()
+            .hops,
+        3
+    );
+    assert_eq!(
+        parse_card_envelope_payload("humoco://card?c=hdr.payload.sig&h=0")
+            .unwrap_err()
+            .code,
+        "error.market.invalidCard"
+    );
 
-    // F2: arbitrary URL prefixes must NOT be accepted just for containing ?env=
+    // F2: arbitrary URL prefixes must NOT be accepted just for containing ?c=
     assert_frontend_err_msg(
-        parse_card_envelope_payload(&format!("https://evil.example/path?env={}", b64)),
+        parse_card_envelope_payload("https://evil.example/path?c=hdr.payload.sig~"),
         "Payload is not a valid CardEnvelope JSON",
     );
     assert_frontend_err_msg(
-        parse_card_envelope_payload(&format!("humoco://pay?env={}", b64)),
+        parse_card_envelope_payload("humoco://pay?c=hdr.payload.sig~"),
         "Payload is not a valid CardEnvelope JSON",
     );
 
@@ -2072,7 +2074,6 @@ fn test_f2_f3_strict_card_envelope_and_no_subaccount_sibling_fallback() {
 
 #[test]
 fn f8_parse_card_envelope_payload_accepts_quotes_linebreaks_and_standard_base64() {
-    use base64::Engine;
     let (_, sib_sk) = human_money_core::services::crypto::derive_ed25519_keypair(
         ALICE_PHRASE,
         None,
@@ -2100,20 +2101,18 @@ fn f8_parse_card_envelope_payload_accepts_quotes_linebreaks_and_standard_base64(
     )
     .unwrap();
     let card_wire = humoco_market::render_wire(&card, 1, humoco_market::WireFilter::Full).unwrap();
-    let env = humoco_market::CardEnvelope { card_wire, hops: 0 };
-    let json = serde_json::to_string(&env).unwrap();
-    let std_b64 = base64::engine::general_purpose::STANDARD.encode(json.as_bytes());
-    let split_at = std_b64.len() / 2;
+    let split_at = card_wire.len() / 2;
     let wrapped = format!(
-        "“humoco://card?env={}\n{}#frag”",
-        &std_b64[..split_at],
-        &std_b64[split_at..]
+        "“humoco://card?c={}\n{}#frag”",
+        &card_wire[..split_at],
+        &card_wire[split_at..]
     );
-    let parsed = parse_card_envelope_payload(&wrapped).expect("wrapped standard base64 URI");
-    assert_eq!(parsed.card_wire, env.card_wire);
+    let parsed = parse_card_envelope_payload(&wrapped).expect("wrapped direct card URI");
+    assert_eq!(parsed.card_wire, card_wire);
+    assert_eq!(parsed.hops, 1);
     assert_frontend_err_msg(
         parse_card_envelope_payload("humoco://card?other=1"),
-        "Card share URI is missing env query parameter",
+        "Card share URI is missing c query parameter",
     );
 }
 
@@ -3990,23 +3989,25 @@ fn test_build_share_artifacts_and_resolve_card_recipient_preserve_picture_and_to
 
 #[test]
 fn test_parse_card_envelope_payload_returns_localized_codes() {
-    // Positive baseline: valid JSON CardEnvelope and humoco://card?env= URI both parse.
-    let valid_env = humoco_market::own_envelope("eyJhbGciOiJFZERTQSJ9.e30.c2ln".to_string());
+    // Positive baseline: valid JSON CardEnvelope and humoco://card?c= URI both parse.
+    let valid_env = humoco_market::own_envelope("eyJhbGciOiJFZERTQSJ9.e30.c2ln~".to_string());
     let valid_json = serde_json::to_string(&valid_env).unwrap();
     let parsed_json = parse_card_envelope_payload(&valid_json).unwrap();
     assert_eq!(parsed_json.card_wire, valid_env.card_wire);
 
-    let b64 = human_money_core::crypto::encode_base64(valid_json.as_bytes());
-    let valid_uri = format!("humoco://card?env={}", b64);
+    let valid_uri = format!("humoco://card?c={}", valid_env.card_wire);
     let parsed_uri = parse_card_envelope_payload(&valid_uri).unwrap();
     assert_eq!(parsed_uri.card_wire, valid_env.card_wire);
+    assert_eq!(parsed_uri.hops, 1);
 
     // Malformed payloads map to error.market.invalidCard rather than raw parser errors.
     for bad in [
         "not-a-json-or-uri",
         "{\"wrong\":\"envelope\"}",
         "humoco://card?foo=bar",
-        "humoco://card?env=!!!not_base64!!!",
+        "humoco://card?c=!!!invalid!!!",
+        "humoco://card?c=hdr.payload.sig&h=0",
+        "humoco://card?env=eyJhIjoxfQ",
     ] {
         let err = parse_card_envelope_payload(bad).unwrap_err();
         assert_eq!(
@@ -4101,4 +4102,51 @@ fn test_card_field_visibility_default_keeps_street_local() {
     assert_eq!(vis.phone, FieldAudience::Contacts);
     assert_eq!(vis.coordinates, FieldAudience::Everyone);
     assert_eq!(vis.gender, FieldAudience::Nobody);
+}
+
+#[test]
+fn build_share_artifacts_emits_direct_c_uri_and_qr_for_medium_card() {
+    let sk = SigningKey::from_bytes(&[0x33u8; 32]);
+    let did = human_money_core::crypto::create_user_id(&sk.verifying_key()).unwrap();
+    let mut card = humoco_market::sign_sd_card(
+        humoco_market::CardPayloadInput {
+            did,
+            v: 1_795_000_000,
+            valid_until: 1_895_000_000,
+            max_hops: 2,
+            ad_count: 0,
+            allow_inquiries: true,
+            drops: vec![],
+        },
+        vec![],
+        &sk,
+    )
+    .unwrap();
+    // Synthetic compact JWS (440 B) so wire sits squarely in the old FitBytes(550) vs Base64-overflow zone.
+    card.jws = format!("{}.{}.{}", "a".repeat(60), "b".repeat(290), "c".repeat(88));
+    card.disclosures.clear();
+
+    let fitted = humoco_market::render_wire(
+        &card,
+        1,
+        humoco_market::WireFilter::FitBytes(humoco_market::MAX_SCREEN_QR_BYTES),
+    )
+    .expect("compact card fits screen QR budget before wrapping");
+    assert!(
+        fitted.len() > 380 && fitted.len() <= humoco_market::MAX_SCREEN_QR_BYTES,
+        "expected medium card wire in 381..=550 B range to exercise the old FitBytes/Base64 bug, got {} B",
+        fitted.len()
+    );
+
+    let artifacts = build_share_artifacts(&card).expect("build_share_artifacts");
+    assert!(
+        artifacts.share_uri.starts_with("humoco://card?c="),
+        "expected direct humoco://card?c= URI, got {}",
+        artifacts.share_uri
+    );
+    assert!(
+        artifacts.qr_svg.is_some(),
+        "medium card ({} B wire) must produce a QR SVG instead of silently dropping to None",
+        fitted.len()
+    );
 }

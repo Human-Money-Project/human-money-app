@@ -431,6 +431,10 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
         backupStatus.status === "folderDisconnected" ||
         backupStatus.status === "error";
 
+    const hasBaselineBackup = Boolean(
+        backupMode === "onlinePostbox" ? backupStatus.lastSyncBackupAt : backupStatus.lastBackupAt,
+    );
+
     const backupIsWarning =
         !backupIsCritical &&
         (backupMode === "none" ||
@@ -438,6 +442,7 @@ export const StatusChip: React.FC<StatusChipProps> = ({ className = "" }) => {
             backupStatus.backupDirty ||
             backupStatus.status === "outdated" ||
             backupStatus.status === "warning" ||
+            (backupStatus.status === "pending" && !hasBaselineBackup) ||
             (backupMode === "manualOnly" && Boolean(backupStatus.criticalBackupPending)) ||
             (backupStatus.changedBlobs != null && backupStatus.changedBlobs > 0));
 
