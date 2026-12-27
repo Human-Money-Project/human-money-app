@@ -390,35 +390,63 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
 
                 {showPhase1 && activeStep ? (
                     <div className="space-y-2.5">
-                        <SetupChecklistStepRow
-                            step={activeStep}
-                            onSelect={(s) =>
-                                executeSetupChecklistAction(s.action, navigate, {
-                                    onConnectStarterSync,
-                                })
-                            }
-                        />
-                        {activeStep.id === "sync" && (
-                            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                                <p className="text-[11px] text-theme-light leading-snug">
-                                    {t(
-                                        "dashboard.setupChecklist.offlineStartHint",
-                                        "Für Treffen vor Ort kannst du auch sofort ohne Postfach per QR-Code starten.",
-                                    )}
-                                </p>
-                                <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="outline"
-                                    onClick={() => setShowSkipSyncWarning(true)}
-                                    data-testid="checklist-skip-sync-offline-btn"
-                                >
-                                    {t(
-                                        "dashboard.setupChecklist.skipSyncOfflineBtn",
-                                        "Erstmal ohne Postfach",
-                                    )}
-                                </Button>
-                            </div>
+                        {activeStep.id === "sync" ? (
+                            <>
+                                <div className="rounded-xl border border-theme-primary/25 bg-theme-primary/[0.03] p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                        <Cloud
+                                            size={18}
+                                            className="text-theme-primary shrink-0 mt-0.5"
+                                        />
+                                        <p className="text-xs text-theme-secondary leading-relaxed">
+                                            {t(activeStep.descKey)}
+                                        </p>
+                                    </div>
+                                    <Button
+                                        type="button"
+                                        variant="primary"
+                                        size="sm"
+                                        onClick={() =>
+                                            executeSetupChecklistAction(activeStep.action, navigate, {
+                                                onConnectStarterSync,
+                                            })
+                                        }
+                                        data-testid="checklist-step-sync"
+                                        className="w-full lg:w-auto gap-1.5 shadow-sm leading-tight text-center lg:whitespace-nowrap cursor-pointer"
+                                    >
+                                        <span>{t(activeStep.titleKey)}</span>
+                                        <ArrowRight size={15} className="shrink-0" />
+                                    </Button>
+                                </div>
+                                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1">
+                                    <p className="min-w-0 flex-1 basis-56 text-[11px] text-theme-light leading-snug">
+                                        {t(
+                                            "dashboard.setupChecklist.offlineStartHint",
+                                            "Für Treffen vor Ort kannst du auch sofort ohne Postfach per QR-Code starten.",
+                                        )}
+                                    </p>
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowSkipSyncWarning(true)}
+                                        data-testid="checklist-skip-sync-offline-btn"
+                                        className="text-[11px] font-medium text-theme-light hover:text-theme-secondary underline underline-offset-2 py-1.5 px-1 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-theme-primary/50 transition-colors cursor-pointer shrink-0"
+                                    >
+                                        {t(
+                                            "dashboard.setupChecklist.skipSyncOfflineBtn",
+                                            "Erstmal ohne Postfach",
+                                        )}
+                                    </button>
+                                </div>
+                            </>
+                        ) : (
+                            <SetupChecklistStepRow
+                                step={activeStep}
+                                onSelect={(s) =>
+                                    executeSetupChecklistAction(s.action, navigate, {
+                                        onConnectStarterSync,
+                                    })
+                                }
+                            />
                         )}
                     </div>
                 ) : (
@@ -468,25 +496,11 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
                     </p>
                 }
                 footer={
-                    <div className="flex flex-col-reverse sm:grid sm:grid-cols-2 gap-2.5 sm:gap-3">
-                        <Button
-                            type="button"
-                            variant="secondary"
-                            data-testid="skip-sync-confirm-continue-btn"
-                            onClick={() => {
-                                setShowSkipSyncWarning(false);
-                                handleSkipSyncOffline();
-                            }}
-                            className="w-full"
-                        >
-                            {t(
-                                "dashboard.setupChecklist.skipSyncConfirmContinueBtn",
-                                "Trotzdem ohne Postfach",
-                            )}
-                        </Button>
+                    <div className="flex flex-col items-center gap-2">
                         <Button
                             type="button"
                             variant="primary"
+                            autoFocus
                             data-testid="skip-sync-confirm-setup-btn"
                             onClick={() => {
                                 setShowSkipSyncWarning(false);
@@ -496,13 +510,27 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
                                     });
                                 }
                             }}
-                            className="w-full"
+                            className="w-full cursor-pointer"
                         >
                             {t(
                                 "dashboard.setupChecklist.skipSyncConfirmSetupBtn",
                                 "Postfach jetzt einrichten",
                             )}
                         </Button>
+                        <button
+                            type="button"
+                            data-testid="skip-sync-confirm-continue-btn"
+                            onClick={() => {
+                                setShowSkipSyncWarning(false);
+                                handleSkipSyncOffline();
+                            }}
+                            className="text-xs font-medium text-theme-light hover:text-theme-secondary underline underline-offset-2 py-1.5 px-2 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-theme-primary/50 transition-colors cursor-pointer"
+                        >
+                            {t(
+                                "dashboard.setupChecklist.skipSyncConfirmContinueBtn",
+                                "Trotzdem ohne Postfach",
+                            )}
+                        </button>
                     </div>
                 }
             />

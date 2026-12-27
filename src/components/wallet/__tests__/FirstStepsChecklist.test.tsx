@@ -99,6 +99,39 @@ describe('FirstStepsChecklist (2-phase guided onboarding)', () => {
         expect(screen.queryByTestId('checklist-step-sync')).not.toBeInTheDocument();
     });
 
+    it('prioritizes postbox setup over offline skip in tab order and initial dialog focus', () => {
+        render(
+            <FirstStepsChecklist
+                hasBackup={false}
+                hasContact={false}
+                hasVoucher={false}
+                hasSync={false}
+                userId="did:key:user1"
+                profileScope="profile_alice"
+            />,
+        );
+
+        const syncBtn = screen.getByTestId('checklist-step-sync');
+        const skipLink = screen.getByTestId('checklist-skip-sync-offline-btn');
+        // No invalid nested button wrapper around the primary sync CTA
+        expect(syncBtn.parentElement?.closest('button')).toBeNull();
+        // Primary connect button precedes offline skip link in DOM/tab order
+        expect(
+            syncBtn.compareDocumentPosition(skipLink) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+        fireEvent.click(skipLink);
+        const confirmSetupBtn = screen.getByTestId('skip-sync-confirm-setup-btn');
+        const confirmSkipLink = screen.getByTestId('skip-sync-confirm-continue-btn');
+        // Dialog focuses the recommended postbox setup button immediately on open
+        expect(confirmSetupBtn).toHaveFocus();
+        // Setup button precedes offline confirmation link in DOM/tab order
+        expect(
+            confirmSetupBtn.compareDocumentPosition(confirmSkipLink) &
+                Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    });
+
     it('opens profile editor on step 2 and QuickContactModal on step 3 when 0 contacts exist', () => {
         const profileEditorListener = vi.fn();
         const quickContactListener = vi.fn();
