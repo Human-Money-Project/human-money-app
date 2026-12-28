@@ -11,6 +11,8 @@ export interface CreateProfileArgs {
     language: string;
     retainMnemonic?: boolean;
     isSeedRecovery?: boolean;
+    confirmTakeover?: boolean;
+    takeoverRemoteEpoch?: number | null;
     initialReachPreset?: ReachPresetId;
     initialSyncTargets?: ResolvedSyncTargetDto[];
 }
@@ -77,6 +79,8 @@ export const profileService = {
             language: args.language,
             retainMnemonic: args.retainMnemonic ?? true,
             isSeedRecovery: Boolean(args.isSeedRecovery),
+            confirmTakeover: args.confirmTakeover ?? false,
+            takeoverRemoteEpoch: args.takeoverRemoteEpoch ?? null,
             initialReachPreset: args.initialReachPreset,
             initialSyncTargets: args.initialSyncTargets ?? null,
         });

@@ -54,6 +54,7 @@ export function useLoginFlow({
         undefined
     );
     const [showCloneUI, setShowCloneUI] = useState(false);
+    const [showForkUI, setShowForkUI] = useState(false);
 
     const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
     const [showDeletePasswordPrompt, setShowDeletePasswordPrompt] = useState(false);
@@ -180,6 +181,12 @@ export function useLoginFlow({
                 msg.includes('WalletConcurrentCloneDetected')
             ) {
                 setShowCloneUI(true);
+            } else if (
+                code === 'error.security.walletLockedDueToFork' ||
+                msg.includes('WalletLockedDueToFork') ||
+                msg.includes('SealForkDetected')
+            ) {
+                setShowForkUI(true);
             } else if (
                 code === 'error.auth.deviceMismatch' ||
                 msg.includes('Device Mismatch') ||
@@ -350,7 +357,7 @@ export function useLoginFlow({
         }, 150);
     };
 
-    const handleHandover = async (): Promise<boolean> => {
+    const handleHandover = async (allowFromLock = false): Promise<boolean> => {
         if (!selectedProfile || !password.trim()) {
             const msg = t('auth.enterPasswordToContinue');
             setFeedback(msg, 'error');
@@ -366,6 +373,7 @@ export function useLoginFlow({
                 folderName: selectedProfile,
                 password,
                 targetInstanceId: localInstanceId,
+                allowFromLock,
             });
             const userId = await profileService.getUserId();
             setHandoverUserId(userId);
@@ -428,6 +436,7 @@ export function useLoginFlow({
             setShowHandoverUI(false);
             setShowSupersededUI(false);
             setShowCloneUI(false);
+            setShowForkUI(false);
             setReclaimError('');
             setActiveSocialSession((prev) =>
                 prev?.targetFolderName === targetFolder ? null : prev
@@ -518,6 +527,8 @@ export function useLoginFlow({
         supersededTargetEpoch,
         showCloneUI,
         setShowCloneUI,
+        showForkUI,
+        setShowForkUI,
         showDeleteConfirm,
         setShowDeleteConfirm,
         showDeletePasswordPrompt,

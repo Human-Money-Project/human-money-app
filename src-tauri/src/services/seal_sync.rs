@@ -46,6 +46,8 @@ pub struct SecurityLockdownEventPayload {
     pub is_seed_recovery: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -91,6 +93,7 @@ pub(crate) fn apply_remote_seal_classification(
                 target_epoch: Some(*target_epoch),
                 is_seed_recovery: Some(*is_seed_recovery),
                 mirror_url: (!mirror_url.is_empty()).then(|| mirror_url.to_string()),
+                folder_name: None,
             };
             execute_atomic_security_lockdown(state, app, session, pw, lock_reason, payload)
         }
@@ -100,6 +103,7 @@ pub(crate) fn apply_remote_seal_classification(
                 target_epoch: remote_epoch_hint,
                 is_seed_recovery: None,
                 mirror_url: (!mirror_url.is_empty()).then(|| mirror_url.to_string()),
+                folder_name: None,
             };
             execute_atomic_security_lockdown(
                 state,
@@ -118,6 +122,7 @@ pub(crate) fn apply_remote_seal_classification(
                 target_epoch: remote_epoch_hint,
                 is_seed_recovery: None,
                 mirror_url: (!mirror_url.is_empty()).then(|| mirror_url.to_string()),
+                folder_name: None,
             };
             execute_atomic_security_lockdown(
                 state,
@@ -164,7 +169,7 @@ fn execute_atomic_security_lockdown(
     session: &SessionToken,
     pw: Option<&str>,
     lock_reason: SealLockReason,
-    payload: SecurityLockdownEventPayload,
+    mut payload: SecurityLockdownEventPayload,
 ) -> Result<bool, FrontendError> {
     let (should_lockdown, folder_name) = {
         let mut service = state.lock_service()?;
@@ -207,6 +212,7 @@ fn execute_atomic_security_lockdown(
         }
     }
     if let Some(app_handle) = app {
+        payload.folder_name = folder_name;
         let _ = app_handle.emit(SECURITY_LOCKDOWN_EVENT, &payload);
     }
     Ok(true)
@@ -251,6 +257,7 @@ struct SealSyncPrep {
     local_tx_nonce: u64,
     local_instance_id: String,
     local_is_seed_recovery: bool,
+    takeover_confirmed_epoch: Option<u32>,
     sync_backup_enabled: bool,
     my_ed_sk: ed25519_dalek::SigningKey,
     master_seed: zeroize::Zeroizing<[u8; 32]>,
@@ -328,6 +335,7 @@ fn load_seal_sync_prep(
                 local_tx_nonce,
                 local_instance_id,
                 local_is_seed_recovery,
+                takeover_confirmed_epoch: lc.takeover_confirmed_epoch,
                 sync_backup_enabled: security_policy.sync_backup_enabled,
                 my_ed_sk,
                 master_seed,
@@ -562,6 +570,107 @@ async fn fetch_and_inspect_remote_seal(
     Ok((Some(classification), etag, Some(remote_coords), locked_down))
 }
 
+/// Best-effort online check across all configured Postbox targets of a locked local profile
+/// (read-only via `FileStorage`, never holding `state.service` across `.await`) returning the
+/// highest cryptographically valid remote seal epoch found within `timeout`.
+pub(crate) async fn probe_max_remote_seal_epoch_for_locked_profile(
+    profile_dir: &std::path::Path,
+    password: &str,
+    timeout: std::time::Duration,
+) -> Option<u32> {
+    if !profile_dir.is_dir() || password.is_empty() {
+        return None;
+    }
+    let storage = human_money_core::storage::FileStorage::new(profile_dir.to_path_buf());
+    let auth = human_money_core::AuthMethod::Password(password);
+    let (_wallet, identity) =
+        human_money_core::Wallet::load(&storage, &auth, "takeover-probe".to_string()).ok()?;
+    let security_policy: crate::settings::SecurityPolicy = storage
+        .load_blob(
+            crate::state::STORE_SECURITY_POLICY.tier,
+            &auth,
+            crate::state::STORE_SECURITY_POLICY.key,
+        )
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let stored_admin: Option<crate::state::StoredSyncAdmin> = storage
+        .load_blob(
+            crate::state::STORE_SYNC_ADMIN.tier,
+            &auth,
+            crate::state::STORE_SYNC_ADMIN.key,
+        )
+        .ok()
+        .and_then(|bytes| {
+            serde_json::from_slice::<Option<crate::state::StoredSyncAdmin>>(&bytes)
+                .ok()
+                .flatten()
+        });
+    let own_desc = crate::state::active_own_sync_descriptor(stored_admin.as_ref());
+    let own_sunset = crate::state::active_own_sync_sunset_at(stored_admin.as_ref());
+    let targets = collect_seal_sync_targets(&security_policy, own_desc.as_ref(), own_sunset);
+    if targets.is_empty() {
+        return None;
+    }
+
+    let my_ed_sk = identity.signing_key.clone();
+    let master_seed = zeroize::Zeroizing::new(my_ed_sk.to_bytes());
+    let probe_client = create_sync_probe_client();
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut join_set = tokio::task::JoinSet::new();
+
+    for desc in targets {
+        let signer = DropChannelSigner::new(&master_seed, &my_ed_sk, &desc);
+        let Ok(cap_pubkey) = signer.derive_slot_pubkey() else {
+            continue;
+        };
+        let client = probe_client.clone();
+        let read_url = desc.read_url;
+        let id = identity.clone();
+        join_set.spawn(async move {
+            let Ok(SlotFetchResult::Modified { bytes, .. }) = get_slot_bounded(
+                &client,
+                &read_url,
+                &cap_pubkey,
+                "seal",
+                None,
+                SEAL_CHANNEL_PADDED_BYTES,
+            )
+            .await
+            else {
+                return None;
+            };
+            let Ok(env) = human_money_core::models::seal::decrypt_seal_sync_envelope(&id, &bytes)
+            else {
+                return None;
+            };
+            if env.seal.payload.user_id == id.user_id
+                && matches!(
+                    env.seal.verify_integrity(
+                        &id.user_id,
+                        &id.user_id,
+                        &env.seal.payload.instance_id,
+                    ),
+                    Ok(human_money_core::models::seal::SealValidationResult::Valid)
+                )
+            {
+                Some(env.seal.payload.epoch)
+            } else {
+                None
+            }
+        });
+    }
+
+    let mut max_epoch: Option<u32> = None;
+    while let Ok(Some(join_res)) = tokio::time::timeout_at(deadline, join_set.join_next()).await {
+        if let Ok(Some(ep)) = join_res {
+            max_epoch = Some(max_epoch.map_or(ep, |cur| cur.max(ep)));
+        }
+    }
+    join_set.abort_all();
+    max_epoch
+}
+
 /// Polls and updates the lightweight `16 KiB` Postbox `seal` channel independently of
 /// `sync_backup_enabled` and `wifi_only`.
 pub(crate) async fn poll_and_sync_seal_impl(
@@ -733,7 +842,9 @@ pub(crate) async fn poll_and_sync_seal_impl(
 
         // Protect Device A's Epoch-0 seal during initial SeedOnlyRecovery when a remote backup
         // exists on this mirror: never overwrite the seal before the user can restore that backup.
+        // An explicitly confirmed device takeover for this exact epoch supersedes that guard.
         if prep.local_is_seed_recovery
+            && prep.takeover_confirmed_epoch != Some(prep.local_epoch)
             && existing_mirror.is_none()
             && matches!(
                 inspected_classification,
@@ -1858,5 +1969,376 @@ mod tests {
             lc.wallet_sync_alert.as_ref().map(|a| a.kind.as_str()),
             Some("fork_detected")
         );
+    }
+
+    #[tokio::test]
+    async fn restore_takeover_publishes_higher_epoch_and_locks_down_old_device() {
+        let dir_a = TempDirGuard(crate::test_support::temp_test_dir("seal_takeover_a"));
+        let dir_b = TempDirGuard(crate::test_support::temp_test_dir("seal_takeover_b"));
+        let pw = "pw-seal-takeover";
+        let postbox_state = Arc::new(StdMutex::new(MockPostboxState::default()));
+        let drop_pub = hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[0x51u8; 32])
+                .verifying_key()
+                .to_bytes(),
+        );
+        let (desc, srv) = spawn_mock_seal_postbox(Arc::clone(&postbox_state), drop_pub).await;
+
+        let (state_a, folder_a) =
+            setup_profile_with_seal_target(&dir_a.0, pw, &desc, false, false);
+        let pass_a0 = poll_and_sync_seal_impl(&state_a, None, Some(pw.to_string()), true)
+            .await
+            .unwrap();
+        assert_eq!(pass_a0.uploaded_to, 1);
+        postbox_state.lock().unwrap().backup_blob = Some(vec![0xCD; 64]);
+
+        // Device B restores with confirmed takeover above remote epoch 0 -> epoch 1.
+        let mut svc_b = human_money_core::app_service::AppService::new(&dir_b.0).unwrap();
+        svc_b
+            .create_profile(
+                "Alice-TakeoverB",
+                crate::test_support::ALICE_PHRASE,
+                None,
+                pw,
+                human_money_core::MnemonicLanguage::English,
+                "takeover-device-b".to_string(),
+                false,
+                human_money_core::models::seal::ProfileCreationOrigin::SeedRecoveryTakeover {
+                    min_epoch: 1,
+                },
+            )
+            .unwrap();
+        svc_b.unlock_session(pw, 600).unwrap();
+        let state_b = crate::test_support::create_test_state(svc_b);
+        {
+            let mut s = state_b.lock_service().unwrap();
+            let mut policy = state_b
+                .get_or_load_security_policy(&mut s, Some(pw))
+                .unwrap();
+            policy.sync_backup_enabled = false;
+            let mut fe_desc = crate::models::FrontendSyncDescriptor::from(desc.clone());
+            fe_desc.status = "active".to_string();
+            policy.market_selected_syncs.push(fe_desc);
+            state_b
+                .save_security_policy(&mut s, policy, Some(pw))
+                .unwrap();
+            state_b
+                .mutate_internal_lifecycle(&mut s, Some(pw), |lc| {
+                    lc.takeover_confirmed_epoch = Some(1);
+                })
+                .unwrap();
+        }
+
+        let pass_b = poll_and_sync_seal_impl(&state_b, None, Some(pw.to_string()), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            pass_b.uploaded_to, 1,
+            "confirmed takeover must publish epoch 1 even when a remote backup exists"
+        );
+        assert!(!pass_b.stale_backup_detected);
+        assert!(state_b.lock_service().unwrap().is_wallet_unlocked());
+
+        // Old device A polls the postbox and must lock down with SupersededByHandover(epoch 1).
+        let pass_a1 = poll_and_sync_seal_impl(&state_a, None, Some(pw.to_string()), false)
+            .await
+            .unwrap();
+        assert!(pass_a1.locked_down);
+        assert!(!state_a.lock_service().unwrap().is_wallet_unlocked());
+        let fs_a = human_money_core::storage::file_storage::FileStorage::new(dir_a.0.join(folder_a));
+        let rec_a = fs_a
+            .load_seal(&human_money_core::AuthMethod::Password(pw))
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            rec_a.lock_reason,
+            Some(SealLockReason::SupersededByHandover {
+                target_epoch: 1,
+                ..
+            })
+        ));
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn takeover_from_locked_profile_probes_multi_mirror_max_epoch_and_supersedes_old_device() {
+        let dir_a = TempDirGuard(crate::test_support::temp_test_dir("seal_mm_takeover_a"));
+        let dir_b = TempDirGuard(crate::test_support::temp_test_dir("seal_mm_takeover_b"));
+        let pw = "pw-mm-takeover";
+        let mirror1_state = Arc::new(StdMutex::new(MockPostboxState::default()));
+        let mirror2_state = Arc::new(StdMutex::new(MockPostboxState::default()));
+        let drop_pub_1 = hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[0x52u8; 32])
+                .verifying_key()
+                .to_bytes(),
+        );
+        let drop_pub_2 = hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[0x53u8; 32])
+                .verifying_key()
+                .to_bytes(),
+        );
+        let (desc1, srv1) = spawn_mock_seal_postbox(Arc::clone(&mirror1_state), drop_pub_1).await;
+        let (desc2, srv2) = spawn_mock_seal_postbox(Arc::clone(&mirror2_state), drop_pub_2).await;
+
+        let (state_a, folder_a) =
+            setup_profile_with_seal_target(&dir_a.0, pw, &desc1, false, false);
+        {
+            let mut s = state_a.lock_service().unwrap();
+            let mut policy = state_a
+                .get_or_load_security_policy(&mut s, Some(pw))
+                .unwrap();
+            let mut fe_desc2 = crate::models::FrontendSyncDescriptor::from(desc2.clone());
+            fe_desc2.status = "active".to_string();
+            policy.market_selected_syncs.push(fe_desc2);
+            state_a
+                .save_security_policy(&mut s, policy, Some(pw))
+                .unwrap();
+            // Persist a ForkDetected lock on device A at epoch 0.
+            let mut fs_a =
+                human_money_core::storage::file_storage::FileStorage::new(dir_a.0.join(&folder_a));
+            let mut rec = fs_a
+                .load_seal(&human_money_core::AuthMethod::Password(pw))
+                .unwrap()
+                .unwrap();
+            rec.lock_reason = Some(SealLockReason::ForkDetected);
+            fs_a.save_seal(&human_money_core::AuthMethod::Password(pw), &rec)
+                .unwrap();
+            s.logout();
+        }
+
+        // Old device B holds epoch 1 on mirror 1 and epoch 3 on mirror 2.
+        let mut svc_b = human_money_core::app_service::AppService::new(&dir_b.0).unwrap();
+        svc_b
+            .create_profile(
+                "Alice-OldB",
+                crate::test_support::ALICE_PHRASE,
+                None,
+                pw,
+                human_money_core::MnemonicLanguage::English,
+                "old-device-b".to_string(),
+                false,
+                human_money_core::models::seal::ProfileCreationOrigin::SeedRecoveryTakeover {
+                    min_epoch: 1,
+                },
+            )
+            .unwrap();
+        let folder_b = svc_b.active_profile_folder_name().unwrap();
+        svc_b.unlock_session(pw, 600).unwrap();
+        {
+            let (env1, _, _, _) = svc_b.export_encrypted_seal_envelope(Some(pw)).unwrap();
+            let mut g1 = mirror1_state.lock().unwrap();
+            g1.seal_blob = Some(env1);
+            g1.seal_etag = Some("etag-ep1".to_string());
+        }
+        // Bump device B up to epoch 3 on mirror 2.
+        svc_b
+            .takeover_to_this_device(&folder_b, pw, "old-device-b-2".to_string(), Some(2))
+            .unwrap();
+        svc_b.unlock_session(pw, 600).unwrap();
+        let state_b = crate::test_support::create_test_state(svc_b);
+        {
+            let mut s = state_b.lock_service().unwrap();
+            let mut policy = state_b
+                .get_or_load_security_policy(&mut s, Some(pw))
+                .unwrap();
+            policy.sync_backup_enabled = false;
+            let mut fe_desc2 = crate::models::FrontendSyncDescriptor::from(desc2.clone());
+            fe_desc2.status = "active".to_string();
+            policy.market_selected_syncs.push(fe_desc2);
+            state_b
+                .save_security_policy(&mut s, policy, Some(pw))
+                .unwrap();
+            let (env3, _, _, _) = s.export_encrypted_seal_envelope(Some(pw)).unwrap();
+            let mut g2 = mirror2_state.lock().unwrap();
+            g2.seal_blob = Some(env3);
+            g2.seal_etag = Some("etag-ep3".to_string());
+        }
+
+        // Device A takes over from ForkDetected lock -> must probe both mirrors, jump to epoch 4,
+        // and publish epoch 4 so old device B locks down with SupersededByHandover(4).
+        let profile_dir_a = dir_a.0.join(&folder_a);
+        let committed_epoch = crate::commands::auth::takeover_to_this_device_impl(
+            &folder_a,
+            pw,
+            "new-device-a".to_string(),
+            Some(&profile_dir_a),
+            &state_a,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            committed_epoch, 4,
+            "must jump strictly above max remote epoch (3) across all mirrors"
+        );
+        assert!(state_a.lock_service().unwrap().is_wallet_unlocked());
+
+        let pass_b = poll_and_sync_seal_impl(&state_b, None, Some(pw.to_string()), false)
+            .await
+            .unwrap();
+        assert!(pass_b.locked_down);
+        let fs_b = human_money_core::storage::file_storage::FileStorage::new(dir_b.0.join(folder_b));
+        let rec_b = fs_b
+            .load_seal(&human_money_core::AuthMethod::Password(pw))
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            rec_b.lock_reason,
+            Some(SealLockReason::SupersededByHandover {
+                target_epoch: 4,
+                ..
+            })
+        ));
+        srv1.abort();
+        srv2.abort();
+    }
+
+    #[tokio::test]
+    async fn takeover_from_locked_profile_succeeds_offline_when_postbox_unreachable() {
+        let dir_a = TempDirGuard(crate::test_support::temp_test_dir("seal_offline_takeover"));
+        let pw = "pw-offline-takeover";
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let drop_pub = hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[0x54u8; 32])
+                .verifying_key()
+                .to_bytes(),
+        );
+        let desc = humoco_market::DropDescriptor {
+            write_url: format!("http://127.0.0.1:{dead_port}/sync.php"),
+            read_url: format!("http://127.0.0.1:{dead_port}/postbox_data"),
+            drop_pub,
+            slot_id: None,
+        };
+
+        let (state_a, folder_a) = setup_profile_with_seal_target(&dir_a.0, pw, &desc, false, false);
+        let profile_dir_a = dir_a.0.join(&folder_a);
+        {
+            let mut s = state_a.lock_service().unwrap();
+            let mut fs_a = human_money_core::storage::file_storage::FileStorage::new(&profile_dir_a);
+            let mut rec = fs_a
+                .load_seal(&human_money_core::AuthMethod::Password(pw))
+                .unwrap()
+                .unwrap();
+            rec.lock_reason = Some(SealLockReason::ConcurrentCloneDetected {
+                detected_at: Utc::now().to_rfc3339(),
+            });
+            fs_a.save_seal(&human_money_core::AuthMethod::Password(pw), &rec)
+                .unwrap();
+            s.logout();
+        }
+
+        let committed_epoch = crate::commands::auth::takeover_to_this_device_impl(
+            &folder_a,
+            pw,
+            "offline-device-a".to_string(),
+            Some(&profile_dir_a),
+            &state_a,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(committed_epoch, 1);
+        let mut s = state_a.lock_service().unwrap();
+        assert!(s.is_wallet_unlocked());
+        let lc = state_a
+            .get_or_load_internal_lifecycle(&mut s, Some(pw))
+            .unwrap();
+        assert_eq!(lc.takeover_confirmed_epoch, Some(1));
+    }
+
+    #[tokio::test]
+    async fn probe_max_remote_seal_epoch_handles_hanging_mirror_without_starving_healthy_mirror() {
+        let dir_a = TempDirGuard(crate::test_support::temp_test_dir("seal_hang_probe_a"));
+        let dir_b = TempDirGuard(crate::test_support::temp_test_dir("seal_hang_probe_b"));
+        let pw = "pw-hang-probe";
+
+        // Mirror 1 accepts connections and never replies (blackhole/hanging server).
+        let hang_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hang_port = hang_listener.local_addr().unwrap().port();
+        let hang_srv = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = hang_listener.accept().await {
+                held.push(stream);
+            }
+        });
+        let hang_pub = hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[0x55u8; 32])
+                .verifying_key()
+                .to_bytes(),
+        );
+        let desc_hang = humoco_market::DropDescriptor {
+            write_url: format!("http://127.0.0.1:{hang_port}/sync"),
+            read_url: format!("http://127.0.0.1:{hang_port}/sync"),
+            drop_pub: hang_pub,
+            slot_id: None,
+        };
+
+        // Mirror 2 is healthy and holds a verified seal at epoch 5.
+        let healthy_state = Arc::new(StdMutex::new(MockPostboxState::default()));
+        let healthy_pub = hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[0x56u8; 32])
+                .verifying_key()
+                .to_bytes(),
+        );
+        let (desc_healthy, healthy_srv) =
+            spawn_mock_seal_postbox(Arc::clone(&healthy_state), healthy_pub).await;
+
+        let (state_a, folder_a) =
+            setup_profile_with_seal_target(&dir_a.0, pw, &desc_hang, false, false);
+        {
+            let mut s = state_a.lock_service().unwrap();
+            let mut policy = state_a
+                .get_or_load_security_policy(&mut s, Some(pw))
+                .unwrap();
+            let mut fe_healthy = crate::models::FrontendSyncDescriptor::from(desc_healthy.clone());
+            fe_healthy.status = "active".to_string();
+            policy.market_selected_syncs.push(fe_healthy);
+            state_a
+                .save_security_policy(&mut s, policy, Some(pw))
+                .unwrap();
+            s.logout();
+        }
+
+        let mut svc_b = human_money_core::app_service::AppService::new(&dir_b.0).unwrap();
+        svc_b
+            .create_profile(
+                "Alice-Ep5",
+                crate::test_support::ALICE_PHRASE,
+                None,
+                pw,
+                human_money_core::MnemonicLanguage::English,
+                "healthy-dev-b".to_string(),
+                false,
+                human_money_core::models::seal::ProfileCreationOrigin::SeedRecoveryTakeover {
+                    min_epoch: 5,
+                },
+            )
+            .unwrap();
+        svc_b.unlock_session(pw, 600).unwrap();
+        let (env5, _, _, _) = svc_b.export_encrypted_seal_envelope(Some(pw)).unwrap();
+        {
+            let mut g = healthy_state.lock().unwrap();
+            g.seal_blob = Some(env5);
+            g.seal_etag = Some("etag-ep5".to_string());
+        }
+
+        let profile_dir_a = dir_a.0.join(&folder_a);
+        let started = std::time::Instant::now();
+        let result = probe_max_remote_seal_epoch_for_locked_profile(
+            &profile_dir_a,
+            pw,
+            std::time::Duration::from_millis(800),
+        )
+        .await;
+        assert_eq!(result, Some(5));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "shared deadline must cap total probe wait time, took {:?}",
+            started.elapsed()
+        );
+        hang_srv.abort();
+        healthy_srv.abort();
     }
 }

@@ -74,6 +74,8 @@ export interface RestoreBackupArgs {
     localInstanceId: string;
     replaceFolderName?: string | null;
     resolvedSyncTargets?: ResolvedSyncTargetDto[] | null;
+    confirmTakeover?: boolean;
+    takeoverRemoteEpoch?: number | null;
 }
 
 export const backupService = {
@@ -132,6 +134,8 @@ export const backupService = {
             localInstanceId: args.localInstanceId,
             replaceFolderName: args.replaceFolderName ?? null,
             resolvedSyncTargets: args.resolvedSyncTargets ?? null,
+            confirmTakeover: args.confirmTakeover ?? false,
+            takeoverRemoteEpoch: args.takeoverRemoteEpoch ?? null,
         });
     },
 

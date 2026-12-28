@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     models::{
-        FrontendBackupInspectionDto, MnemonicLanguage, ResolvedSyncTargetDto,
+        FrontendBackupInspectionDto, MnemonicLanguage, RemoteSealProbeDto, ResolvedSyncTargetDto,
         RestoreProbeProgressDto, SyncBackupProbeResultDto,
     },
     services::fs_helpers::{cleanup_stale_tmp_restore_files, write_file_atomic},
@@ -599,14 +599,27 @@ async fn download_backup_candidates_sequential(
     }
 }
 
-/// Cheap 16-KiB `seal` pre-check run sequentially only after all resolved servers returned genuine 404.
-/// Validates the AEAD envelope cryptographically so arbitrary 200 bytes never trigger a false warning.
-async fn check_any_active_remote_seal(
+/// Cheap 16-KiB `seal` pre-check inspecting all candidate targets and returning the highest
+/// cryptographically valid remote `WalletSeal` matching `identity`.
+fn remote_seal_requires_takeover_confirmation(
+    remote: &human_money_core::models::seal::WalletSeal,
+    inspection: &FrontendBackupInspectionDto,
+) -> bool {
+    let remote_epoch = u64::from(remote.payload.epoch);
+    remote_epoch > inspection.epoch
+        || (remote_epoch == inspection.epoch
+            && (remote.payload.tx_nonce > inspection.tx_nonce
+                || (remote.payload.tx_nonce == inspection.tx_nonce
+                    && remote.payload.timestamp != inspection.seal_timestamp)))
+}
+
+async fn inspect_highest_remote_seal(
     seal_targets: &[(String, String)],
     identity: &human_money_core::UserIdentity,
-) -> bool {
+) -> Option<human_money_core::models::seal::WalletSeal> {
     let client = crate::sync_client::create_sync_probe_client();
     let mut seen = std::collections::HashSet::new();
+    let mut best: Option<human_money_core::models::seal::WalletSeal> = None;
     for (read_url, pubkey_hex) in seal_targets {
         if !seen.insert((read_url.as_str(), pubkey_hex.as_str())) {
             continue;
@@ -622,13 +635,31 @@ async fn check_any_active_remote_seal(
             )
             .await
         {
-            if human_money_core::models::seal::decrypt_seal_sync_envelope(identity, &bytes).is_ok()
+            if let Ok(env) =
+                human_money_core::models::seal::decrypt_seal_sync_envelope(identity, &bytes)
             {
-                return true;
+                let valid = env.seal.payload.user_id == identity.user_id
+                    && matches!(
+                        env.seal.verify_integrity(
+                            &identity.user_id,
+                            &identity.user_id,
+                            &env.seal.payload.instance_id,
+                        ),
+                        Ok(human_money_core::models::seal::SealValidationResult::Valid)
+                    );
+                if valid {
+                    let pos = (env.seal.payload.epoch, env.seal.payload.tx_nonce);
+                    let replace = best
+                        .as_ref()
+                        .is_none_or(|cur| pos > (cur.payload.epoch, cur.payload.tx_nonce));
+                    if replace {
+                        best = Some(env.seal);
+                    }
+                }
             }
         }
     }
-    false
+    best
 }
 
 type StagedProbeCandidate = (
@@ -898,6 +929,17 @@ pub(crate) async fn probe_sync_backup_from_inputs_with_app(
             }
         }
 
+        let highest_remote_seal = inspect_highest_remote_seal(&seal_targets, &identity).await;
+        let remote_seal_info = highest_remote_seal.as_ref().map(|remote| {
+            let requires_takeover_confirmation =
+                remote_seal_requires_takeover_confirmation(remote, &best_inspection);
+            RemoteSealProbeDto {
+                epoch: remote.payload.epoch,
+                tx_nonce: remote.payload.tx_nonce,
+                requires_takeover_confirmation,
+            }
+        });
+
         return Ok(SyncBackupProbeResultDto {
             status: "found".to_string(),
             staged_path: Some(best_path.to_string_lossy().to_string()),
@@ -908,7 +950,8 @@ pub(crate) async fn probe_sync_backup_from_inputs_with_app(
             local_collision,
             resolved_sync_targets,
             error: None,
-            active_remote_seal: false,
+            active_remote_seal: highest_remote_seal.is_some(),
+            remote_seal_info,
         });
     }
 
@@ -917,7 +960,12 @@ pub(crate) async fn probe_sync_backup_from_inputs_with_app(
     }
 
     if !resolved_sync_targets.is_empty() && errors.is_empty() {
-        let active_remote_seal = check_any_active_remote_seal(&seal_targets, &identity).await;
+        let highest_remote_seal = inspect_highest_remote_seal(&seal_targets, &identity).await;
+        let remote_seal_info = highest_remote_seal.as_ref().map(|remote| RemoteSealProbeDto {
+            epoch: remote.payload.epoch,
+            tx_nonce: remote.payload.tx_nonce,
+            requires_takeover_confirmation: true,
+        });
         return Ok(SyncBackupProbeResultDto {
             status: "not_found".to_string(),
             staged_path: None,
@@ -928,7 +976,8 @@ pub(crate) async fn probe_sync_backup_from_inputs_with_app(
             local_collision,
             resolved_sync_targets,
             error: None,
-            active_remote_seal,
+            active_remote_seal: highest_remote_seal.is_some(),
+            remote_seal_info,
         });
     }
 
@@ -947,6 +996,7 @@ pub(crate) async fn probe_sync_backup_from_inputs_with_app(
             errors.join(" | ")
         }),
         active_remote_seal: false,
+        remote_seal_info: None,
     })
 }
 
@@ -974,4 +1024,66 @@ pub(crate) async fn probe_sync_backup_for_app_impl(
         Some(app),
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_seal(epoch: u32, tx_nonce: u64, timestamp: &str) -> human_money_core::models::seal::WalletSeal {
+        human_money_core::models::seal::WalletSeal {
+            payload: human_money_core::models::seal::SealPayload {
+                version: 1,
+                user_id: "did:key:zAlice".to_string(),
+                epoch,
+                epoch_start_time: "2026-01-01T00:00:00Z".to_string(),
+                tx_nonce,
+                prev_seal_hash: "prev".to_string(),
+                state_hash: "state".to_string(),
+                timestamp: timestamp.to_string(),
+                instance_id: "dev-a".to_string(),
+            },
+            signature: "sig".to_string(),
+        }
+    }
+
+    fn mk_inspection(epoch: u64, tx_nonce: u64, seal_timestamp: &str) -> FrontendBackupInspectionDto {
+        FrontendBackupInspectionDto {
+            profile_name: "Alice".to_string(),
+            user_id: "did:key:zAlice".to_string(),
+            epoch,
+            tx_nonce,
+            seal_timestamp: seal_timestamp.to_string(),
+            blob_count: 1,
+            custom_standard_count: 0,
+            protection_mode: "mnemonic".to_string(),
+            local_collision: None,
+        }
+    }
+
+    #[test]
+    fn remote_seal_requires_takeover_confirmation_covers_sync_ahead_and_same_nonce_fork() {
+        let base = mk_inspection(1, 4, "2026-01-01T00:00:00Z");
+
+        assert!(
+            !remote_seal_requires_takeover_confirmation(&mk_seal(1, 4, "2026-01-01T00:00:00Z"), &base),
+            "identical epoch/nonce/timestamp must not require takeover confirmation"
+        );
+        assert!(
+            remote_seal_requires_takeover_confirmation(&mk_seal(2, 0, "2026-01-01T00:00:00Z"), &base),
+            "higher remote epoch must require takeover confirmation"
+        );
+        assert!(
+            remote_seal_requires_takeover_confirmation(&mk_seal(1, 5, "2026-01-01T00:00:00Z"), &base),
+            "same epoch with higher remote nonce must require takeover confirmation"
+        );
+        assert!(
+            remote_seal_requires_takeover_confirmation(&mk_seal(1, 4, "2026-01-01T00:00:05Z"), &base),
+            "same epoch and nonce with divergent timestamp (fork) must require takeover confirmation"
+        );
+        assert!(
+            !remote_seal_requires_takeover_confirmation(&mk_seal(0, 99, "2026-01-01T00:00:00Z"), &base),
+            "older remote epoch must not require takeover confirmation"
+        );
+    }
 }

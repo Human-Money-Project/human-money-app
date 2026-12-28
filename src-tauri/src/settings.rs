@@ -283,6 +283,8 @@ pub struct InternalLifecycleState {
     pub l2_anchor_last_checked_secs: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wallet_sync_alert: Option<WalletSyncAlert>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover_confirmed_epoch: Option<u32>,
 }
 
 impl Default for InternalLifecycleState {
@@ -299,6 +301,7 @@ impl Default for InternalLifecycleState {
             l2_last_tick_secs: 0,
             l2_anchor_last_checked_secs: BTreeMap::new(),
             wallet_sync_alert: None,
+            takeover_confirmed_epoch: None,
         }
     }
 }
@@ -944,6 +947,7 @@ mod tests {
             l2_last_tick_secs: 0,
             l2_anchor_last_checked_secs: BTreeMap::new(),
             wallet_sync_alert: Some(alert.clone()),
+            takeover_confirmed_epoch: None,
         };
         let dto = FrontendLifecycleStateDto::from(lifecycle);
         assert!(dto.pending_restore_l2_reconciliation);

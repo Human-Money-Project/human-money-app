@@ -7,6 +7,7 @@ export type AutoLogoutReason = 'inactivity' | 'background' | null;
 export interface SecurityLockdownDetails {
     targetEpoch?: number;
     isSeedRecovery?: boolean;
+    folderName?: string;
 }
 
 export interface ProtectActionOptions {

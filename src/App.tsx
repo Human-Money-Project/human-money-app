@@ -73,6 +73,7 @@ function AppContent() {
         isForkLocked,
         isRecoveryRequired,
         clearLocks,
+        notifyLogout,
         isAuthenticated,
         protectAction,
         autoLogoutNotice,
@@ -840,8 +841,9 @@ function AppContent() {
                 {isForkLocked && appState.view !== 'help_center' && (
                     <ForkLockOverlay 
                         onStartRecovery={() => {
+                            notifyLogout();
                             clearLocks();
-                            navigate({ view: "needs_recovery" });
+                            navigate({ view: "restore_backup", initialMethod: "words_or_sheet" });
                         }} 
                     />
                 )}

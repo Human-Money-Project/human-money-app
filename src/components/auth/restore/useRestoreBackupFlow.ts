@@ -89,6 +89,7 @@ export function useRestoreBackupFlow({
     const [syncProbe, setSyncProbe] = useState<SyncBackupProbeResultDto | null>(null);
     const [resolvedSyncTargets, setResolvedSyncTargets] = useState<ResolvedSyncTargetDto[]>([]);
     const [matchedSyncKeyKind, setMatchedSyncKeyKind] = useState<string | null>(null);
+    const [takeoverConfirmed, setTakeoverConfirmed] = useState<boolean>(false);
 
     const [sourcePath, setSourcePath] = useState<string>('');
     const [probe, setProbe] = useState<BackupProbeDto | null>(null);
@@ -109,6 +110,11 @@ export function useRestoreBackupFlow({
     const [probeProgress, setProbeProgress] = useState<RestoreProbeProgressDto | null>(null);
     const [isReconcilingL2, setIsReconcilingL2] = useState<boolean>(false);
     const [feedback, setFeedback] = useState<RestoreFeedback | null>(null);
+    const requiresTakeoverConfirmation =
+        method === 'words_or_sheet' &&
+        (wordsPhase === 'sync_found' || wordsPhase === 'sync_not_found') &&
+        !(activeCollision && collisionChoice === 'reset_pw') &&
+        Boolean(syncProbe?.remoteSealInfo?.requiresTakeoverConfirmation);
 
     useEffect(() => {
         if (method !== 'choose' && method !== 'social') return;
@@ -233,8 +239,10 @@ export function useRestoreBackupFlow({
                 setWordsPhase('input');
                 setInspection(null);
                 setActiveCollision(null);
+                setTakeoverConfirmed(false);
                 return;
             }
+            setTakeoverConfirmed(false);
             setMethod('choose');
             return;
         }
@@ -264,6 +272,7 @@ export function useRestoreBackupFlow({
         const seq = ++opSeqRef.current;
         setIsBusy(true);
         setProbeProgress(null);
+        setTakeoverConfirmed(false);
         setFeedback(null);
         let unlisten: (() => void) | undefined;
         try {
@@ -361,6 +370,7 @@ export function useRestoreBackupFlow({
                     language: resolvedSeed.language,
                 });
                 setSyncProbe(null);
+                setTakeoverConfirmed(false);
                 setResolvedSyncTargets([]);
                 setInspection(null);
                 setActiveCollision(preview.localCollision);
@@ -391,6 +401,9 @@ export function useRestoreBackupFlow({
             setFeedback({ type: 'error', message: pwErr });
             return;
         }
+        if (requiresTakeoverConfirmation && !takeoverConfirmed) {
+            return;
+        }
 
         setIsBusy(true);
         try {
@@ -408,6 +421,10 @@ export function useRestoreBackupFlow({
                     initialReachPreset: 'medium',
                     initialSyncTargets:
                         resolvedSyncTargets.length > 0 ? resolvedSyncTargets : undefined,
+                    confirmTakeover: requiresTakeoverConfirmation ? takeoverConfirmed : undefined,
+                    takeoverRemoteEpoch: requiresTakeoverConfirmation
+                        ? syncProbe?.remoteSealInfo?.epoch
+                        : undefined,
                 })) || '';
             let resolvedFolder = createdFolder;
             if (!resolvedFolder && typeof authService.listProfiles === 'function') {
@@ -561,6 +578,9 @@ export function useRestoreBackupFlow({
             setFeedback({ type: 'error', message: pwErr });
             return;
         }
+        if (requiresTakeoverConfirmation && !takeoverConfirmed) {
+            return;
+        }
 
         const activeCredSeed = method === 'words_or_sheet' ? seedState : fileSeedState;
         const effectiveCredMode = method === 'words_or_sheet' ? 'mnemonic' : credentialMode;
@@ -606,6 +626,10 @@ export function useRestoreBackupFlow({
                         : null,
                 resolvedSyncTargets:
                     resolvedSyncTargets.length > 0 ? resolvedSyncTargets : null,
+                confirmTakeover: requiresTakeoverConfirmation ? takeoverConfirmed : undefined,
+                takeoverRemoteEpoch: requiresTakeoverConfirmation
+                    ? syncProbe?.remoteSealInfo?.epoch
+                    : undefined,
             });
             setRestoreOutcome(outcome);
             setMethod('completed');
@@ -673,6 +697,9 @@ export function useRestoreBackupFlow({
         setSyncInput,
         setSyncEdited,
         syncProbe,
+        requiresTakeoverConfirmation,
+        takeoverConfirmed,
+        setTakeoverConfirmed,
         lastSyncInputs,
         setResolvedSyncTargets,
         matchedSyncKeyKind,

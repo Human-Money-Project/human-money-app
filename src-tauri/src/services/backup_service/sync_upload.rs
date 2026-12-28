@@ -1526,6 +1526,11 @@ async fn inspect_remote_mirrors_for_anomalies(
                         let local_is_seed_recovery = service
                             .is_current_epoch_seed_recovery(pw)
                             .map_err(FrontendError::from)?;
+                        let takeover_confirmed = state
+                            .get_or_load_internal_lifecycle(service, pw)
+                            .map_err(FrontendError::from)?
+                            .takeover_confirmed_epoch
+                            == Some(preflight_epoch);
                         let local_instance_id = service
                             .with_wallet_and_identity(|w, _id| w.local_instance_id.clone())
                             .map_err(FrontendError::from)?;
@@ -1545,7 +1550,7 @@ async fn inspect_remote_mirrors_for_anomalies(
                         Ok((
                             Some(report),
                             cls,
-                            Some((local_is_seed_recovery, local_instance_id)),
+                            Some((local_is_seed_recovery, takeover_confirmed, local_instance_id)),
                             None,
                         ))
                     },
@@ -1564,7 +1569,7 @@ async fn inspect_remote_mirrors_for_anomalies(
             // A freshly seed-recovered empty wallet (Epoch 1) that has NEVER uploaded to any
             // mirror must NEVER silently overwrite a valid remote backup from another device
             // (e.g. Device A's Epoch-0 backup).
-            if let Some((true, ref local_instance_id)) = local_seed_recovery_info {
+            if let Some((true, false, ref local_instance_id)) = local_seed_recovery_info {
                 if mirror_opt.is_none()
                     && report.manifest.seal.payload.instance_id != *local_instance_id
                 {

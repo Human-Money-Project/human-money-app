@@ -106,15 +106,87 @@ export const DeviceLockoutModal: React.FC<DeviceLockoutModalProps> = ({
         />
     );
 
-    if (kind === 'handover') {
-        const handleToggleReclaim = () => {
-            if (showReclaim) {
-                onReclaimPasswordChange?.('');
-                onClearReclaimError?.();
-            }
-            setShowReclaim((prev) => !prev);
-        };
+    const handleToggleReclaim = () => {
+        if (showReclaim) {
+            onReclaimPasswordChange?.('');
+            onClearReclaimError?.();
+        }
+        setShowReclaim((prev) => !prev);
+    };
 
+    const reclaimSection = onReclaim ? (
+        <div className="pt-2 border-t border-gray-100 text-left">
+            <button
+                type="button"
+                data-testid="lockout-reclaim-toggle"
+                onClick={handleToggleReclaim}
+                className="w-full flex items-center justify-between text-xs font-semibold text-gray-600 hover:text-amber-600 transition-colors py-2 cursor-pointer"
+            >
+                <span className="flex items-center gap-1.5">
+                    <Key size={14} />
+                    {kind === 'handover'
+                        ? t('auth.handoverReclaimTitle')
+                        : t('auth.lockoutTakeoverTitle')}
+                </span>
+                {showReclaim ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+            </button>
+
+            {showReclaim && (
+                <form
+                    onSubmit={(e) => {
+                        e.preventDefault();
+                        void onReclaim();
+                    }}
+                    className="mt-3 space-y-3 text-left animate-in slide-in-from-top-2 duration-150"
+                >
+                    <p className="text-xs text-gray-500">
+                        {kind === 'handover'
+                            ? t('auth.handoverReclaimDesc')
+                            : t('auth.lockoutTakeoverDesc')}
+                    </p>
+                    <Input
+                        type="password"
+                        showToggle
+                        placeholder={t('auth.enterAccessPassword', 'Password')}
+                        value={reclaimPassword}
+                        onChange={(e) => {
+                            onReclaimPasswordChange?.(e.target.value);
+                            if (reclaimError) onClearReclaimError?.();
+                        }}
+                        className="text-sm py-2"
+                        autoFocus
+                    />
+                    {reclaimError && (
+                        <div
+                            data-testid="reclaim-error-banner"
+                            role="alert"
+                            className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-600 flex items-center gap-2"
+                        >
+                            <AlertTriangle size={14} className="shrink-0" />
+                            <span>{reclaimError}</span>
+                        </div>
+                    )}
+                    <Button
+                        type="submit"
+                        data-testid="lockout-reclaim-submit"
+                        disabled={isReclaiming || !reclaimPassword}
+                        className="w-full bg-amber-600 hover:bg-amber-700 text-white text-xs py-2.5 flex items-center justify-center gap-2"
+                    >
+                        {isReclaiming ? (
+                            <RefreshCw size={14} className="animate-spin" />
+                        ) : (
+                            <Lock size={14} />
+                        )}
+                        {kind === 'handover'
+                            ? t('auth.handoverReclaimBtn')
+                            : t('auth.lockoutTakeoverBtn')}
+                    </Button>
+                </form>
+            )}
+        </div>
+    ) : null;
+
+    if (kind === 'handover') {
         return createPortal(
             <div
                 className={`fixed inset-0 ${zIndexClass} flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-in fade-in duration-200`}
@@ -179,69 +251,7 @@ export const DeviceLockoutModal: React.FC<DeviceLockoutModalProps> = ({
                             )}
                         </div>
 
-                        {onReclaim && (
-                            <div className="pt-2 border-t border-gray-100">
-                                <button
-                                    type="button"
-                                    onClick={handleToggleReclaim}
-                                    className="w-full flex items-center justify-between text-xs font-semibold text-gray-500 hover:text-amber-600 transition-colors py-2 cursor-pointer"
-                                >
-                                    <span className="flex items-center gap-1.5">
-                                        <Key size={14} />
-                                        {t('auth.handoverReclaimTitle')}
-                                    </span>
-                                    {showReclaim ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                                </button>
-
-                                {showReclaim && (
-                                    <form
-                                        onSubmit={(e) => {
-                                            e.preventDefault();
-                                            void onReclaim();
-                                        }}
-                                        className="mt-3 space-y-3 text-left animate-in slide-in-from-top-2 duration-150"
-                                    >
-                                        <p className="text-xs text-gray-500">
-                                            {t('auth.handoverReclaimDesc')}
-                                        </p>
-                                        <Input
-                                            type="password"
-                                            showToggle
-                                            placeholder={t('auth.enterAccessPassword', 'Password')}
-                                            value={reclaimPassword}
-                                            onChange={(e) => {
-                                                onReclaimPasswordChange?.(e.target.value);
-                                                if (reclaimError) onClearReclaimError?.();
-                                            }}
-                                            className="text-sm py-2"
-                                            autoFocus
-                                        />
-                                        {reclaimError && (
-                                            <div
-                                                data-testid="reclaim-error-banner"
-                                                role="alert"
-                                                className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-600 flex items-center gap-2"
-                                            >
-                                                <AlertTriangle size={14} className="shrink-0" />
-                                                <span>{reclaimError}</span>
-                                            </div>
-                                        )}
-                                        <Button
-                                            type="submit"
-                                            disabled={isReclaiming || !reclaimPassword}
-                                            className="w-full bg-amber-600 hover:bg-amber-700 text-white text-xs py-2.5 flex items-center justify-center gap-2"
-                                        >
-                                            {isReclaiming ? (
-                                                <RefreshCw size={14} className="animate-spin" />
-                                            ) : (
-                                                <Lock size={14} />
-                                            )}
-                                            {t('auth.handoverReclaimBtn')}
-                                        </Button>
-                                    </form>
-                                )}
-                            </div>
-                        )}
+                        {reclaimSection}
                     </div>
                 </div>
             </div>,
@@ -300,6 +310,10 @@ export const DeviceLockoutModal: React.FC<DeviceLockoutModalProps> = ({
                             </p>
                         </div>
                     )}
+
+                    {profileSelector}
+
+                    {reclaimSection}
 
                     <div className="space-y-3 pt-1">
                         {onStartRecovery && (

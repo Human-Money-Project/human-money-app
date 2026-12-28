@@ -46,7 +46,7 @@ export function Login({
                 onClearReclaimError={() => flow.setReclaimError('')}
                 isReclaiming={flow.isLoggingIn}
                 onReclaim={async () => {
-                    const ok = await flow.handleHandover();
+                    const ok = await flow.handleHandover(true);
                     if (ok) {
                         flow.setShowSupersededUI(false);
                     }
@@ -69,17 +69,64 @@ export function Login({
                 kind="clone"
                 isOpen={flow.showCloneUI}
                 profileName={flow.activeProfileName}
+                reclaimPassword={flow.password}
+                onReclaimPasswordChange={flow.setPassword}
+                reclaimError={flow.reclaimError}
+                onClearReclaimError={() => flow.setReclaimError('')}
+                isReclaiming={flow.isLoggingIn}
+                onReclaim={async () => {
+                    const ok = await flow.handleHandover(true);
+                    if (ok) {
+                        flow.setShowCloneUI(false);
+                    }
+                }}
                 onStartRecovery={() => {
                     flow.setShowCloneUI(false);
+                    flow.setReclaimError('');
                     onSwitchToRestoreBackup();
                 }}
                 onSwitchOrLogout={() => {
                     flow.setShowCloneUI(false);
+                    flow.setReclaimError('');
                     flow.setFeedback('', null);
                 }}
                 secondaryCancelLabel={t('common.cancel', 'Cancel')}
                 onSecondaryCancel={() => {
                     flow.setShowCloneUI(false);
+                    flow.setReclaimError('');
+                    flow.setFeedback('', null);
+                }}
+            />
+
+            <DeviceLockoutModal
+                kind="fork"
+                isOpen={flow.showForkUI}
+                profileName={flow.activeProfileName}
+                reclaimPassword={flow.password}
+                onReclaimPasswordChange={flow.setPassword}
+                reclaimError={flow.reclaimError}
+                onClearReclaimError={() => flow.setReclaimError('')}
+                isReclaiming={flow.isLoggingIn}
+                onReclaim={async () => {
+                    const ok = await flow.handleHandover(true);
+                    if (ok) {
+                        flow.setShowForkUI(false);
+                    }
+                }}
+                onStartRecovery={() => {
+                    flow.setShowForkUI(false);
+                    flow.setReclaimError('');
+                    onSwitchToRestoreBackup();
+                }}
+                onSwitchOrLogout={() => {
+                    flow.setShowForkUI(false);
+                    flow.setReclaimError('');
+                    flow.setFeedback('', null);
+                }}
+                secondaryCancelLabel={t('common.cancel', 'Cancel')}
+                onSecondaryCancel={() => {
+                    flow.setShowForkUI(false);
+                    flow.setReclaimError('');
                     flow.setFeedback('', null);
                 }}
             />
@@ -183,6 +230,7 @@ export function Login({
                                 flow.setShowSupersededUI(false);
                                 flow.setReclaimError('');
                                 flow.setShowCloneUI(false);
+                                flow.setShowForkUI(false);
                                 flow.setFeedback('', null);
                             }}
                             onRequestRename={flow.handleOpenRename}

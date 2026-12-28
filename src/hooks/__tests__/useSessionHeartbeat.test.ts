@@ -369,4 +369,50 @@ describe('useSessionHeartbeat', () => {
         expect(onAutoLogout).toHaveBeenCalledTimes(1);
         expect(onAutoLogout).toHaveBeenCalledWith('inactivity');
     });
+
+    it('suppresses activity-rejection and status-poll auto-logout while emergency lockdown is active', async () => {
+        const lockedStatus: SessionStatusDto = {
+            isUnlocked: false,
+            hasCachedSession: false,
+            accessMode: 'locked',
+            baseAccessMode: 'locked',
+        };
+        vi.mocked(authService.refreshSessionActivity).mockResolvedValue(false);
+        vi.mocked(authService.getSessionStatus).mockResolvedValue(lockedStatus);
+
+        const lastHeartbeatRef = { current: 0 };
+        const onStatusSync = vi.fn();
+        const onAutoLogout = vi.fn();
+        const emergencyLockdownRef = { current: true };
+
+        renderHook(() =>
+            useSessionHeartbeat({
+                isAuthenticated: true,
+                hasCachedSession: true,
+                autoLogoutSeconds: 900,
+                autoLogoutOnHide: true,
+                isEmergencyLockdown: false,
+                isEmergencyLockdownRef: emergencyLockdownRef,
+                onStatusSync,
+                onAutoLogout,
+                lastHeartbeatRef,
+            }),
+        );
+
+        await act(async () => {
+            window.dispatchEvent(new Event('click'));
+            vi.advanceTimersByTime(10_000);
+            await Promise.resolve();
+        });
+        expect(onAutoLogout).not.toHaveBeenCalled();
+
+        // Positive baseline: once lockdown clears, the same locked status triggers auto-logout
+        emergencyLockdownRef.current = false;
+        await act(async () => {
+            vi.advanceTimersByTime(10_000);
+            await Promise.resolve();
+        });
+        expect(onAutoLogout).toHaveBeenCalledTimes(1);
+        expect(onAutoLogout).toHaveBeenCalledWith('inactivity');
+    });
 });

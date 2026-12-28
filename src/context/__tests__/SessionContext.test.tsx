@@ -1016,6 +1016,53 @@ describe('SessionContext and Session Timeout UX (APP-017)', () => {
     expect(sessionCtx.lockdownKind).toBeNull();
   });
 
+  it('keeps security lockdown overlay visible instead of auto-logging out on error.wallet.locked', async () => {
+    (authService.getSessionStatus as Mock).mockResolvedValue(fullStatus(true));
+
+    let sessionCtx!: ReturnType<typeof useSession>;
+    render(
+      <SessionProvider>
+        <SessionConsumer onContextReady={(ctx) => { sessionCtx = ctx; }} />
+      </SessionProvider>
+    );
+
+    await act(async () => {
+      screen.getByText('Login Alice').click();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('has-cached-session').textContent).toBe('true');
+    });
+
+    await act(async () => {
+      sessionCtx.triggerSecurityLockdown('fork', { folderName: 'alice_folder' });
+    });
+    expect(sessionCtx.isForkLocked).toBe(true);
+    expect(sessionCtx.lockdownDetails).toEqual({ folderName: 'alice_folder' });
+
+    await act(async () => {
+      await expect(
+        sessionCtx.protectAction(async () => {
+          throw { code: 'error.wallet.locked', message: 'Wallet is locked' };
+        })
+      ).rejects.toMatchObject({ code: 'error.wallet.locked' });
+    });
+    expect(sessionCtx.isForkLocked).toBe(true);
+    expect(sessionCtx.isAuthenticated).toBe(true);
+
+    // Positive baseline: once lockdown is cleared, error.wallet.locked logs out normally
+    await act(async () => {
+      sessionCtx.clearLocks();
+    });
+    await act(async () => {
+      await expect(
+        sessionCtx.protectAction(async () => {
+          throw { code: 'error.wallet.locked', message: 'Wallet is locked' };
+        })
+      ).rejects.toMatchObject({ code: 'error.wallet.locked' });
+    });
+    expect(sessionCtx.isAuthenticated).toBe(false);
+  });
+
   it('throws when useSession is called outside SessionProvider and returns null from useOptionalSession', () => {
     function InvalidConsumer() {
       useSession();

@@ -5,9 +5,11 @@ import { invoke } from '@tauri-apps/api/core';
 import { UiModeProvider } from '../../../context/UiModeContext';
 
 const mockNavigate = vi.fn();
+let mockAppState: { view: string } | undefined = undefined;
 vi.mock('../../../context/NavigationContext', () => ({
   useNavigation: () => ({
     navigate: mockNavigate,
+    appState: mockAppState,
   }),
 }));
 
@@ -16,7 +18,7 @@ const mockNotifyLogout = vi.fn();
 const mockNotifyLogin = vi.fn();
 
 let mockLockdownKind: 'handover' | 'clone' | 'fork' | null = 'handover';
-let mockLockdownDetails: { targetEpoch?: number; isSeedRecovery?: boolean } | null = { targetEpoch: 5 };
+let mockLockdownDetails: { targetEpoch?: number; isSeedRecovery?: boolean; folderName?: string } | null = { targetEpoch: 5 };
 
 vi.mock('../../../context/SessionContext', () => ({
   useSession: () => ({
@@ -39,6 +41,7 @@ describe('ForkLockOverlay Component', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockAppState = undefined;
     mockLockdownKind = 'handover';
     mockLockdownDetails = { targetEpoch: 5 };
 
@@ -128,6 +131,7 @@ describe('ForkLockOverlay Component', () => {
         folderName: 'alice_folder',
         password: 'secret',
         localInstanceId: 'inst_123',
+        allowFromLock: true,
       });
       expect(mockClearLocks).toHaveBeenCalled();
       expect(mockNotifyLogin).toHaveBeenCalledWith('Alice', 'alice_folder');
@@ -161,6 +165,43 @@ describe('ForkLockOverlay Component', () => {
       expect(screen.getByText(/Device Synchronization Conflict Detected/i)).toBeInTheDocument();
       expect(screen.getByText(/Your profile history diverged across devices/i)).toBeInTheDocument();
       expect(screen.getByTestId('forklock-help-button')).toBeInTheDocument();
+    });
+  });
+
+  it('allows password-confirmed takeover from fork lockdown on restore_backup and navigates to logged_in', async () => {
+    mockLockdownKind = 'fork';
+    mockLockdownDetails = { folderName: 'alice_2' };
+    mockAppState = { view: 'restore_backup' };
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'list_profiles') {
+        return Promise.resolve([
+          { profileName: 'Alice', folderName: 'alice_1' },
+          { profileName: 'Alice', folderName: 'alice_2' },
+        ]);
+      }
+      if (cmd === 'get_local_instance_id') {
+        return Promise.resolve('inst_new');
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(<ForkLockOverlay onStartRecovery={mockOnStartRecovery} />);
+
+    fireEvent.click(await screen.findByTestId('lockout-reclaim-toggle'));
+    const passwordInput = await screen.findByPlaceholderText(/Password/i);
+    fireEvent.change(passwordInput, { target: { value: 'secret' } });
+    fireEvent.click(screen.getByTestId('lockout-reclaim-submit'));
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('handover_to_this_device', {
+        folderName: 'alice_2',
+        password: 'secret',
+        localInstanceId: 'inst_new',
+        allowFromLock: true,
+      });
+      expect(mockClearLocks).toHaveBeenCalled();
+      expect(mockNotifyLogin).toHaveBeenCalledWith('Alice', 'alice_2');
+      expect(mockNavigate).toHaveBeenCalledWith({ view: 'logged_in' });
     });
   });
 
@@ -203,6 +244,7 @@ describe('ForkLockOverlay Component', () => {
         folderName: 'alice_2',
         password: 'secret',
         localInstanceId: 'inst_123',
+        allowFromLock: true,
       });
     });
   });

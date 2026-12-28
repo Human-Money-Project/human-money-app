@@ -175,6 +175,15 @@ pub struct FrontendBackupSyncResult {
     pub skipped_wifi_only: bool,
 }
 
+/// Remote `seal` metadata returned by `probe_sync_backup` when a server holds a seal for this identity.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSealProbeDto {
+    pub epoch: u32,
+    pub tx_nonce: u64,
+    pub requires_takeover_confirmation: bool,
+}
+
 /// Non-silent probe result when searching sync services for an encrypted backup.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -190,6 +199,8 @@ pub struct SyncBackupProbeResultDto {
     pub error: Option<String>,
     #[serde(default)]
     pub active_remote_seal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_seal_info: Option<RemoteSealProbeDto>,
 }
 
 /// Live progress emitted via `humoco://restore-probe-progress` while probing/downloading sync backups.

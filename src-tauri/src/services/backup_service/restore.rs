@@ -12,6 +12,7 @@ use crate::{
 };
 use human_money_core::{app_service::AppService, models::backup::EncryptedBackupManifest};
 
+#[cfg(test)]
 pub(crate) fn restore_backup_impl(
     source_path: &Path,
     credentials: BackupRestoreCredentials<'_>,
@@ -26,18 +27,52 @@ pub(crate) fn restore_backup_impl(
     ),
     FrontendError,
 > {
+    restore_backup_with_takeover_impl(
+        source_path,
+        credentials,
+        new_password,
+        local_instance_id,
+        None,
+        service,
+    )
+}
+
+pub(crate) fn restore_backup_with_takeover_impl(
+    source_path: &Path,
+    credentials: BackupRestoreCredentials<'_>,
+    new_password: &str,
+    local_instance_id: String,
+    takeover_remote_epoch: Option<u32>,
+    service: &mut AppService,
+) -> Result<
+    (
+        human_money_core::models::backup::RestoreOutcome,
+        String,
+        HashMap<String, String>,
+    ),
+    FrontendError,
+> {
     let resolved_path = resolve_backup_dir_for_restore(source_path, service, &credentials)?;
     let parts = read_backup_parts(&resolved_path)?;
 
-    let outcome = service
-        .restore_backup(
+    let outcome = match takeover_remote_epoch {
+        Some(remote_epoch) => service.restore_backup_with_takeover(
             &parts.manifest_bytes,
             &parts.blobs,
             credentials,
             new_password,
             local_instance_id,
-        )
-        .map_err(FrontendError::from)?;
+            Some(remote_epoch),
+        ),
+        None => service.restore_backup(
+            &parts.manifest_bytes,
+            &parts.blobs,
+            credentials,
+            new_password,
+            local_instance_id,
+        ),
+    }
+    .map_err(FrontendError::from)?;
 
     let profile_name = service
         .list_profiles()
@@ -151,17 +186,50 @@ pub(crate) async fn finalize_restored_wallet_and_reconcile_l2(
     app_opt: Option<&tauri::AppHandle>,
     resolved_sync_targets: Option<&[crate::models::ResolvedSyncTargetDto]>,
 ) -> Result<(FrontendRestoreOutcomeDto, crate::session::SessionToken), FrontendError> {
+    finalize_restored_wallet_and_reconcile_l2_with_takeover(
+        source_path,
+        credentials,
+        new_password,
+        local_instance_id,
+        replace_folder_name,
+        wallet_data_dir,
+        standards_dir,
+        tmp_restore_dir,
+        state,
+        app_opt,
+        resolved_sync_targets,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn finalize_restored_wallet_and_reconcile_l2_with_takeover(
+    source_path: &Path,
+    credentials: BackupRestoreCredentials<'_>,
+    new_password: &str,
+    local_instance_id: String,
+    replace_folder_name: Option<&str>,
+    wallet_data_dir: &Path,
+    standards_dir: &Path,
+    tmp_restore_dir: &Path,
+    state: &AppState,
+    app_opt: Option<&tauri::AppHandle>,
+    resolved_sync_targets: Option<&[crate::models::ResolvedSyncTargetDto]>,
+    takeover_remote_epoch: Option<u32>,
+) -> Result<(FrontendRestoreOutcomeDto, crate::session::SessionToken), FrontendError> {
     let mut replace_lock = replace_folder_name
         .map(|old_folder| state.acquire_profile_lock(old_folder))
         .transpose()?;
 
     let (restored_session, outcome, mut profile_name, custom_standards) = {
         let mut service = state.lock_service()?;
-        let (outcome, profile_name, custom_standards) = restore_backup_impl(
+        let (outcome, profile_name, custom_standards) = restore_backup_with_takeover_impl(
             source_path,
             credentials,
             new_password,
             local_instance_id,
+            takeover_remote_epoch,
             &mut service,
         )?;
         let setup_res = (|| -> Result<_, FrontendError> {
@@ -229,10 +297,21 @@ pub(crate) async fn finalize_restored_wallet_and_reconcile_l2(
                         })
                     })
                     .unwrap_or(true);
-            if has_active_anchored {
+            let committed_epoch = service
+                .get_current_seal()
+                .ok()
+                .flatten()
+                .map(|s| s.payload.epoch);
+            if has_active_anchored || takeover_remote_epoch.is_some() {
                 state
                     .mutate_internal_lifecycle(&mut service, Some(new_password), |lc| {
-                        lc.pending_restore_l2_reconciliation = true;
+                        if has_active_anchored {
+                            lc.pending_restore_l2_reconciliation = true;
+                        }
+                        if takeover_remote_epoch.is_some() {
+                            lc.takeover_confirmed_epoch = committed_epoch;
+                            lc.wallet_sync_alert = None;
+                        }
                     })
                     .map_err(FrontendError::from)?;
             }
@@ -344,6 +423,19 @@ pub(crate) async fn finalize_restored_wallet_and_reconcile_l2(
         );
     }
 
+    if takeover_remote_epoch.is_some() && state.is_generation_current(restored_session.generation) {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            crate::services::seal_sync::poll_and_sync_seal_impl(
+                state,
+                app_opt,
+                Some(new_password.to_string()),
+                true,
+            ),
+        )
+        .await;
+    }
+
     state.wake_sync_coordinator(crate::state::SyncWakeRequest {
         seal: true,
         seal_net_immediate: true,
@@ -377,6 +469,8 @@ pub(crate) async fn restore_wallet_backup_impl(
     local_instance_id: String,
     replace_folder_name: Option<&str>,
     resolved_sync_targets: Option<&[crate::models::ResolvedSyncTargetDto]>,
+    confirm_takeover: Option<bool>,
+    takeover_remote_epoch: Option<u32>,
     state: &AppState,
     app: &tauri::AppHandle,
 ) -> Result<FrontendRestoreOutcomeDto, FrontendError> {
@@ -404,7 +498,13 @@ pub(crate) async fn restore_wallet_backup_impl(
     let standards_dir = app_dir.join("voucher_standards");
     let tmp_restore_dir = app_dir.join("tmp_restore");
 
-    let (outcome, _session) = finalize_restored_wallet_and_reconcile_l2(
+    let effective_takeover_epoch = if confirm_takeover == Some(true) {
+        Some(takeover_remote_epoch.unwrap_or(0))
+    } else {
+        None
+    };
+
+    let (outcome, _session) = finalize_restored_wallet_and_reconcile_l2_with_takeover(
         Path::new(source_path),
         credentials,
         new_password,
@@ -416,6 +516,7 @@ pub(crate) async fn restore_wallet_backup_impl(
         state,
         Some(app),
         resolved_sync_targets,
+        effective_takeover_epoch,
     )
     .await?;
     Ok(outcome)

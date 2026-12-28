@@ -83,12 +83,30 @@ pub async fn create_profile(
     language: MnemonicLanguage,
     retain_mnemonic: Option<bool>,
     is_seed_recovery: Option<bool>,
+    confirm_takeover: Option<bool>,
+    takeover_remote_epoch: Option<u32>,
     initial_reach_preset: Option<String>,
     initial_sync_targets: Option<Vec<crate::models::ResolvedSyncTargetDto>>,
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<String, FrontendError> {
     info!("Creating new profile (language={:?})...", language);
+    let takeover_min_epoch = if is_seed_recovery.unwrap_or(false) && confirm_takeover == Some(true)
+    {
+        let next_epoch = takeover_remote_epoch
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| {
+                FrontendError::from(human_money_core::Error::Storage(
+                    human_money_core::StorageError::IntegrityViolation(
+                        "WalletSeal epoch overflow during device takeover".to_string(),
+                    ),
+                ))
+            })?;
+        Some(next_epoch.max(1))
+    } else {
+        None
+    };
     let (created_folder_name, session) = {
         let mut service = state.service.lock().unwrap();
         let existing_folders: std::collections::HashSet<String> = service
@@ -97,7 +115,9 @@ pub async fn create_profile(
             .unwrap_or_default();
         let core_language = language.into();
         let retain = retain_mnemonic.unwrap_or(true);
-        let creation_origin = if is_seed_recovery.unwrap_or(false) {
+        let creation_origin = if let Some(min_epoch) = takeover_min_epoch {
+            human_money_core::ProfileCreationOrigin::SeedRecoveryTakeover { min_epoch }
+        } else if is_seed_recovery.unwrap_or(false) {
             human_money_core::ProfileCreationOrigin::SeedOnlyRecovery
         } else {
             human_money_core::ProfileCreationOrigin::Fresh
@@ -185,7 +205,10 @@ pub async fn create_profile(
                         save_store(
                             &mut service,
                             STORE_INTERNAL_LIFECYCLE,
-                            &InternalLifecycleState::default(),
+                            &InternalLifecycleState {
+                                takeover_confirmed_epoch: takeover_min_epoch,
+                                ..InternalLifecycleState::default()
+                            },
                             Some(&password),
                         )
                         .map_err(|e| {
@@ -603,21 +626,176 @@ pub(crate) fn handover_to_this_device_impl(
     }
 }
 
+pub(crate) async fn takeover_to_this_device_impl(
+    folder_name: &str,
+    password: &str,
+    local_instance_id: String,
+    profile_dir: Option<&Path>,
+    state: &AppState,
+    app: Option<&tauri::AppHandle>,
+) -> Result<u32, FrontendError> {
+    info!("Attempting explicit device takeover...");
+    let max_remote_epoch = if let Some(dir) = profile_dir {
+        crate::services::seal_sync::probe_max_remote_seal_epoch_for_locked_profile(
+            dir,
+            password,
+            std::time::Duration::from_secs(3),
+        )
+        .await
+    } else {
+        None
+    };
+
+    let (committed_epoch, session, integrity_valid) = {
+        let pending_lock = state.acquire_profile_lock(folder_name)?;
+        let mut service = state.service.lock().unwrap();
+        let new_epoch = match service.takeover_to_this_device(
+            folder_name,
+            password,
+            local_instance_id,
+            max_remote_epoch,
+        ) {
+            Ok(ep) => ep,
+            Err(e) => {
+                error!("Device takeover failed: {}", e);
+                return Err(FrontendError::from(e));
+            }
+        };
+        info!(
+            "Device takeover successful! Bound to this device at epoch {}.",
+            new_epoch
+        );
+
+        if let Some(app_handle) = app {
+            let user_id = service
+                .with_wallet_and_identity(|_, id| id.user_id.clone())
+                .ok();
+            if let Ok(config_dir) = app_handle.path().app_config_dir() {
+                let backend = crate::biometric::SystemBiometricBackend::new(Some(app_handle));
+                pin_keystore::wipe_daily_auth_for_profile(
+                    &backend,
+                    &config_dir,
+                    folder_name,
+                    Some(state),
+                );
+            } else {
+                state.clear_one_shot_pin_grant();
+            }
+            if let Err(e) = record_profile_metadata(app_handle, folder_name, user_id) {
+                error!("Failed to update profile metadata: {}", e);
+            }
+        } else {
+            state.clear_one_shot_pin_grant();
+        }
+
+        if let Err(err) = state
+            .initialize_profile_session(&mut service, password)
+            .map_err(FrontendError::from)
+        {
+            state.rollback_failed_session(&mut service);
+            return Err(err);
+        }
+        let has_pending_reconcile =
+            crate::services::l2_anchor_service::has_pending_anchored_reconciliation_vouchers(
+                &service,
+            );
+        if let Err(err) = state
+            .mutate_internal_lifecycle(&mut service, Some(password), |lc| {
+                lc.takeover_confirmed_epoch = Some(new_epoch);
+                lc.wallet_sync_alert = None;
+                if has_pending_reconcile {
+                    lc.pending_restore_l2_reconciliation = true;
+                }
+            })
+            .map_err(FrontendError::from)
+        {
+            state.rollback_failed_session(&mut service);
+            return Err(err);
+        }
+        let session = match state.session_token_for_service(&service) {
+            Ok(s) => s,
+            Err(err) => {
+                state.rollback_failed_session(&mut service);
+                return Err(err);
+            }
+        };
+        let integrity_valid = matches!(
+            service.check_integrity(Some(password)),
+            Ok(human_money_core::IntegrityReport::Valid)
+        );
+        state.commit_profile_lock(pending_lock);
+        (new_epoch, session, integrity_valid)
+    };
+
+    if state.is_generation_current(session.generation) {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            crate::services::seal_sync::poll_and_sync_seal_impl(
+                state,
+                app,
+                Some(password.to_string()),
+                true,
+            ),
+        )
+        .await;
+    }
+
+    state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+        seal: true,
+        seal_net_immediate: true,
+        ..Default::default()
+    });
+
+    if integrity_valid {
+        if let Some(app_handle) = app {
+            crate::services::common::spawn_pending_l2_reconciliation(app_handle, session, password);
+        }
+    }
+
+    Ok(committed_epoch)
+}
+
 #[tauri::command]
-pub fn handover_to_this_device(
+pub async fn handover_to_this_device(
     folder_name: String,
     password: String,
     local_instance_id: String,
-    state: tauri::State<AppState>,
+    allow_from_lock: Option<bool>,
+    state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), FrontendError> {
-    handover_to_this_device_impl(
-        &folder_name,
-        &password,
-        local_instance_id,
-        &state,
-        Some(&app),
-    )
+    if allow_from_lock == Some(true) {
+        let profile_dir = if folder_name.is_empty()
+            || folder_name.contains('/')
+            || folder_name.contains('\\')
+            || folder_name.contains("..")
+        {
+            None
+        } else {
+            app.path()
+                .app_data_dir()
+                .ok()
+                .map(|d| d.join("wallet_data").join(&folder_name))
+        };
+        takeover_to_this_device_impl(
+            &folder_name,
+            &password,
+            local_instance_id,
+            profile_dir.as_deref(),
+            &state,
+            Some(&app),
+        )
+        .await?;
+        Ok(())
+    } else {
+        handover_to_this_device_impl(
+            &folder_name,
+            &password,
+            local_instance_id,
+            &state,
+            Some(&app),
+        )
+    }
 }
 
 pub fn logout_impl(state: &AppState) {

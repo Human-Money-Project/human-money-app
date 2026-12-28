@@ -1288,4 +1288,163 @@ describe('RestoreBackupView', () => {
         });
         expect(screen.getByTestId('sync-not-found-banner')).toHaveTextContent(/contact link/i);
     });
+
+    it('requires explicit takeover checkbox before restoring when remote seal diverges from backup', async () => {
+        vi.mocked(backupService.probeSyncBackup).mockResolvedValue({
+            status: 'found',
+            stagedPath: '/tmp/staged.hmcbackup',
+            matchedKeyKind: 'stealth',
+            sourceUrl: 'https://postbox.example.org/sync.php',
+            inspection: {
+                profileName: 'Alice Sync',
+                userId: 'did:key:z6MkAlice',
+                epoch: 0,
+                txNonce: 3,
+                sealTimestamp: '2026-01-01T00:00:00Z',
+                blobCount: 4,
+                customStandardCount: 0,
+                protectionMode: 'mnemonic',
+                localCollision: null,
+            },
+            userId: 'did:key:z6MkAlice',
+            localCollision: null,
+            resolvedSyncTargets: [
+                {
+                    writeUrl: 'https://postbox.example.org/sync.php',
+                    readUrl: 'https://postbox.example.org/postbox_data',
+                    dropPub: '11'.repeat(32),
+                    registerUrl: null,
+                },
+            ],
+            error: null,
+            activeRemoteSeal: true,
+            remoteSealInfo: {
+                epoch: 2,
+                txNonce: 5,
+                requiresTakeoverConfirmation: true,
+            },
+        });
+        vi.mocked(backupService.restoreBackup).mockResolvedValue({
+            folderName: 'alice_sync',
+            profileName: 'Alice Sync',
+            activeVoucherQueriesCount: 0,
+            reconciledSpentCount: 0,
+            restoredStandardsCount: 0,
+            l2ReconciliationStatus: 'no_anchored_vouchers',
+        });
+
+        render(<RestoreBackupView onRestoreSuccess={onRestoreSuccess} onBack={onBack} />);
+
+        fireEvent.click(screen.getByTestId('choose-words-or-sheet-btn'));
+        fireEvent.change(screen.getByTestId('restore-words-word-0'), {
+            target: { value: VALID_12 },
+        });
+        fireEvent.change(screen.getByTestId('restore-sync-input'), {
+            target: { value: 'https://postbox.example.org' },
+        });
+        await waitFor(() => {
+            expect(screen.getByTestId('words-continue-btn')).not.toBeDisabled();
+        });
+        fireEvent.click(screen.getByTestId('words-continue-btn'));
+
+        const checkbox = await screen.findByTestId('restore-takeover-confirm-checkbox');
+        const submitBtn = screen.getByTestId('restore-submit-btn');
+        expect(submitBtn).toBeDisabled();
+
+        fireEvent.change(screen.getByTestId('new-device-password-input'), {
+            target: { value: 'StrongPass123!' },
+        });
+        fireEvent.change(screen.getByTestId('confirm-device-password-input'), {
+            target: { value: 'StrongPass123!' },
+        });
+        expect(submitBtn).toBeDisabled();
+
+        fireEvent.click(checkbox);
+        expect(submitBtn).not.toBeDisabled();
+        fireEvent.click(submitBtn);
+
+        await waitFor(() => {
+            expect(backupService.restoreBackup).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    confirmTakeover: true,
+                    takeoverRemoteEpoch: 2,
+                }),
+            );
+        });
+    });
+
+    it('skips takeover checkbox for local reset_pw collision choice and requires it when switching to replace', async () => {
+        vi.mocked(backupService.probeSyncBackup).mockResolvedValue({
+            status: 'found',
+            stagedPath: '/tmp/staged.hmcbackup',
+            matchedKeyKind: 'stealth',
+            sourceUrl: 'https://postbox.example.org/sync.php',
+            inspection: {
+                profileName: 'Alice Local',
+                userId: 'did:key:z6MkAlice',
+                epoch: 1,
+                txNonce: 4,
+                sealTimestamp: '2026-01-01T00:00:00Z',
+                blobCount: 4,
+                customStandardCount: 0,
+                protectionMode: 'mnemonic',
+                localCollision: {
+                    folderName: 'alice_local',
+                    profileName: 'Alice Local',
+                    userId: 'did:key:z6MkAlice',
+                    localEpoch: 1,
+                    localTxNonce: 4,
+                    isLockedOrConflicted: false,
+                },
+            },
+            userId: 'did:key:z6MkAlice',
+            localCollision: {
+                folderName: 'alice_local',
+                profileName: 'Alice Local',
+                userId: 'did:key:z6MkAlice',
+                localEpoch: 1,
+                localTxNonce: 4,
+                isLockedOrConflicted: false,
+            },
+            resolvedSyncTargets: [
+                {
+                    writeUrl: 'https://postbox.example.org/sync.php',
+                    readUrl: 'https://postbox.example.org/postbox_data',
+                    dropPub: '11'.repeat(32),
+                    registerUrl: null,
+                },
+            ],
+            error: null,
+            activeRemoteSeal: true,
+            remoteSealInfo: {
+                epoch: 2,
+                txNonce: 0,
+                requiresTakeoverConfirmation: true,
+            },
+        });
+
+        render(<RestoreBackupView onRestoreSuccess={onRestoreSuccess} onBack={onBack} />);
+
+        fireEvent.click(screen.getByTestId('choose-words-or-sheet-btn'));
+        fireEvent.change(screen.getByTestId('restore-words-word-0'), {
+            target: { value: VALID_12 },
+        });
+        fireEvent.change(screen.getByTestId('restore-sync-input'), {
+            target: { value: 'https://postbox.example.org' },
+        });
+        await waitFor(() => {
+            expect(screen.getByTestId('words-continue-btn')).not.toBeDisabled();
+        });
+        fireEvent.click(screen.getByTestId('words-continue-btn'));
+
+        const submitBtn = await screen.findByTestId('restore-submit-btn');
+        expect(screen.queryByTestId('restore-takeover-confirm-checkbox')).not.toBeInTheDocument();
+        expect(submitBtn).not.toBeDisabled();
+
+        fireEvent.click(screen.getByTestId('collision-choice-replace'));
+        const checkbox = await screen.findByTestId('restore-takeover-confirm-checkbox');
+        expect(submitBtn).toBeDisabled();
+        fireEvent.click(checkbox);
+        expect(submitBtn).not.toBeDisabled();
+    });
 });

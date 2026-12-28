@@ -83,6 +83,7 @@ export interface HandoverArgs {
     folderName: string;
     password?: string;
     targetInstanceId: string;
+    allowFromLock?: boolean;
 }
 
 export interface ChangePasswordResultDto {
@@ -112,7 +113,8 @@ export const authService = {
         return await invoke<void>("handover_to_this_device", {
             folderName: args.folderName,
             password: args.password,
-            localInstanceId: args.targetInstanceId
+            localInstanceId: args.targetInstanceId,
+            allowFromLock: args.allowFromLock ?? false
         });
     },
 

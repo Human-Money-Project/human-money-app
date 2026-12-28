@@ -1,6 +1,7 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+    AlertTriangle,
     CheckCircle2,
     FileText,
     Folder,
@@ -301,12 +302,50 @@ const DevicePasswordInputs: React.FC<{
     );
 };
 
+const TakeoverConfirmationCard: React.FC<{
+    checked: boolean;
+    onChange: (checked: boolean) => void;
+}> = ({ checked, onChange }) => {
+    const { t } = useTranslation();
+    return (
+        <div
+            data-testid="restore-takeover-confirm-card"
+            className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-2.5 text-left"
+        >
+            <div className="flex items-start gap-2 text-amber-900">
+                <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                    <p className="text-xs font-bold">{t('backup.restoreTakeoverConfirmTitle')}</p>
+                    <p className="text-xs text-amber-800 leading-relaxed">
+                        {t('backup.restoreTakeoverConfirmDesc')}
+                    </p>
+                </div>
+            </div>
+            <label className="flex items-start gap-2.5 cursor-pointer pt-1">
+                <input
+                    type="checkbox"
+                    data-testid="restore-takeover-confirm-checkbox"
+                    checked={checked}
+                    onChange={(e) => onChange(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-amber-400 text-amber-600 focus:ring-amber-500 cursor-pointer shrink-0"
+                />
+                <span className="text-xs font-semibold text-amber-950">
+                    {t('backup.restoreTakeoverConfirmCheckbox')}
+                </span>
+            </label>
+        </div>
+    );
+};
+
 export interface DevicePasswordRestoreFormProps {
     collision: LocalProfileCollisionDto | null;
     collisionChoice: 'reset_pw' | 'replace';
     newPassword: string;
     confirmNewPassword: string;
     isBusy: boolean;
+    requiresTakeoverConfirmation?: boolean;
+    takeoverConfirmed?: boolean;
+    onTakeoverConfirmedChange?: (checked: boolean) => void;
     onNewPasswordChange: (value: string) => void;
     onConfirmNewPasswordChange: (value: string) => void;
     onSubmit: (e: React.FormEvent) => void;
@@ -322,6 +361,9 @@ export const DevicePasswordRestoreForm: React.FC<DevicePasswordRestoreFormProps>
     newPassword,
     confirmNewPassword,
     isBusy,
+    requiresTakeoverConfirmation = false,
+    takeoverConfirmed = false,
+    onTakeoverConfirmedChange,
     onNewPasswordChange,
     onConfirmNewPasswordChange,
     onSubmit,
@@ -352,11 +394,18 @@ export const DevicePasswordRestoreForm: React.FC<DevicePasswordRestoreFormProps>
                 />
             </div>
 
+            {requiresTakeoverConfirmation && onTakeoverConfirmedChange && (
+                <TakeoverConfirmationCard
+                    checked={takeoverConfirmed}
+                    onChange={onTakeoverConfirmedChange}
+                />
+            )}
+
             <Button
                 data-testid="restore-submit-btn"
                 type="submit"
                 variant="primary"
-                disabled={isBusy}
+                disabled={isBusy || (requiresTakeoverConfirmation && !takeoverConfirmed)}
                 className="w-full mt-2"
             >
                 {isBusy ? (
@@ -387,6 +436,9 @@ export interface DirectProfileSetupFormProps {
     newPassword: string;
     confirmNewPassword: string;
     isBusy: boolean;
+    requiresTakeoverConfirmation?: boolean;
+    takeoverConfirmed?: boolean;
+    onTakeoverConfirmedChange?: (checked: boolean) => void;
     onProfileNameChange: (value: string) => void;
     onNewPasswordChange: (value: string) => void;
     onConfirmNewPasswordChange: (value: string) => void;
@@ -404,6 +456,9 @@ export const DirectProfileSetupForm: React.FC<DirectProfileSetupFormProps> = ({
     newPassword,
     confirmNewPassword,
     isBusy,
+    requiresTakeoverConfirmation = false,
+    takeoverConfirmed = false,
+    onTakeoverConfirmedChange,
     onProfileNameChange,
     onNewPasswordChange,
     onConfirmNewPasswordChange,
@@ -467,11 +522,18 @@ export const DirectProfileSetupForm: React.FC<DirectProfileSetupFormProps> = ({
                 onConfirmNewPasswordChange={onConfirmNewPasswordChange}
             />
 
+            {requiresTakeoverConfirmation && onTakeoverConfirmedChange && (
+                <TakeoverConfirmationCard
+                    checked={takeoverConfirmed}
+                    onChange={onTakeoverConfirmedChange}
+                />
+            )}
+
             <Button
                 data-testid="direct-open-profile-submit-btn"
                 type="submit"
                 variant="primary"
-                disabled={isBusy}
+                disabled={isBusy || (requiresTakeoverConfirmation && !takeoverConfirmed)}
                 className="w-full mt-2"
             >
                 {isBusy ? (

@@ -1,5 +1,5 @@
 // src/hooks/useSessionHeartbeat.ts
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { authService, SessionStatusDto } from '../services/authService';
 import { logger } from '../utils/log';
 import { stringifyError } from '../utils/errorHelper';
@@ -15,6 +15,7 @@ export interface SessionHeartbeatOptions {
     autoLogoutSeconds: number | null;
     autoLogoutOnHide: boolean;
     isEmergencyLockdown?: boolean;
+    isEmergencyLockdownRef?: React.MutableRefObject<boolean>;
     onStatusSync: (status: SessionStatusDto) => void;
     onAutoLogout: (reason: 'inactivity' | 'background') => void;
     lastHeartbeatRef: React.MutableRefObject<number>;
@@ -27,6 +28,7 @@ export function useSessionHeartbeat({
     autoLogoutSeconds,
     autoLogoutOnHide,
     isEmergencyLockdown = false,
+    isEmergencyLockdownRef: externalEmergencyLockdownRef,
     onStatusSync,
     onAutoLogout,
     lastHeartbeatRef,
@@ -36,7 +38,7 @@ export function useSessionHeartbeat({
     const hasCachedSessionRef = useRef(hasCachedSession);
     const autoLogoutSecondsRef = useRef(autoLogoutSeconds);
     const autoLogoutOnHideRef = useRef(autoLogoutOnHide);
-    const isEmergencyLockdownRef = useRef(isEmergencyLockdown);
+    const internalEmergencyLockdownRef = useRef(isEmergencyLockdown);
     const getSessionGenRef = useRef(getSessionGen);
     const onAutoLogoutRef = useRef(onAutoLogout);
     const lastActivityAtRef = useRef(Date.now());
@@ -45,9 +47,14 @@ export function useSessionHeartbeat({
     hasCachedSessionRef.current = hasCachedSession;
     autoLogoutSecondsRef.current = autoLogoutSeconds;
     autoLogoutOnHideRef.current = autoLogoutOnHide;
-    isEmergencyLockdownRef.current = isEmergencyLockdown;
+    internalEmergencyLockdownRef.current = isEmergencyLockdown;
     getSessionGenRef.current = getSessionGen;
     onAutoLogoutRef.current = onAutoLogout;
+
+    const isLockdownActive = useCallback(
+        () => Boolean(internalEmergencyLockdownRef.current || externalEmergencyLockdownRef?.current),
+        [externalEmergencyLockdownRef],
+    );
 
     // Reset local activity clock whenever a session begins
     useEffect(() => {
@@ -59,7 +66,7 @@ export function useSessionHeartbeat({
     // Global Activity Listener + capture-phase file-input guard
     useEffect(() => {
         const handleActivity = () => {
-            if (!isAuthenticatedRef.current) return;
+            if (!isAuthenticatedRef.current || isLockdownActive()) return;
             const now = Date.now();
             const limitSecs = autoLogoutSecondsRef.current;
             if (
@@ -81,6 +88,7 @@ export function useSessionHeartbeat({
                         if (
                             stillActive === false &&
                             isAuthenticatedRef.current &&
+                            !isLockdownActive() &&
                             (expectedGen === undefined ||
                                 getSessionGenRef.current?.() === expectedGen)
                         ) {
@@ -117,17 +125,18 @@ export function useSessionHeartbeat({
             window.removeEventListener('pointerdown', handleActivity);
             document.removeEventListener('click', handleFileInputClick, true);
         };
-    }, [lastHeartbeatRef]);
+    }, [isLockdownActive, lastHeartbeatRef]);
 
     // Polling for Session Status + immediate refresh/auto-logout on background/foreground transitions
     useEffect(() => {
         const checkStatus = async () => {
-            if (!isAuthenticatedRef.current) return;
+            if (!isAuthenticatedRef.current || isLockdownActive()) return;
             const expectedGen = getSessionGenRef.current?.();
             try {
                 const status = await authService.getSessionStatus();
                 if (
                     !isAuthenticatedRef.current ||
+                    isLockdownActive() ||
                     (expectedGen !== undefined &&
                         getSessionGenRef.current?.() !== expectedGen)
                 ) {
@@ -153,7 +162,7 @@ export function useSessionHeartbeat({
             if (document.visibilityState === 'hidden') {
                 if (
                     autoLogoutOnHideRef.current &&
-                    !isEmergencyLockdownRef.current &&
+                    !isLockdownActive() &&
                     !consumeHideSuppression()
                 ) {
                     logger.info('App hidden with autoLogoutOnHide enabled: logging out.');
@@ -164,6 +173,7 @@ export function useSessionHeartbeat({
 
             if (document.visibilityState === 'visible') {
                 clearPendingHideSuppression();
+                if (isLockdownActive()) return;
                 const limitSecs = autoLogoutSecondsRef.current;
                 if (
                     typeof limitSecs === 'number' &&
@@ -184,5 +194,5 @@ export function useSessionHeartbeat({
             clearInterval(interval);
             document.removeEventListener('visibilitychange', handleVisibilityChange);
         };
-    }, [onStatusSync]);
+    }, [isLockdownActive, onStatusSync]);
 }

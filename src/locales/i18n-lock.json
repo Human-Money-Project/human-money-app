@@ -401,6 +401,36 @@
       "it": "ai-translated"
     }
   },
+  "auth.lockoutTakeoverBtn": {
+    "source_text": "Take Over on This Device",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "auth.lockoutTakeoverDesc": {
+    "source_text": "Enter your profile password to continue using this profile here. Any other device still using it will be locked automatically as soon as it connects to the postbox.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "auth.lockoutTakeoverTitle": {
+    "source_text": "Take Over Profile on This Device",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "auth.loggedIn": {
     "source_text": "Logged In",
     "status": {
@@ -2654,6 +2684,36 @@
       "it": "ai-translated"
     },
     "ai_hint": "Heading shown on PostRestoreSummary when social recovery finishes without a sync backup archive."
+  },
+  "backup.restoreTakeoverConfirmCheckbox": {
+    "source_text": "Yes, take over my profile on this device and lock any previous device",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "backup.restoreTakeoverConfirmDesc": {
+    "source_text": "A newer or different active state was found on your postbox (for example after reinstalling the app or using another phone). If you continue here, this device takes over the profile and any still-active previous device will be locked automatically.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "backup.restoreTakeoverConfirmTitle": {
+    "source_text": "This profile was already used elsewhere",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
   },
   "backup.resumeSessionBtn": {
     "source_text": "Resume session",
@@ -21691,6 +21751,17 @@
       "it": "ai-translated"
     }
   },
+  "settings.syncBackupPausedByAutoSync": {
+    "source_text": "Paused while \"Sync automatically\" is turned off under \"Sync & Visibility\".",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    },
+    "ai_hint": "Post-commit audit fix for APP_UX_POLISH_PLAN (settings.syncBackupPausedByAutoSync)."
+  },
   "settings.syncBackupStaleLocal": {
     "source_text": "Backup rejected: A newer state already exists on the postbox. Please check whether you are running an outdated local copy.",
     "status": {
@@ -21721,17 +21792,6 @@
       "it": "ai-translated"
     },
     "ai_hint": "PLAN-10 unified backup status and UX"
-  },
-  "settings.syncBackupPausedByAutoSync": {
-    "source_text": "Paused while \"Sync automatically\" is turned off under \"Sync & Visibility\".",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    },
-    "ai_hint": "Post-commit audit fix for APP_UX_POLISH_PLAN (settings.syncBackupPausedByAutoSync)."
   },
   "settings.syncBackupToggleDesc": {
     "source_text": "Automatically uploads an encrypted backup to your Postbox a few seconds after every change.",

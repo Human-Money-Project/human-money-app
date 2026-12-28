@@ -540,6 +540,7 @@ describe('Login Component', () => {
         folderName: 'profile1',
         password: 'SecretPass123',
         localInstanceId: 'test-instance-id',
+        allowFromLock: false,
       });
       expect(screen.queryByText('did:key:z6MkHandoverUser')).toBeNull();
       expect(screen.getByTestId('tech-id-value')).toHaveTextContent('…erUser');
@@ -825,5 +826,62 @@ describe('Login Component', () => {
     expect(screen.queryByText('Protocol Alert')).not.toBeInTheDocument();
     expect(screen.queryByTestId('login-resume-social-banner')).not.toBeInTheDocument();
     expect(mockOnSwitchToCreate).not.toHaveBeenCalled();
+  });
+
+  it('opens fork lockout modal on walletLockedDueToFork and allows takeover with allowFromLock=true', async () => {
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'list_profiles') {
+        return Promise.resolve(mockProfiles);
+      }
+      if (cmd === 'get_local_instance_id') {
+        return Promise.resolve('test-instance-id');
+      }
+      if (cmd === 'login') {
+        return Promise.reject({
+          code: 'error.security.walletLockedDueToFork',
+          message: 'WalletLockedDueToFork',
+        });
+      }
+      if (cmd === 'handover_to_this_device') {
+        return Promise.resolve(undefined);
+      }
+      if (cmd === 'get_user_id') {
+        return Promise.resolve('did:key:zAliceFork');
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(
+      <Login
+        onLoginSuccess={mockOnLoginSuccess}
+        onSwitchToCreate={mockOnSwitchToCreate}
+        onSwitchToRestoreBackup={mockOnSwitchToRestoreBackup}
+        onSwitchToReset={mockOnSwitchToReset}
+      />
+    );
+
+    const passwordInput = await screen.findByLabelText(/Password/i);
+    fireEvent.change(passwordInput, { target: { value: 'Secret123!' } });
+    fireEvent.click(screen.getByRole('button', { name: /Login/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Device Synchronization Conflict Detected/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('lockout-reclaim-toggle'));
+    const reclaimSubmit = await screen.findByTestId('lockout-reclaim-submit');
+    const reclaimForm = reclaimSubmit.closest('form')!;
+    const modalPassword = within(reclaimForm).getByPlaceholderText(/Password/i);
+    fireEvent.change(modalPassword, { target: { value: 'Secret123!' } });
+    fireEvent.click(reclaimSubmit);
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('handover_to_this_device', {
+        folderName: 'profile1',
+        password: 'Secret123!',
+        localInstanceId: 'test-instance-id',
+        allowFromLock: true,
+      });
+    });
   });
 });

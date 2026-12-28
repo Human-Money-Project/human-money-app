@@ -25,7 +25,7 @@ export function ForkLockOverlay({ onStartRecovery }: ForkLockOverlayProps) {
         notifyLogout,
         notifyLogin,
     } = useSession();
-    const { navigate } = useNavigation();
+    const { navigate, appState } = useNavigation();
 
     const [profiles, setProfiles] = useState<ProfileInfo[]>([]);
     const [ownUserId, setOwnUserId] = useState<string | null>(null);
@@ -62,11 +62,15 @@ export function ForkLockOverlay({ onStartRecovery }: ForkLockOverlayProps) {
         ? profiles.filter((p) => p.profileName === profileName)
         : [];
     const autoResolvedProfile =
+        (lockdownDetails?.folderName
+            ? profiles.find((p) => p.folderName === lockdownDetails.folderName)
+            : undefined) ??
         (sessionFolderName ? profiles.find((p) => p.folderName === sessionFolderName) : undefined) ??
         (ownUserId ? profiles.find((p) => p.userId && p.userId === ownUserId) : undefined) ??
         (uniqueNameMatches.length === 1 ? uniqueNameMatches[0] : undefined) ??
         (profiles.length === 1 ? profiles[0] : undefined);
-    const folderName = autoResolvedProfile?.folderName || selectedFolderName || '';
+    const folderName =
+        autoResolvedProfile?.folderName || selectedFolderName || lockdownDetails?.folderName || '';
     const activeProfile = autoResolvedProfile ?? profiles.find((p) => p.folderName === folderName);
     const displayName = activeProfile?.profileName || profileName || t('profile.unknown');
 
@@ -97,9 +101,20 @@ export function ForkLockOverlay({ onStartRecovery }: ForkLockOverlayProps) {
                 folderName,
                 password: reclaimPassword,
                 targetInstanceId: localInstanceId,
+                allowFromLock: true,
             });
             clearLocks();
             notifyLogin(displayName, folderName || undefined);
+            if (
+                appState &&
+                (appState.view === 'loading' ||
+                    appState.view === 'needs_login' ||
+                    appState.view === 'needs_profile' ||
+                    appState.view === 'needs_recovery' ||
+                    appState.view === 'restore_backup')
+            ) {
+                navigate({ view: 'logged_in' });
+            }
         } catch (err) {
             setReclaimError(translateError(err, t));
         } finally {

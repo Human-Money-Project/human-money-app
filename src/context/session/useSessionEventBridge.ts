@@ -32,6 +32,7 @@ interface SecurityLockdownEventPayload {
     targetEpoch?: number;
     isSeedRecovery?: boolean;
     mirrorUrl?: string;
+    folderName?: string;
 }
 
 interface UseSessionEventBridgeParams {
@@ -302,6 +303,7 @@ export function useSessionEventBridge({
                         triggerSecurityLockdown(payload.reason, {
                             targetEpoch: payload.targetEpoch,
                             isSeedRecovery: payload.isSeedRecovery,
+                            folderName: payload.folderName,
                         });
                     },
                 ),

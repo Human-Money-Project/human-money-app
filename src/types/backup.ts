@@ -87,6 +87,12 @@ export interface FrontendBackupSyncResult {
     skippedWifiOnly?: boolean;
 }
 
+export interface RemoteSealProbeDto {
+    epoch: number;
+    txNonce: number;
+    requiresTakeoverConfirmation: boolean;
+}
+
 export interface SyncBackupProbeResultDto {
     status: 'found' | 'not_found' | 'unreachable';
     stagedPath: string | null;
@@ -98,6 +104,7 @@ export interface SyncBackupProbeResultDto {
     resolvedSyncTargets: ResolvedSyncTargetDto[];
     error: string | null;
     activeRemoteSeal?: boolean;
+    remoteSealInfo?: RemoteSealProbeDto | null;
 }
 
 export interface RestoreProbeProgressDto {

@@ -103,6 +103,8 @@ pub async fn restore_wallet_backup(
     local_instance_id: String,
     replace_folder_name: Option<String>,
     resolved_sync_targets: Option<Vec<crate::models::ResolvedSyncTargetDto>>,
+    confirm_takeover: Option<bool>,
+    takeover_remote_epoch: Option<u32>,
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<FrontendRestoreOutcomeDto, FrontendError> {
@@ -117,6 +119,8 @@ pub async fn restore_wallet_backup(
         local_instance_id,
         replace_folder_name.as_deref(),
         resolved_sync_targets.as_deref(),
+        confirm_takeover,
+        takeover_remote_epoch,
         &state,
         &app,
     )

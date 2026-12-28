@@ -77,6 +77,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const sessionGenRef = useRef(0);
     const pendingSessionSyncRef = useRef<Promise<void> | null>(null);
     const handleAutoLogoutRef = useRef<(reason: 'inactivity' | 'background') => void>(() => {});
+    const isEmergencyLockdownRef = useRef(false);
 
     const setFolderName = useCallback((folder: string) => {
         folderNameRef.current = folder;
@@ -85,6 +86,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
     const triggerSecurityLockdown = useCallback(
         (kind: SecurityLockdownKind, details?: SecurityLockdownDetails) => {
+            isEmergencyLockdownRef.current = kind !== null;
             setLockdownKind(kind);
             setLockdownDetails(details || null);
             setIsForkLocked(kind !== null);
@@ -180,6 +182,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                 const errCode = isBackendError(error) ? error.code : '';
 
                 if (errCode === 'error.wallet.locked' || errMsg.includes('Wallet is locked')) {
+                    if (isEmergencyLockdownRef.current) {
+                        logger.warn(
+                            'Backend rejected action while security lockdown is active; keeping lockdown overlay visible.',
+                        );
+                        throw error;
+                    }
                     logger.warn(
                         'Backend rejected action (wallet locked / auto-logged out). Logging out frontend session.',
                     );
@@ -247,6 +255,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                     errMsg.includes('No local security seal found')
                 ) {
                     logger.error('CRITICAL: Wallet requires seal recovery.');
+                    isEmergencyLockdownRef.current = true;
                     setIsRecoveryRequired(true);
                 }
                 throw error;
@@ -275,6 +284,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     });
 
     const clearLocks = useCallback(() => {
+        isEmergencyLockdownRef.current = false;
         setIsForkLocked(false);
         setIsRecoveryRequired(false);
         setLockdownKind(null);
@@ -443,6 +453,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const handleAutoLogout = useCallback(
         (reason: 'inactivity' | 'background') => {
             if (!isAuthenticatedRef.current) return;
+            if (isEmergencyLockdownRef.current) {
+                logger.info(
+                    `Skipping auto-logout (${reason}) while security lockdown overlay is active.`,
+                );
+                return;
+            }
             void profileService.logout().catch(() => {});
             notifyLogout({ reason });
         },
@@ -460,6 +476,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         autoLogoutSeconds,
         autoLogoutOnHide,
         isEmergencyLockdown: isForkLocked || isRecoveryRequired,
+        isEmergencyLockdownRef,
         onStatusSync,
         onAutoLogout: handleAutoLogout,
         lastHeartbeatRef,
