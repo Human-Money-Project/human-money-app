@@ -17,8 +17,6 @@ import {
     Globe,
     Building2,
     Users,
-    Copy,
-    Check,
     Tag,
     Briefcase,
     Calendar,
@@ -51,13 +49,13 @@ import ContactDialog from '../contacts/ContactDialog';
 import { ComposeMessageModal } from '../messages/ComposeMessageModal';
 import { ShareCardModal } from './ShareCardModal';
 import { AdCard, resolveAuthorHops } from './AdCard';
-import { copyToClipboard } from '../../utils/clipboard';
-import { truncateUserId, findContactByDid, isExactSameUserId } from '../../utils/userIdHelper';
+import { findContactByDid, isExactSameUserId } from '../../utils/userIdHelper';
 import { translateError, stringifyError } from '../../utils/errorHelper';
 import { logger } from '../../utils/log';
 import { Advanced } from '../ui/Advanced';
 import { Card } from '../ui/Card';
 import { Button } from '../ui/Button';
+import { TechId } from '../ui/TechId';
 import { ExternalContactLink } from '../ui/ExternalContactLink';
 
 export interface MarketPersonViewProps {
@@ -87,7 +85,6 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
     const { isCoolingDown, checkAndTriggerCooldown } = useRateLimitCooldown();
     const [contacts, setContacts] = useState<Contact[]>([]);
     const [isContactDialogOpen, setIsContactDialogOpen] = useState(false);
-    const [copiedDid, setCopiedDid] = useState(false);
 
     // Forwarding
     const [isForwarding, setIsForwarding] = useState(false);
@@ -100,7 +97,6 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
     const [composeContext, setComposeContext] = useState<ThreadContext>({ kind: 'direct' });
     const [existingThreads, setExistingThreads] = useState<FrontendMessageThread[]>([]);
 
-    const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const mountedRef = useRef(true);
     const syncSeqRef = useRef(0);
     const contactsSeqRef = useRef(0);
@@ -110,7 +106,6 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
         mountedRef.current = true;
         return () => {
             mountedRef.current = false;
-            if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
         };
     }, []);
 
@@ -179,15 +174,6 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
         : undefined;
     const hasReachableMessageSync =
         (currentPerson.cardSyncs?.length ?? 0) > 0 || (existingContact?.syncs?.length ?? 0) > 0;
-
-    const handleCopyDid = async () => {
-        const success = await copyToClipboard(paymentRecipientId);
-        if (success) {
-            setCopiedDid(true);
-            if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
-            copiedTimerRef.current = setTimeout(() => setCopiedDid(false), 2000);
-        }
-    };
 
     const handlePay = () => {
         navigate({ view: 'send_vouchers', initialRecipientId: paymentRecipientId });
@@ -478,15 +464,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                         {/* Metadata row */}
                         <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] text-theme-light">
                             <Advanced>
-                                <button
-                                    type="button"
-                                    onClick={handleCopyDid}
-                                    title={paymentRecipientId}
-                                    className="inline-flex items-center gap-1.5 font-mono bg-bg-app hover:bg-theme-subtle/30 px-2.5 py-1 rounded-lg border border-theme-subtle/50 transition-colors cursor-pointer"
-                                >
-                                    <span>{truncateUserId(paymentRecipientId)}</span>
-                                    {copiedDid ? <Check size={12} className="text-theme-success" /> : <Copy size={12} />}
-                                </button>
+                                <TechId value={paymentRecipientId} kind="did" compact />
                             </Advanced>
 
                             {formattedDate && (

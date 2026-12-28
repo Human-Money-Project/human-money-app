@@ -86,7 +86,7 @@ describe('QuickContactModal Component', () => {
         expect(screen.queryByText('Loading...')).not.toBeInTheDocument();
         expect(screen.getByText('Sync available')).toBeInTheDocument();
         expect(screen.getByTestId('quick-contact-qr-svg')).toBeInTheDocument();
-        expect(screen.getByText(/H1oMrY/)).toBeInTheDocument();
+        expect(screen.getByText('did:…oMrY')).toBeInTheDocument();
         expect(screen.queryByText(/did:key:z6MkpTHR8VNs/)).not.toBeInTheDocument();
         expect(screen.getByTestId('quick-contact-copy-button')).toBeInTheDocument();
         unmount();
@@ -109,7 +109,9 @@ describe('QuickContactModal Component', () => {
         );
 
         await waitFor(() => {
-            expect(screen.getByText(/did:key:z6MkpTHR8VNsBxYqzFoH1oMrY/)).toBeInTheDocument();
+            const valueEl = screen.getByTestId('tech-id-value');
+            expect(valueEl).toHaveTextContent('did:key:z6MkpTHR…oMrY');
+            expect(valueEl).toHaveAttribute('title', 'did:key:z6MkpTHR8VNsBxYqzFoH1oMrY');
         });
     });
 

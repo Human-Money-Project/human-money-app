@@ -5,6 +5,7 @@ import { Check, Copy, Hash } from 'lucide-react';
 import { UserAvatar } from './UserAvatar';
 import { useUiMode } from '../../context/UiModeContext';
 import { copyToClipboard } from '../../utils/clipboard';
+import { formatShortDid } from '../../utils/userIdHelper';
 
 export type TechIdKind = 'did' | 'bundle' | 'proof' | 'device' | 'voucher' | 'hash';
 
@@ -14,26 +15,67 @@ export interface TechIdProps {
     label?: string;
     copyable?: boolean;
     compact?: boolean;
-    truncateMiddle?: boolean;
+    full?: boolean;
+    showAvatar?: boolean;
     className?: string;
 }
 
-export function formatShortFingerprint(value: string): string {
+const DID_TAIL_LENGTH = 4;
+const DID_PREFIX = 'did:';
+const DID_MAX_MIDDLE_CHARS = 12;
+
+export function formatShortFingerprint(value: string, kind?: TechIdKind): string {
     const trimmed = value.trim();
+    if (kind === 'did' || trimmed.startsWith(DID_PREFIX)) {
+        return formatShortDid(trimmed);
+    }
     if (trimmed.length <= 8) return trimmed;
     return `…${trimmed.slice(-6)}`;
 }
 
-export function formatMiddleTruncatedId(value: string, headLen = 12, tailLen = 6): string {
+export function formatMiddleTruncatedId(value: string, headLen = 12, tailLen = DID_TAIL_LENGTH): string {
     const trimmed = value.trim();
     if (trimmed.length <= headLen + tailLen + 1) return trimmed;
     return `${trimmed.slice(0, headLen)}…${trimmed.slice(-tailLen)}`;
 }
 
+interface DynamicDidParts {
+    prefix: string;
+    middle: string;
+    tail: string;
+    truncated: boolean;
+}
+
+function splitDidForDynamicDisplay(value: string): DynamicDidParts | null {
+    const trimmed = value.trim();
+    if (!trimmed.startsWith(DID_PREFIX)) return null;
+    if (trimmed.length <= DID_PREFIX.length + DID_TAIL_LENGTH + 1) return null;
+
+    const tail = trimmed.slice(-DID_TAIL_LENGTH);
+    const rawMiddle = trimmed.slice(DID_PREFIX.length, -DID_TAIL_LENGTH);
+    if (rawMiddle.length > DID_MAX_MIDDLE_CHARS) {
+        return {
+            prefix: DID_PREFIX,
+            middle: rawMiddle.slice(0, DID_MAX_MIDDLE_CHARS),
+            tail,
+            truncated: true,
+        };
+    }
+    return {
+        prefix: DID_PREFIX,
+        middle: rawMiddle,
+        tail,
+        truncated: false,
+    };
+}
+
 /**
  * Displays technical identifiers safely per UI mode:
- * - Simple mode: compact Identicon (or #) + last-6 fingerprint + copy button (no raw did:key leak in DOM).
- * - Expert mode: full monospace identifier (or middle-truncated single-line with full tooltip when `truncateMiddle` is set) + copy button.
+ * - Simple mode: compact Identicon (or #) + short fingerprint (`did:…xxxx` for DIDs, no raw `did:key:` leak in DOM) + copy button.
+ * - Expert mode:
+ *   - DIDs default to a single-line dynamic form that grows with available width (`did:…xxxx` up to `did:key:z6Mk…xxxx`) with full tooltip.
+ *   - Full raw DID is only shown when `full` is explicitly set (Settings → Profile).
+ *   - Non-DID technical IDs (`bundle`, `proof`, `device`, `voucher`, `hash`) keep full monospace display in Expert mode.
  */
 export const TechId: React.FC<TechIdProps> = ({
     value,
@@ -41,7 +83,8 @@ export const TechId: React.FC<TechIdProps> = ({
     label,
     copyable = true,
     compact = false,
-    truncateMiddle = false,
+    full = false,
+    showAvatar,
     className = '',
 }) => {
     const { t } = useTranslation();
@@ -71,8 +114,12 @@ export const TechId: React.FC<TechIdProps> = ({
         }
     };
 
-    const showAvatar = kind === 'did' || value.startsWith('did:');
-    const shortFingerprint = formatShortFingerprint(value);
+    const isDid = kind === 'did' || value.trim().startsWith(DID_PREFIX);
+    const renderAvatar = showAvatar ?? isDid;
+    const renderLeadingHash = !isDid && showAvatar !== false;
+    const shortFingerprint = formatShortFingerprint(value, kind);
+    const dynamicDid = isExpert && isDid && !full ? splitDidForDynamicDisplay(value) : null;
+    const showFullValue = isExpert && (!isDid || full || !dynamicDid);
 
     return (
         <span
@@ -81,17 +128,16 @@ export const TechId: React.FC<TechIdProps> = ({
                     ? 'gap-1 rounded-md px-1.5 py-0 text-[10px]'
                     : 'gap-1.5 rounded-lg px-2 py-0.5 text-xs'
             } ${className}`}
-            title={isExpert && truncateMiddle ? value : undefined}
             data-testid="tech-id"
             data-mode={isExpert ? 'expert' : 'simple'}
         >
-            {showAvatar ? (
+            {renderAvatar ? (
                 <span className="shrink-0 inline-flex items-center" aria-hidden="true">
                     <UserAvatar size={compact ? 14 : 18} />
                 </span>
-            ) : (
+            ) : renderLeadingHash ? (
                 <Hash size={compact ? 10 : 12} className="shrink-0 text-theme-light" aria-hidden="true" />
-            )}
+            ) : null}
 
             {label && (
                 <span className={`${compact ? 'text-[9px]' : 'text-[11px]'} font-medium text-theme-light shrink-0`}>
@@ -99,28 +145,31 @@ export const TechId: React.FC<TechIdProps> = ({
                 </span>
             )}
 
-            {isExpert ? (
-                truncateMiddle ? (
-                    <code
-                        title={value}
-                        onClick={copyable ? handleCopy : undefined}
-                        className={`font-mono text-theme-secondary whitespace-nowrap truncate ${
-                            copyable ? 'cursor-pointer hover:text-theme-primary' : ''
-                        } ${compact ? 'text-[9px] leading-tight' : 'text-[11px]'}`}
-                        data-testid="tech-id-value"
-                    >
-                        {formatMiddleTruncatedId(value)}
-                    </code>
-                ) : (
-                    <code
-                        className={`font-mono text-theme-secondary break-all select-all ${
-                            compact ? 'text-[9px] leading-tight' : 'text-[11px]'
-                        }`}
-                        data-testid="tech-id-value"
-                    >
-                        {value}
-                    </code>
-                )
+            {dynamicDid ? (
+                <code
+                    title={value}
+                    onClick={copyable ? handleCopy : undefined}
+                    className={`inline-flex items-center min-w-0 font-mono text-theme-secondary whitespace-nowrap overflow-hidden ${
+                        copyable ? 'cursor-pointer hover:text-theme-primary' : ''
+                    } ${compact ? 'text-[9px] leading-tight' : 'text-[11px]'}`}
+                    data-testid="tech-id-value"
+                >
+                    <span className="shrink-0">{dynamicDid.prefix}</span>
+                    <span className="min-w-0 overflow-hidden whitespace-nowrap">{dynamicDid.middle}</span>
+                    <span className="shrink-0">
+                        {dynamicDid.truncated ? '…' : ''}
+                        {dynamicDid.tail}
+                    </span>
+                </code>
+            ) : showFullValue ? (
+                <code
+                    className={`font-mono text-theme-secondary break-all select-all ${
+                        compact ? 'text-[9px] leading-tight' : 'text-[11px]'
+                    }`}
+                    data-testid="tech-id-value"
+                >
+                    {value}
+                </code>
             ) : (
                 <span
                     className={`font-mono font-semibold text-theme-secondary whitespace-nowrap shrink-0 ${

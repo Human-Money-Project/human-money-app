@@ -158,7 +158,7 @@ export function TransactionDetailsModal({
                                             </button>
                                         )}
                                     </div>
-                                    <TechId value={counterpartyDid} kind="did" truncateMiddle compact />
+                                    <TechId value={counterpartyDid} kind="did" compact />
                                 </div>
                             </div>
                         ) : null}

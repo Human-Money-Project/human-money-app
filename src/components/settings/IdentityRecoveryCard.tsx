@@ -16,8 +16,10 @@ import { translateError } from '../../utils/errorHelper';
 import { openFileAsBytes, saveBytesToFile } from '../../utils/fileIo';
 import { isAndroidPlatform } from '../../utils/platform';
 import { pickControlWordIndices } from '../../utils/seedUtils';
+import { formatShortDid } from '../../utils/userIdHelper';
 import { Input } from '../ui/Input';
 import { ModalShell } from '../ui/ModalShell';
+import { TechId } from '../ui/TechId';
 
 export const IdentityRecoveryCard: React.FC = () => {
     const { t } = useTranslation();
@@ -429,13 +431,11 @@ export const IdentityRecoveryCard: React.FC = () => {
                                             className="p-2.5 rounded-xl border border-theme-subtle/70 bg-bg-app flex flex-col gap-2 text-xs"
                                         >
                                             <div className="flex items-center justify-between gap-2">
-                                                <div className="min-w-0 pr-2">
+                                                <div className="min-w-0 pr-2 space-y-0.5">
                                                     <p className="font-bold text-theme-secondary truncate">
-                                                        {g.displayName || g.userId.slice(0, 16) + '...'}
+                                                        {g.displayName || formatShortDid(g.userId)}
                                                     </p>
-                                                    <p className="text-[10px] text-theme-light font-mono truncate">
-                                                        {g.userId.slice(0, 20)}...
-                                                    </p>
+                                                    <TechId value={g.userId} kind="did" compact />
                                                 </div>
                                                 <span
                                                     className={`text-[9px] font-bold px-2 py-0.5 rounded-full shrink-0 ${

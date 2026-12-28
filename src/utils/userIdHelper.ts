@@ -19,24 +19,33 @@ export function extractDisplayName(userId: string): string {
 }
 
 /**
- * Truncates a User ID for UI display (`did:key:zABC...` -> `did:key:zABC...ABC`).
+ * Formats a DID into its minimal collision-safe short form (`did:key:zABC...de3g` -> `did:…de3g`).
+ * Uses the last 4 characters (base58: 11M+ combinations) so equal display names stay distinguishable
+ * while never leaking the raw `did:key:` prefix.
+ */
+export function formatShortDid(userId: string): string {
+    const trimmed = (userId || "").trim();
+    if (!trimmed) return "";
+    if (trimmed.length <= 10) return trimmed;
+    return `did:…${trimmed.slice(-4)}`;
+}
+
+/**
+ * Truncates a User ID for UI display (`did:key:zABC...de3g` -> `did:…de3g`).
  */
 export function truncateUserId(userId: string): string {
-    if (!userId) return "";
+    const trimmed = (userId || "").trim();
+    if (!trimmed) return "";
 
-    if (userId.startsWith(DID_KEY_PREFIX)) {
-        const key = userId.substring(DID_KEY_PREFIX.length);
-        if (key.length > 25) {
-            return `${DID_KEY_PREFIX}${key.substring(0, 20)}...${key.substring(key.length - 5)}`;
-        }
-        return userId;
+    if (trimmed.startsWith("did:")) {
+        return formatShortDid(trimmed);
     }
 
-    if (userId.length > 20) {
-        return `${userId.substring(0, 10)}...${userId.substring(userId.length - 6)}`;
+    if (trimmed.length > 20) {
+        return `${trimmed.substring(0, 10)}...${trimmed.substring(trimmed.length - 6)}`;
     }
 
-    return userId;
+    return trimmed;
 }
 
 /**

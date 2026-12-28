@@ -78,7 +78,7 @@ describe('walletEvents utilities', () => {
                 counterpartyName: 'Anonymous',
             },
         });
-        expect(resolveEventCounterpartyLabel(anonEv)).toContain('did:key:z6MkpTHR');
+        expect(resolveEventCounterpartyLabel(anonEv)).toBe('did:…9999');
     });
 
     it('formats presentation differently for dashboard vs history contexts', () => {

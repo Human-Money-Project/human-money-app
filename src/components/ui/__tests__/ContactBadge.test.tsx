@@ -44,7 +44,9 @@ describe('ContactBadge & canonical DID contact resolution', () => {
         );
 
         expect(screen.getByText('Unknown person')).toBeInTheDocument();
-        expect(screen.getByText(/did:key:z6MkrUnknown/)).toBeInTheDocument();
+        const valueEl = screen.getByTestId('tech-id-value');
+        expect(valueEl).toHaveTextContent('did:key:z6MkrUnk…9999');
+        expect(valueEl).toHaveAttribute('title', unknownDid);
     });
 
     it('never leaks raw did:key fallbackName on an unnamed saved contact in Simple mode', () => {

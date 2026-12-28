@@ -295,7 +295,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                                 </span>
                                 <HelpIcon topic="benutzerId" size={14} />
                             </div>
-                            <TechId value={userId} kind="did" className="py-1.5 px-3" />
+                            <TechId value={userId} kind="did" full className="py-1.5 px-3" />
                         </div>
                     </Advanced>
                 </div>

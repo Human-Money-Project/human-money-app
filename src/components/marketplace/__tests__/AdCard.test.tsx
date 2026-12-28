@@ -561,7 +561,7 @@ describe('AdCard Component', () => {
     expect(container.textContent).not.toContain('did:key:');
     fireEvent.click(screen.getByTestId('ad-card-ad-1'));
     const dialog = screen.getByRole('dialog');
-    expect(within(dialog).getByText('did:key:z6MkpTHR8VNsBxYAAWHu...dvktH')).toBeInTheDocument();
+    expect(within(dialog).getByText('did:…vktH')).toBeInTheDocument();
   });
 
   it('handles image fetch rejection and auto-loads own ads despite wifiOnly on cellular connection', async () => {

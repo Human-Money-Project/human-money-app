@@ -8,7 +8,7 @@ import { useCopyFeedback } from '../../hooks/useCopyFeedback';
 import { canNativeShareFile, saveBytesToFile, shareOrSaveBytes } from '../../utils/fileIo';
 import { stringifyError } from '../../utils/errorHelper';
 import { logger } from '../../utils/log';
-import { truncateUserId } from '../../utils/userIdHelper';
+import { suggestFilename } from '../../utils/userIdHelper';
 
 export interface ShareCardPanelProps {
     fileWire?: string | null;
@@ -56,7 +56,7 @@ export const ShareCardPanel: React.FC<ShareCardPanelProps> = ({
     };
 
     const buildCardFilename = () => {
-        const shortDid = did ? truncateUserId(did).replace(/[^a-zA-Z0-9_-]/g, '_') : 'contact';
+        const shortDid = did ? suggestFilename(did) : 'contact';
         return `humoco-${shortDid}.hmcard`;
     };
 

@@ -606,7 +606,7 @@ export function EndorsementsTab({ externalState, onOpenVoucherDetails }: Endorse
                                                 </button>
                                                 <Advanced>
                                                     <div className="shrink-0">
-                                                        <TechId value={cp.counterpartyDid} kind="did" compact truncateMiddle />
+                                                        <TechId value={cp.counterpartyDid} kind="did" compact />
                                                     </div>
                                                 </Advanced>
                                             </div>

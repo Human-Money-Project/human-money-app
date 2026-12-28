@@ -80,7 +80,7 @@ describe('ContactViewDialog', () => {
     );
 
     expect(screen.getByTestId('tech-id')).toBeInTheDocument();
-    expect(screen.getByTestId('tech-id-value')).toHaveTextContent('did:key:z6Mk…ta2doK');
+    expect(screen.getByTestId('tech-id-value')).toHaveTextContent('did:key:z6MkhaXg…2doK');
     expect(screen.getByText('postbox.example.org')).toBeInTheDocument();
     expect(screen.getByText('Trifft sich freitags.')).toBeInTheDocument();
     expect(screen.getByText(/Friends|Freunde/)).toBeInTheDocument();

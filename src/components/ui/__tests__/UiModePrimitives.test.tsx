@@ -133,7 +133,7 @@ describe('UI Mode Primitives', () => {
         expect(screen.getByTestId('adv-disc-input')).toHaveFocus();
     });
 
-    it('renders TechId without raw did:key in DOM in simple mode, copies full value, and shows full ID in expert mode', () => {
+    it('renders TechId without raw did:key in DOM in simple mode, shortens dynamically in expert mode by default, and copies full value', () => {
         const sampleDid = 'did:key:z6MkuSampleUserIdentifierALICE1';
 
         const { container } = render(
@@ -143,34 +143,51 @@ describe('UI Mode Primitives', () => {
             </UiModeProvider>
         );
 
-        // Simple mode: shows short fingerprint, never leaks raw did:key string into DOM attributes or text
-        expect(screen.getByTestId('tech-id-value')).toHaveTextContent('…ALICE1');
+        // Simple mode: shows minimal `did:…xxxx` fingerprint, never leaks raw did:key string into DOM attributes or text
+        expect(screen.getByTestId('tech-id-value')).toHaveTextContent('did:…ICE1');
         expect(container.innerHTML).not.toContain('did:key:');
 
         fireEvent.click(screen.getByTestId('tech-id-copy'));
         expect(copyToClipboard).toHaveBeenCalledWith(sampleDid);
 
-        // Expert mode: reveals full ID
+        // Expert mode: defaults to single-line dynamic shortened DID with full tooltip
         fireEvent.click(screen.getByTestId('ui-mode-expert'));
-        expect(screen.getByTestId('tech-id-value')).toHaveTextContent(sampleDid);
+        const valueEl = screen.getByTestId('tech-id-value');
+        expect(valueEl).toHaveTextContent('did:key:z6MkuSam…ICE1');
+        expect(valueEl).toHaveAttribute('title', sampleDid);
+        expect(valueEl).toHaveClass('whitespace-nowrap');
+
+        fireEvent.click(valueEl);
+        expect(copyToClipboard).toHaveBeenLastCalledWith(sampleDid);
     });
 
-    it('renders single-line middle-truncated TechId in expert mode with full tooltip and copies full value', () => {
+    it('renders full DID only when full prop is set in expert mode and keeps non-DID full in expert mode', () => {
         const longDid = 'did:key:z6MkuSampleUserIdentifierALICE1';
 
         render(
             <UiModeProvider initialMode="expert">
-                <TechId value={longDid} kind="did" compact truncateMiddle />
+                <TechId value={longDid} kind="did" full />
+                <TechId value="bundle-1234567890" kind="bundle" />
             </UiModeProvider>
         );
 
-        const valueEl = screen.getByTestId('tech-id-value');
-        expect(valueEl).toHaveTextContent('did:key:z6Mk…ALICE1');
-        expect(valueEl).toHaveAttribute('title', longDid);
-        expect(valueEl).toHaveClass('whitespace-nowrap');
+        const values = screen.getAllByTestId('tech-id-value');
+        expect(values[0]).toHaveTextContent(longDid);
+        expect(values[1]).toHaveTextContent('bundle-1234567890');
+    });
 
-        fireEvent.click(valueEl);
-        expect(copyToClipboard).toHaveBeenCalledWith(longDid);
+    it('supports hiding avatar and copy button for tight DID slots', () => {
+        const longDid = 'did:key:z6MkuSampleUserIdentifierALICE1';
+
+        const { container } = render(
+            <UiModeProvider initialMode="simple">
+                <TechId value={longDid} kind="did" compact copyable={false} showAvatar={false} />
+            </UiModeProvider>
+        );
+
+        expect(screen.getByTestId('tech-id-value')).toHaveTextContent('did:…ICE1');
+        expect(screen.queryByTestId('tech-id-copy')).not.toBeInTheDocument();
+        expect(container.querySelector('svg')).not.toBeInTheDocument();
     });
 
     it('shows presets + custom badge in simple mode and custom controls in expert mode in PresetOrCustom', () => {

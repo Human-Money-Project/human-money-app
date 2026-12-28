@@ -484,13 +484,14 @@ describe('Beginner User Tasks (Integration Flows)', () => {
 
         // Simple mode by default: no Advanced panel, no raw did:key in DOM
         expect(screen.queryByTestId('advanced-raw-panel')).not.toBeInTheDocument();
-        expect(screen.getByTestId('tech-id-value')).toHaveTextContent('…987654');
+        expect(screen.getByTestId('tech-id-value')).toHaveTextContent('did:…7654');
         expect(container.innerHTML).not.toContain('did:key:');
 
-        // Switch to Expert mode
+        // Switch to Expert mode: defaults to dynamic shortened DID (full DID only in Settings Profile)
         fireEvent.click(screen.getByTestId('ui-mode-expert'));
         expect(screen.getByTestId('advanced-raw-panel')).toBeInTheDocument();
-        expect(screen.getByTestId('tech-id-value')).toHaveTextContent(sampleDid);
+        expect(screen.getByTestId('tech-id-value')).toHaveTextContent('did:key:z6MkuBeg…7654');
+        expect(screen.getByTestId('tech-id-value')).toHaveAttribute('title', sampleDid);
         expect(settingsService.patchUiPreferences).toHaveBeenCalledWith({ uiMode: 'expert' });
         expect(localStorage.length).toBe(0);
 

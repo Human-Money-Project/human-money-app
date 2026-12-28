@@ -349,7 +349,7 @@ export const ContactViewDialog: React.FC<ContactViewDialogProps> = ({
                             <p className="text-[10px] font-bold uppercase tracking-wider text-theme-light">
                                 {t('contacts.userId')}
                             </p>
-                            <TechId value={contact.did} kind="did" truncateMiddle compact />
+                            <TechId value={contact.did} kind="did" compact />
                         </div>
 
                         {hasSyncs && (

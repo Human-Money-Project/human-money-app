@@ -6,6 +6,7 @@ import { Advanced } from '../ui/Advanced';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { AlertBanner } from '../ui/AlertBanner';
+import { TechId } from '../ui/TechId';
 import { contactService } from '../../services/contactService';
 import { profileService } from '../../services/profileService';
 import { recoveryService } from '../../services/recoveryService';
@@ -365,9 +366,15 @@ export const GuardianSetupModal: React.FC<GuardianSetupModalProps> = ({
                                                 <p className="truncate font-semibold">{displayName}</p>
                                                 {displayName !== contact.did && (
                                                     <Advanced>
-                                                        <p className="text-[10px] text-theme-light truncate opacity-70">
-                                                            {contact.did}
-                                                        </p>
+                                                        <div className="mt-0.5 opacity-80">
+                                                            <TechId
+                                                                value={contact.did}
+                                                                kind="did"
+                                                                compact
+                                                                copyable={false}
+                                                                showAvatar={false}
+                                                            />
+                                                        </div>
                                                     </Advanced>
                                                 )}
                                             </div>

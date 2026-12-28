@@ -779,7 +779,7 @@ export function TransferSuccessView({
                                                 <ExternalLink size={12} />
                                             </button>
                                         ) : (
-                                            <TechId value={recipientId} kind="did" compact truncateMiddle />
+                                            <TechId value={recipientId} kind="did" compact />
                                         )}
                                     </div>
                                 </Advanced>

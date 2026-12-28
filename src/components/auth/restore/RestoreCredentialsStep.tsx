@@ -22,6 +22,7 @@ import { Button } from '../../ui/Button';
 import { Card } from '../../ui/Card';
 import { Input } from '../../ui/Input';
 import { PasswordPairFields } from '../../ui/PasswordPairFields';
+import { TechId } from '../../ui/TechId';
 import { SeedPhraseInput, SeedPhraseValue } from '../SeedPhraseInput';
 
 export interface FileUnlockCredentialsCardProps {
@@ -219,9 +220,14 @@ export const BackupManifestCard: React.FC<BackupManifestCardProps> = ({
                             {inspection.profileName}
                         </h3>
                         <Advanced>
-                            <p className="text-[11px] font-mono text-theme-light truncate">
-                                {t('profile.userId')}: {inspection.userId}
-                            </p>
+                            <div className="mt-1">
+                                <TechId
+                                    value={inspection.userId}
+                                    kind="did"
+                                    label={t('profile.userId')}
+                                    compact
+                                />
+                            </div>
                         </Advanced>
                     </div>
 

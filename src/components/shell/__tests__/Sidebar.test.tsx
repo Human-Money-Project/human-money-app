@@ -317,7 +317,7 @@ describe('Sidebar Component', () => {
             expect(screen.getByTestId('sidebar-user-id')).toBeInTheDocument();
         });
         const idNode = screen.getByTestId('tech-id-value');
-        expect(idNode).toHaveTextContent('did:key:z6Mk…OpQrSt');
+        expect(idNode).toHaveTextContent('did:key:z6MkuT52…QrSt');
         expect(idNode).toHaveAttribute('title', longDid);
         const toggle = screen.getByTestId('ui-mode-toggle');
         expect(toggle).toBeInTheDocument();

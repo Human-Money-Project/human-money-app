@@ -10,10 +10,11 @@ import { translateError, translateErrorList } from "../../utils/errorHelper";
 import { ConfirmationModal } from "../ui/ConfirmationModal";
 import { Button } from "../ui/Button";
 import { Disclosure } from "../ui/Disclosure";
+import { TechId } from "../ui/TechId";
 import { AppConfigDto, Contact } from "../../types";
 import { canNativeShareFile, shareOrSaveBytes } from "../../utils/fileIo";
 import { normalizeUserIdInput, parseHumocoInput } from "../../utils/humocoUri";
-import { findContactByDid, isSameIdentity, truncateUserId } from "../../utils/userIdHelper";
+import { findContactByDid, isSameIdentity } from "../../utils/userIdHelper";
 import { hasContactPostSync, hasLocalPostSync } from "../../utils/syncCapability";
 import { RefreshCw, UploadCloud, CheckCircle2 } from "lucide-react";
 import { formatSentAge } from "./SignatureRequestBanner";
@@ -522,9 +523,7 @@ export function ExportSigningRequestModal({
                                                   t('contacts.unknownPerson', 'Unbekannte Person')
                                                 : t('contacts.unknownPerson', 'Unbekannte Person')}
                                         </span>
-                                        <span className="text-[10px] font-mono text-theme-light break-all">
-                                            {truncateUserId(normalizedRecipientForHint)}
-                                        </span>
+                                        <TechId value={normalizedRecipientForHint} kind="did" compact className="mt-0.5 self-start" />
                                     </div>
                                 )}
                             </div>

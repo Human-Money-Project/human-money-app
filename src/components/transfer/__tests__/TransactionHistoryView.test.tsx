@@ -226,7 +226,7 @@ describe('TransactionHistoryView', () => {
         // Expanded details now visible (bundle ID moved to copyable short # badge; DID stays compact below)
         await waitFor(() => {
             expect(screen.getByText('history.txStatus')).toBeInTheDocument();
-            expect(screen.getByText('did:key:z6MkhaXG')).toBeInTheDocument();
+            expect(screen.getByTestId('tech-id-value')).toHaveTextContent('did:key:z6MkhaXG');
             expect(screen.queryByText('bundle-alice-1111')).not.toBeInTheDocument();
         });
 
@@ -260,7 +260,7 @@ describe('TransactionHistoryView', () => {
         expect(screen.queryByTestId('tech-id-copy')).not.toBeInTheDocument();
         expect(screen.queryByText('bundle-alice-1111')).not.toBeInTheDocument();
         expect(screen.queryByText('did:key:z6MkhaXG')).not.toBeInTheDocument();
-        expect(screen.queryByText('…MkhaXG')).not.toBeInTheDocument();
+        expect(screen.queryByText('did:…haXG')).not.toBeInTheDocument();
         unmount();
 
         // Expert mode exposes copyable short #ID in header (no lower txId box) and compact counterparty TechId

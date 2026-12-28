@@ -492,7 +492,7 @@ describe('ExportSigningRequestModal', () => {
       );
     });
     expect(screen.getByTestId('signing-request-recipient-preview')).toHaveTextContent('Bob Bauer');
-    expect(screen.getByTestId('signing-request-recipient-preview')).toHaveTextContent(/z6Mk.*123456/);
+    expect(screen.getByTestId('signing-request-recipient-preview')).toHaveTextContent('did:…3456');
     expect(screen.getByTestId('send-signing-request-post-button')).toHaveTextContent(
       en['voucher.signRequest.sendViaPostButton'],
     );

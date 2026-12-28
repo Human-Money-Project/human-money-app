@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
     extractDisplayName,
+    formatShortDid,
     truncateUserId,
     suggestFilename,
     buildTransferFilename,
@@ -25,16 +26,17 @@ describe('userIdHelper', () => {
         });
     });
 
-    describe('truncateUserId', () => {
-        it('truncates root ID correctly', () => {
-            expect(truncateUserId(rootId)).toBe('did:key:z6MkpTHR8VNsBxYqzFoH...1oMrY');
+    describe('formatShortDid and truncateUserId', () => {
+        it('shortens DIDs to did:…last4', () => {
+            expect(formatShortDid(rootId)).toBe('did:…oMrY');
+            expect(truncateUserId(rootId)).toBe('did:…oMrY');
+            expect(truncateUserId('did:key:zShort12345')).toBe('did:…2345');
         });
 
-        it('handles empty, short DID, and non-DID inputs', () => {
-            const shortRoot = 'did:key:zShort12345';
-
+        it('handles empty, very short DID, and non-DID inputs', () => {
             expect(truncateUserId('')).toBe('');
-            expect(truncateUserId(shortRoot)).toBe(shortRoot);
+            expect(formatShortDid('')).toBe('');
+            expect(formatShortDid('did:short')).toBe('did:short');
             expect(truncateUserId('abcdefghijklmnopqrstuvwxyz')).toBe('abcdefghij...uvwxyz');
         });
     });

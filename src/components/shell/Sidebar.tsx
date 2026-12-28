@@ -305,7 +305,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
               className="w-full min-w-0 px-0.5"
               data-testid="sidebar-user-id"
             >
-              <TechId value={userId} kind="did" compact truncateMiddle />
+              <TechId value={userId} kind="did" compact />
             </div>
           )}
         </div>
