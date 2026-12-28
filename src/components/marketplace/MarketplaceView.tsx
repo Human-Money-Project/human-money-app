@@ -14,6 +14,7 @@ import {
 import { useOptionalNavigation } from '../../context/NavigationContext';
 import { formatLastSyncLabel } from '../../utils/appNotices';
 import { isExactSameUserId } from '../../utils/userIdHelper';
+import { AlertBanner } from '../ui/AlertBanner';
 import { Button } from '../ui/Button';
 import { ConfirmationModal } from '../ui/ConfirmationModal';
 import { PageLayout } from '../ui/PageLayout';
@@ -204,17 +205,22 @@ export function MarketplaceView({
         >
             <div className="space-y-6">
                 {view.error && (
-                    <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-3">
-                        <span>{view.error}</span>
-                        <Button
-                            size="xs"
-                            variant="outline"
-                            onClick={() => view.setError(null)}
-                            className="text-rose-700 hover:text-rose-900 border-rose-300"
-                        >
-                            {t('common.dismiss', 'Ausblenden')}
-                        </Button>
-                    </div>
+                    <AlertBanner
+                        variant="error"
+                        role="alert"
+                        actions={
+                            <Button
+                                size="xs"
+                                variant="outline"
+                                onClick={() => view.setError(null)}
+                                className="text-rose-700 hover:text-rose-900 border-rose-300 bg-white/80"
+                            >
+                                {t('common.dismiss', 'Ausblenden')}
+                            </Button>
+                        }
+                    >
+                        {view.error}
+                    </AlertBanner>
                 )}
 
                 {/* Segmented Control Tabs & Last Updated */}

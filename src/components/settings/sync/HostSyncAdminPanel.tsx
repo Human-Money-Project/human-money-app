@@ -2,9 +2,6 @@
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-    CheckCircle2,
-    Copy,
-    Check,
     HardDrive,
     Users,
     Shield,
@@ -19,13 +16,14 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { FrontendMemberPolicyDto, FrontendSyncAdminStatus, FrontendSyncRelocationResult } from '../../../types';
 import { marketService } from '../../../services/marketService';
 import { updateService } from '../../../services/updateService';
-import { copyToClipboard } from '../../../utils/clipboard';
 import { translateError } from '../../../utils/errorHelper';
 import { saveBytesToFile } from '../../../utils/fileIo';
 import { formatUtcCalendarDate } from '../../../utils/format';
 import { formatShortSyncUrl } from '../../../utils/syncUrl';
+import { AlertBanner } from '../../ui/AlertBanner';
 import { Button } from '../../ui/Button';
 import { ConfirmationModal } from '../../ui/ConfirmationModal';
+import { CopyButton } from '../../ui/CopyButton';
 import { PolicyEditor, QuotaEditor } from './QuotaPolicyEditors';
 import { SyncShareModal } from './SyncShareModal';
 import { HostQuotasState } from './syncHelpers';
@@ -126,7 +124,6 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
     syncReleaseUrl: propSyncReleaseUrl,
 }) => {
     const { t } = useTranslation();
-    const [copiedLink, setCopiedLink] = useState(false);
     const [isShareModalOpen, setIsShareModalOpen] = useState(false);
     const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
     const [isRevokeModalOpen, setIsRevokeModalOpen] = useState(false);
@@ -233,14 +230,8 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
             ? Math.min(100, Math.round(((adminStatus.totalMemberCount || 0) / adminStatus.maxMembers) * 100))
             : 0;
 
-    const handleCopyFriendLink = async () => {
-        const shareUrl = formatShortSyncUrl(adminStatus.descriptor.writeUrl || adminStatus.descriptor.readUrl);
-        const ok = await copyToClipboard(shareUrl);
-        if (ok) {
-            setCopiedLink(true);
-            setTimeout(() => setCopiedLink(false), 2000);
-        }
-    };
+    const primaryHostUrl = adminStatus.descriptor.writeUrl || adminStatus.descriptor.readUrl;
+    const friendShareUrl = formatShortSyncUrl(primaryHostUrl);
 
     useEffect(() => {
         const planned =
@@ -314,62 +305,59 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                 </div>
             )}
 
-            <div className="p-4 bg-emerald-500/10 border border-emerald-500/20 rounded-2xl flex items-start justify-between gap-3 text-xs">
-                <div className="flex items-start gap-2.5 min-w-0">
-                    <CheckCircle2 size={18} className="text-emerald-600 mt-0.5 shrink-0" />
-                    <div className="min-w-0 space-y-1">
-                        <h4 className="font-bold text-emerald-950 text-sm">
-                            {t('settings.syncHostActiveTitle')}
-                        </h4>
-                        <p className="font-mono text-[11px] text-emerald-800 break-all" data-testid="sync-host-primary-url">
-                            {adminStatus.descriptor.writeUrl || adminStatus.descriptor.readUrl}
-                        </p>
-                        {adminStatus.descriptor.writeUrl &&
-                            adminStatus.descriptor.readUrl &&
-                            adminStatus.descriptor.writeUrl !== adminStatus.descriptor.readUrl && (
-                                <p className="font-mono text-[10px] text-emerald-700/90 break-all">
-                                    {adminStatus.descriptor.readUrl}
-                                </p>
-                            )}
-                        {adminStatus.serverVersion && (
-                            <p
-                                data-testid="sync-host-server-version"
-                                className="font-mono text-[10px] text-emerald-800/80"
-                            >
-                                {t('settings.syncHostServerVersionLabel', {
-                                    version: adminStatus.serverVersion,
-                                    runtime: adminStatus.serverRuntime || 'php',
-                                    defaultValue: 'Postbox: v{{version}} ({{runtime}})',
-                                })}
+            <AlertBanner
+                variant="success"
+                role="status"
+                data-testid="sync-host-active-banner"
+                title={t('settings.syncHostActiveTitle')}
+                actions={
+                    <>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setIsShareModalOpen(true)}
+                            data-testid="sync-host-share-btn"
+                            className="gap-1.5 text-xs bg-white max-w-full"
+                        >
+                            <Share2 size={13} className="shrink-0" />
+                            <span>{t('settings.syncShareBtn', 'Teilen')}</span>
+                        </Button>
+                        <CopyButton
+                            value={friendShareUrl}
+                            label={t('settings.syncHostCopyLink')}
+                            size="sm"
+                            iconSize={13}
+                            className="text-xs bg-white max-w-full"
+                        />
+                    </>
+                }
+            >
+                <div className="space-y-1 text-xs">
+                    <p className="font-mono text-[11px] break-all" data-testid="sync-host-primary-url">
+                        {primaryHostUrl}
+                    </p>
+                    {adminStatus.descriptor.writeUrl &&
+                        adminStatus.descriptor.readUrl &&
+                        adminStatus.descriptor.writeUrl !== adminStatus.descriptor.readUrl && (
+                            <p className="font-mono text-[10px] opacity-85 break-all">
+                                {adminStatus.descriptor.readUrl}
                             </p>
                         )}
-                    </div>
+                    {adminStatus.serverVersion && (
+                        <p
+                            data-testid="sync-host-server-version"
+                            className="font-mono text-[10px] opacity-80"
+                        >
+                            {t('settings.syncHostServerVersionLabel', {
+                                version: adminStatus.serverVersion,
+                                runtime: adminStatus.serverRuntime || 'php',
+                                defaultValue: 'Postbox: v{{version}} ({{runtime}})',
+                            })}
+                        </p>
+                    )}
                 </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                    <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setIsShareModalOpen(true)}
-                        data-testid="sync-host-share-btn"
-                        className="gap-1 text-xs shrink-0 bg-white"
-                    >
-                        <Share2 size={13} />
-                        <span>{t('settings.syncShareBtn', 'Teilen')}</span>
-                    </Button>
-                    <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={handleCopyFriendLink}
-                        className="gap-1 text-xs shrink-0 bg-white"
-                    >
-                        {copiedLink ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
-                        <span>{copiedLink ? t('common.copied') : t('settings.syncHostCopyLink')}</span>
-                    </Button>
-                </div>
-            </div>
+            </AlertBanner>
 
             {/* Usage statistics */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

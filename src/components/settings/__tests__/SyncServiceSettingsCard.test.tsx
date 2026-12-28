@@ -319,7 +319,7 @@ describe('SyncServiceSettingsCard Component', () => {
     it('renders active admin dashboard when admin status is returned', async () => {
         const mockAdmin: FrontendSyncAdminStatus = {
             descriptor: {
-                readUrl: 'https://my-space.org/sync.php',
+                readUrl: 'https://my-space.org/data',
                 writeUrl: 'https://my-space.org/sync.php',
                 dropPub: 'ed25519-public-key',
             },
@@ -355,12 +355,30 @@ describe('SyncServiceSettingsCard Component', () => {
         fireEvent.click(hostTabBtn);
 
         await waitFor(() => {
+            const activeBanner = screen.getByTestId('sync-host-active-banner');
+            expect(activeBanner).toHaveAttribute('role', 'status');
             expect(screen.getByText(/Eigenes Online-Postfach ist aktiv|Own Postbox Active/i)).toBeInTheDocument();
+            expect(screen.getByTestId('sync-host-primary-url')).toHaveTextContent('https://my-space.org/sync.php');
+            const actionsBar = screen.getByTestId('sync-host-active-banner-actions');
+            expect(actionsBar.className).toContain('flex-wrap');
+            expect(actionsBar).toContainElement(screen.getByTestId('sync-host-share-btn'));
+            const copyBtn = screen.getByRole('button', {
+                name: /Link für Freunde kopieren|Copy Link for Friends/i,
+            });
+            expect(actionsBar).toContainElement(copyBtn);
+            expect(actionsBar.parentElement).toContainElement(screen.getByTestId('sync-host-primary-url'));
             expect(screen.getByText(/15 \/ 300/)).toBeInTheDocument();
             expect(screen.getByText(/10 \/ 50 MB/)).toBeInTheDocument();
             expect(screen.getByText(/Zugriffsregeln.*aktualisieren|Update Access Rules on Server/i)).toBeInTheDocument();
             expect(screen.getByText(/Dienst löschen|Delete/i)).toBeInTheDocument();
             expect(screen.queryByRole('button', { name: /Copy Rust config\.toml|Rust config\.toml kopieren/i })).not.toBeInTheDocument();
+        });
+
+        fireEvent.click(
+            screen.getByRole('button', { name: /Link für Freunde kopieren|Copy Link for Friends/i }),
+        );
+        await waitFor(() => {
+            expect(copyToClipboard).toHaveBeenCalledWith('https://my-space.org');
         });
     });
 

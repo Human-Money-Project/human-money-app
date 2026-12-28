@@ -7,7 +7,9 @@ export interface AlertBannerProps {
     title?: React.ReactNode;
     children: React.ReactNode;
     icon?: React.ReactNode;
+    /** Single or compact action control, rendered with `actions` in the wrapped bar below the message. */
     action?: React.ReactNode;
+    /** Action buttons rendered in the wrapped bar below the message. */
     actions?: React.ReactNode;
     role?: 'alert' | 'status' | 'region';
     onDismiss?: () => void;
@@ -85,29 +87,28 @@ export function AlertBanner({
                     >
                         {children}
                     </div>
-                    {actions && (
-                        <div className="flex flex-wrap items-center gap-2.5 pt-2.5">
+                    {(action || actions) && (
+                        <div
+                            data-testid={testId ? `${testId}-actions` : undefined}
+                            className="flex flex-wrap items-center gap-2.5 pt-2.5 max-w-full"
+                        >
+                            {action}
                             {actions}
                         </div>
                     )}
                 </div>
             </div>
 
-            {(action || onDismiss) && (
-                <div className="flex items-center gap-2 shrink-0">
-                    {action}
-                    {onDismiss && (
-                        <button
-                            type="button"
-                            onClick={onDismiss}
-                            className="p-1 -mr-1 rounded-lg text-current/60 hover:text-current hover:bg-black/5 transition-colors cursor-pointer shrink-0"
-                            aria-label={closeText}
-                            title={closeText}
-                        >
-                            <X size={15} />
-                        </button>
-                    )}
-                </div>
+            {onDismiss && (
+                <button
+                    type="button"
+                    onClick={onDismiss}
+                    className="p-1 -mr-1 rounded-lg text-current/60 hover:text-current hover:bg-black/5 transition-colors cursor-pointer shrink-0"
+                    aria-label={closeText}
+                    title={closeText}
+                >
+                    <X size={15} />
+                </button>
             )}
         </div>
     );

@@ -400,8 +400,8 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
             {/* Unified Ordered Sync Priority List (shown only once at least 1 postbox exists) */}
             {!hasNoPostbox && (
             <div className="space-y-3" data-testid="unified-sync-priority-list">
-                <div className="flex items-start justify-between gap-2">
-                    <div>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex-1 min-w-[min(100%,12rem)]">
                         <h4 className="text-xs font-bold text-theme-secondary uppercase tracking-wider flex items-center gap-1.5">
                             <Users size={14} className="text-theme-primary" />
                             <span>

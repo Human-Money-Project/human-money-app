@@ -110,6 +110,40 @@ describe('AlertBanner', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Jetzt verbinden' }));
     expect(onPrimary).toHaveBeenCalledTimes(1);
   });
+
+  it('places action and actions in the wrapped bar below message content while keeping dismiss separate', () => {
+    render(
+      <AlertBanner
+        variant="success"
+        role="status"
+        data-testid="banner-layout"
+        title="Postfach aktiv"
+        action={<button type="button">Aktion eins</button>}
+        actions={<button type="button">Aktion zwei</button>}
+        onDismiss={vi.fn()}
+        dismissLabel="Schließen"
+      >
+        <span data-testid="banner-url">https://example.org/sync.php</span>
+      </AlertBanner>
+    );
+
+    const actionsBar = screen.getByTestId('banner-layout-actions');
+    const urlEl = screen.getByTestId('banner-url');
+    const actionOne = screen.getByRole('button', { name: 'Aktion eins' });
+    const actionTwo = screen.getByRole('button', { name: 'Aktion zwei' });
+    const dismissBtn = screen.getByRole('button', { name: 'Schließen' });
+
+    // Both action slots stay inside the same flex-wrap row inside the content column as the URL
+    expect(actionsBar.className).toContain('flex-wrap');
+    expect(actionsBar.className).toContain('max-w-full');
+    expect(actionsBar).toContainElement(actionOne);
+    expect(actionsBar).toContainElement(actionTwo);
+    expect(actionsBar.parentElement).toContainElement(urlEl);
+
+    // Dismiss button stays outside the action row as a separate top-right sibling
+    expect(actionsBar).not.toContainElement(dismissBtn);
+    expect(actionsBar.parentElement).not.toContainElement(dismissBtn);
+  });
 });
 
 describe('SegmentedTabs', () => {
@@ -454,11 +488,17 @@ describe('PageState', () => {
       render(
         <PageErrorState
           message="Fehler aufgetreten."
+          onRetry={vi.fn()}
           action={<button type="button">Hilfe öffnen</button>}
         />
       );
 
-      expect(screen.getByRole('button', { name: 'Hilfe öffnen' })).toBeInTheDocument();
+      const retryBtn = screen.getByRole('button', { name: /retry/i });
+      const helpBtn = screen.getByRole('button', { name: 'Hilfe öffnen' });
+      expect(retryBtn).toBeInTheDocument();
+      expect(helpBtn).toBeInTheDocument();
+      expect(retryBtn.parentElement).toBe(helpBtn.parentElement);
+      expect(retryBtn.parentElement?.className).toContain('flex-wrap');
     });
   });
 });

@@ -106,10 +106,10 @@ export function PageErrorState({
     ) : null;
 
     const actionNode = (action || retryButton) ? (
-        <div className="flex items-center gap-2">
+        <>
             {retryButton}
             {action}
-        </div>
+        </>
     ) : undefined;
 
     return (
@@ -117,7 +117,7 @@ export function PageErrorState({
             <AlertBanner
                 variant="error"
                 title={title ?? t('common.error', 'Error')}
-                action={actionNode}
+                actions={actionNode}
             >
                 {message}
             </AlertBanner>

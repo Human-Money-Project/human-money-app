@@ -134,14 +134,16 @@ export const RestoreBackupView: React.FC<RestoreBackupViewProps> = ({
                 </div>
             </div>
 
-            <div className="text-center space-y-1">
-                <h1 className="text-2xl font-black text-theme-secondary tracking-tight">
-                    {t('profile.backupRestoreTitle')}
-                </h1>
-                <p className="text-xs text-theme-light font-medium">
-                    {t('profile.backupRestoreSubtitle')}
-                </p>
-            </div>
+            {flow.method !== 'completed' && (
+                <div className="text-center space-y-1">
+                    <h1 className="text-2xl font-black text-theme-secondary tracking-tight">
+                        {t('profile.backupRestoreTitle')}
+                    </h1>
+                    <p className="text-xs text-theme-light font-medium">
+                        {t('profile.backupRestoreSubtitle')}
+                    </p>
+                </div>
+            )}
 
             {flow.feedback && (
                 <div ref={feedbackRef}>

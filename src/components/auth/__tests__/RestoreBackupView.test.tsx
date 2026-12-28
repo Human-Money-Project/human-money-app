@@ -292,6 +292,8 @@ describe('RestoreBackupView', () => {
             expect(screen.getByText('Verified Backup')).toBeInTheDocument();
             expect(screen.getByText('Bob')).toBeInTheDocument();
         });
+        expect(screen.getByText('Open or Restore Profile')).toBeInTheDocument();
+        expect(screen.getByText('What do you have at hand right now?')).toBeInTheDocument();
 
         fireEvent.change(screen.getByTestId('new-device-password-input'), {
             target: { value: 'DevicePass456!' },
@@ -304,6 +306,8 @@ describe('RestoreBackupView', () => {
         await waitFor(() => {
             expect(screen.getByTestId('restore-reconcile-l2-btn')).toBeInTheDocument();
         });
+        expect(screen.queryByText('Open or Restore Profile')).not.toBeInTheDocument();
+        expect(screen.queryByText('What do you have at hand right now?')).not.toBeInTheDocument();
 
         fireEvent.click(screen.getByTestId('restore-reconcile-l2-btn'));
 
