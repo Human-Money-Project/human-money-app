@@ -40,6 +40,7 @@ import {
     SYNC_STATUS_UPDATED_EVENT,
 } from '../../utils/syncEvents';
 import { isExactSameUserId } from '../../utils/userIdHelper';
+import { extractUsedContactTags, isContactTagSelected } from './contactTagUtils';
 
 export interface AddressBookFeedback {
     type: 'success' | 'error' | 'warning' | 'info';
@@ -769,10 +770,7 @@ export function useAddressBook({
         [guardianWardDids],
     );
 
-    const allTags = useMemo(
-        () => Array.from(new Set(contacts.flatMap((c) => c.tags))),
-        [contacts],
-    );
+    const allTags = useMemo(() => extractUsedContactTags(contacts), [contacts]);
 
     const filteredContacts = useMemo(() => {
         const q = searchQuery.toLowerCase();
@@ -782,7 +780,7 @@ export function useAddressBook({
                 (contact.profile.lastName || '').toLowerCase().includes(q) ||
                 (contact.profile.organization || '').toLowerCase().includes(q) ||
                 contact.did.toLowerCase().includes(q);
-            const matchesTag = !selectedTag || contact.tags.includes(selectedTag);
+            const matchesTag = !selectedTag || isContactTagSelected(contact.tags, selectedTag);
             return matchesSearch && matchesTag;
         });
     }, [contacts, searchQuery, selectedTag]);

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Contact, PublicProfile, FrontendTrustChangeImpact } from '../../types';
 import { FrontendSyncDescriptor } from '../../types/market';
+import { contactService } from '../../services/contactService';
 import { marketService } from '../../services/marketService';
 import { profileService } from '../../services/profileService';
 import { useOptionalSession } from '../../context/SessionContext';
@@ -16,7 +17,15 @@ import { ModalShell } from '../ui/ModalShell';
 import { Disclosure } from '../ui/Disclosure';
 import { AlertBanner } from '../ui/AlertBanner';
 import { TrustLevelRadioCards } from './TrustLevelRadioCards';
-import { localizeContactTag } from './contactTagUtils';
+import {
+    buildSuggestedContactTags,
+    extractUsedContactTags,
+    filterSuggestedContactTags,
+    isContactTagSelected,
+    localizeContactTag,
+    normalizeContactTagKey,
+    resolveContactTagInput,
+} from './contactTagUtils';
 import { readFromClipboard } from '../../utils/clipboard';
 import {
     buildContactSyncDescriptors,
@@ -65,6 +74,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
     const [organization, setOrganization] = useState('');
     const [pictureUrl, setPictureUrl] = useState<string | null>(null);
     const [tags, setTags] = useState<string[]>([]);
+    const [existingTags, setExistingTags] = useState<string[]>([]);
     const [notes, setNotes] = useState('');
     const [newTag, setNewTag] = useState('');
     const [showTagsNotes, setShowTagsNotes] = useState(false);
@@ -163,8 +173,28 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
         };
     }, [did, trustLevel, ownUserIdLoaded, isExactSelf]);
 
-    const predefinedTags = ["Friends", "Business", "Favorites"];
-    const availableTags = Array.from(new Set([...predefinedTags, ...tags]));
+    useEffect(() => {
+        if (!isOpen) {
+            setExistingTags([]);
+            return;
+        }
+        let cancelled = false;
+        Promise.resolve(contactService.getContacts?.())
+            .then((list) => {
+                if (!cancelled && Array.isArray(list)) {
+                    setExistingTags(extractUsedContactTags(list));
+                }
+            })
+            .catch(() => {
+                if (!cancelled) setExistingTags([]);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [isOpen]);
+
+    const availableTags = buildSuggestedContactTags(existingTags, tags);
+    const visibleTags = filterSuggestedContactTags(availableTags, newTag, t);
 
     useEffect(() => {
         if (existingContact) {
@@ -222,6 +252,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
         cardResolveGenRef.current += 1;
         setIsResolvingCard(false);
         setError(null);
+        setNewTag('');
         setSyncInputUrl('');
         setSyncError(null);
         setConfirmDeleteKey(null);
@@ -423,18 +454,24 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
     };
 
     const toggleTag = (tag: string) => {
-        if (tags.includes(tag)) {
-            setTags(tags.filter(t => t !== tag));
+        const targetKey = normalizeContactTagKey(tag);
+        if (isContactTagSelected(tags, tag)) {
+            setTags(tags.filter((existing) => normalizeContactTagKey(existing) !== targetKey));
         } else {
             setTags([...tags, tag]);
+            if (newTag) {
+                setNewTag('');
+            }
         }
     };
 
     const handleAddNewTag = () => {
-        if (newTag.trim() && !tags.includes(newTag.trim())) {
-            setTags([...tags, newTag.trim()]);
-            setNewTag('');
+        const resolved = resolveContactTagInput(newTag, availableTags, t);
+        if (!resolved) return;
+        if (!isContactTagSelected(tags, resolved)) {
+            setTags([...tags, resolved]);
         }
+        setNewTag('');
     };
 
     const activeMessageSyncs = getEligibleContactPostSyncs(existingContact?.syncs || syncs);
@@ -1015,31 +1052,42 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                             <div>
                                 <label className="block text-xs font-bold text-theme-light uppercase tracking-widest mb-1.5">{t('contacts.tags')}</label>
                                 <div className="flex flex-wrap gap-2 mb-3">
-                                    {availableTags.map(tag => (
-                                        <button
-                                            key={tag}
-                                            type="button"
-                                            onClick={() => toggleTag(tag)}
-                                            className={`px-3 py-1 rounded-full text-xs font-bold border transition-all ${
-                                                tags.includes(tag)
-                                                    ? 'bg-theme-secondary border-theme-secondary text-white shadow-md'
-                                                    : 'bg-white border-theme-subtle text-theme-light hover:border-theme-light-border'
-                                            }`}
-                                        >
-                                            {localizeContactTag(tag, t)}
-                                        </button>
-                                    ))}
+                                    {visibleTags.map(tag => {
+                                        const selected = isContactTagSelected(tags, tag);
+                                        return (
+                                            <button
+                                                key={tag}
+                                                type="button"
+                                                aria-pressed={selected}
+                                                onClick={() => toggleTag(tag)}
+                                                className={`px-3 py-1 rounded-full text-xs font-bold border transition-all ${
+                                                    selected
+                                                        ? 'bg-theme-secondary border-theme-secondary text-white shadow-md'
+                                                        : 'bg-white border-theme-subtle text-theme-light hover:border-theme-light-border'
+                                                }`}
+                                            >
+                                                {localizeContactTag(tag, t)}
+                                            </button>
+                                        );
+                                    })}
                                 </div>
                                 <div className="flex gap-2">
                                     <input
                                         type="text"
                                         value={newTag}
                                         onChange={(e) => setNewTag(e.target.value)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                                                e.preventDefault();
+                                                handleAddNewTag();
+                                            }
+                                        }}
                                         placeholder={t('contacts.addCustomTagPlaceholder')}
                                         className="flex-1 bg-white border border-theme-subtle rounded-lg px-3 py-1.5 text-xs text-theme-secondary placeholder:text-theme-placeholder focus:outline-none focus:ring-1 focus:ring-theme-primary/30 shadow-sm"
                                     />
                                     <button
                                         type="button"
+                                        aria-label={t('contacts.addCustomTagPlaceholder')}
                                         onClick={handleAddNewTag}
                                         className="bg-theme-light hover:bg-theme-secondary-accent text-white p-1.5 rounded-lg transition-colors shadow-sm"
                                     >

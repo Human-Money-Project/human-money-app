@@ -1028,4 +1028,212 @@ describe('ContactDialog Component', () => {
     expect(saved.syncs?.[1].writeUrl).toBe('https://two.example.org/sync.php');
     expect(saved.syncs?.[2].writeUrl).toBe('https://three.example.org/sync.php');
   });
+
+  describe('tag suggestions and live filtering', () => {
+    const aliceWithCustomTag: Contact = {
+      did: 'did:key:z6MkAliceTags000000000000000000000000000000000',
+      profile: {
+        id: 'did:key:z6MkAliceTags000000000000000000000000000000000',
+        firstName: 'Alice',
+      },
+      tags: ['Nachbarschaft', 'Verein'],
+      addedAt: '2026-01-01',
+    };
+
+    const bobUnrated: Contact = {
+      did: 'did:key:z6MkBobTags00000000000000000000000000000000000',
+      profile: {
+        id: 'did:key:z6MkBobTags00000000000000000000000000000000000',
+        firstName: 'Bob',
+      },
+      tags: [],
+      trustLevel: 1,
+      addedAt: '2026-01-02',
+    };
+
+    const openTagsSection = () => {
+      fireEvent.click(screen.getByTestId('contact-tags-notes-toggle'));
+    };
+
+    it('suggests tags already used on other contacts and allows selecting them for another contact', async () => {
+      vi.mocked(contactService.getContacts).mockResolvedValue([aliceWithCustomTag, bobUnrated]);
+
+      render(
+        <UiModeProvider initialMode="simple">
+          <ContactDialog
+            isOpen={true}
+            onClose={mockOnClose}
+            onSave={mockOnSave}
+            existingContact={bobUnrated}
+          />
+        </UiModeProvider>,
+      );
+
+      openTagsSection();
+
+      const suggestionChip = await screen.findByRole('button', { name: 'Nachbarschaft' });
+      expect(suggestionChip).toHaveAttribute('aria-pressed', 'false');
+      expect(screen.getByRole('button', { name: 'Verein' })).toBeInTheDocument();
+
+      fireEvent.click(suggestionChip);
+      expect(suggestionChip).toHaveAttribute('aria-pressed', 'true');
+
+      fireEvent.click(
+        screen.getByRole('button', { name: /contacts\.updateContact|Update Contact|Kontakt aktualisieren/i }),
+      );
+
+      await waitFor(() => {
+        expect(mockOnSave).toHaveBeenCalledTimes(1);
+      });
+      expect((mockOnSave.mock.calls[0][0] as Contact).tags).toEqual(['Nachbarschaft']);
+    });
+
+    it('filters suggested tag chips live as the user types in the tag input', async () => {
+      vi.mocked(contactService.getContacts).mockResolvedValue([aliceWithCustomTag, bobUnrated]);
+
+      render(
+        <UiModeProvider initialMode="simple">
+          <ContactDialog
+            isOpen={true}
+            onClose={mockOnClose}
+            onSave={mockOnSave}
+            existingContact={bobUnrated}
+          />
+        </UiModeProvider>,
+      );
+
+      openTagsSection();
+      await screen.findByRole('button', { name: 'Nachbarschaft' });
+      expect(screen.getByRole('button', { name: 'Verein' })).toBeInTheDocument();
+
+      const input = screen.getByPlaceholderText(/contacts\.addCustomTagPlaceholder|Eigenes Schlagwort|Add custom tag/i);
+      fireEvent.change(input, { target: { value: 'nachb' } });
+
+      expect(screen.getByRole('button', { name: 'Nachbarschaft' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Verein' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Freunde|Friends|contacts\.tagFriends/i })).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Nachbarschaft' }));
+      expect(input).toHaveValue('');
+      expect(screen.getByRole('button', { name: 'Nachbarschaft' })).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByRole('button', { name: 'Verein' })).toBeInTheDocument();
+    });
+
+    it('reuses existing casing when adding a tag via Enter instead of creating a duplicate chip', async () => {
+      vi.mocked(contactService.getContacts).mockResolvedValue([aliceWithCustomTag, bobUnrated]);
+
+      render(
+        <UiModeProvider initialMode="simple">
+          <ContactDialog
+            isOpen={true}
+            onClose={mockOnClose}
+            onSave={mockOnSave}
+            existingContact={bobUnrated}
+          />
+        </UiModeProvider>,
+      );
+
+      openTagsSection();
+      await screen.findByRole('button', { name: 'Nachbarschaft' });
+
+      const input = screen.getByPlaceholderText(/contacts\.addCustomTagPlaceholder|Eigenes Schlagwort|Add custom tag/i);
+      fireEvent.change(input, { target: { value: 'nachbarschaft' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+
+      expect(input).toHaveValue('');
+      const chips = screen.getAllByRole('button', { name: /^nachbarschaft$/i });
+      expect(chips).toHaveLength(1);
+      expect(chips[0]).toHaveTextContent('Nachbarschaft');
+      expect(chips[0]).toHaveAttribute('aria-pressed', 'true');
+
+      fireEvent.click(
+        screen.getByRole('button', { name: /contacts\.updateContact|Update Contact|Kontakt aktualisieren/i }),
+      );
+
+      await waitFor(() => {
+        expect(mockOnSave).toHaveBeenCalledTimes(1);
+      });
+      expect((mockOnSave.mock.calls[0][0] as Contact).tags).toEqual(['Nachbarschaft']);
+    });
+
+    it('falls back to predefined tags when loading existing contacts fails', async () => {
+      vi.mocked(contactService.getContacts).mockRejectedValueOnce(new Error('cache unavailable'));
+
+      render(
+        <UiModeProvider initialMode="simple">
+          <ContactDialog
+            isOpen={true}
+            onClose={mockOnClose}
+            onSave={mockOnSave}
+            existingContact={bobUnrated}
+          />
+        </UiModeProvider>,
+      );
+
+      openTagsSection();
+
+      await waitFor(() => {
+        expect(contactService.getContacts).toHaveBeenCalledTimes(1);
+      });
+      expect(screen.getByRole('button', { name: /Freunde|Friends|contacts\.tagFriends/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Geschäftlich|Business|contacts\.tagBusiness/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Favoriten|Favorites|contacts\.tagFavorites/i })).toBeInTheDocument();
+    });
+
+    it('marks legacy lowercase predefined tag as active and removes it cleanly on toggle', async () => {
+      const legacyContact: Contact = {
+        ...bobUnrated,
+        tags: ['friends'],
+      };
+
+      render(
+        <UiModeProvider initialMode="simple">
+          <ContactDialog
+            isOpen={true}
+            onClose={mockOnClose}
+            onSave={mockOnSave}
+            existingContact={legacyContact}
+          />
+        </UiModeProvider>,
+      );
+
+      const friendsChip = screen.getByRole('button', { name: /Freunde|Friends|contacts\.tagFriends/i });
+      expect(friendsChip).toHaveAttribute('aria-pressed', 'true');
+
+      fireEvent.click(friendsChip);
+      expect(friendsChip).toHaveAttribute('aria-pressed', 'false');
+
+      fireEvent.click(
+        screen.getByRole('button', { name: /contacts\.updateContact|Update Contact|Kontakt aktualisieren/i }),
+      );
+
+      await waitFor(() => {
+        expect(mockOnSave).toHaveBeenCalledTimes(1);
+      });
+      expect((mockOnSave.mock.calls[0][0] as Contact).tags).toEqual([]);
+    });
+
+    it('ignores Enter while IME composition is active', async () => {
+      render(
+        <UiModeProvider initialMode="simple">
+          <ContactDialog
+            isOpen={true}
+            onClose={mockOnClose}
+            onSave={mockOnSave}
+            existingContact={bobUnrated}
+          />
+        </UiModeProvider>,
+      );
+
+      openTagsSection();
+      const input = await screen.findByPlaceholderText(
+        /contacts\.addCustomTagPlaceholder|Eigenes Schlagwort|Add custom tag/i,
+      );
+      fireEvent.change(input, { target: { value: 'Tausch' } });
+      fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+
+      expect(input).toHaveValue('Tausch');
+      expect(screen.queryByRole('button', { name: 'Tausch' })).not.toBeInTheDocument();
+    });
+  });
 });
