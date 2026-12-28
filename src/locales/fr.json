@@ -1838,6 +1838,8 @@
   "messages.paymentRequestWithWot": "Avec justificatif de confiance",
   "messages.paymentRequestsTitle": "Demandes de paiement",
   "messages.regardingLabel": "Objet",
+  "messages.removeThreadDesc": "Cette conversation sera supprimée de votre boîte de réception sur cet appareil. Le contact et les messages futurs ne sont pas affectés.",
+  "messages.removeThreadTitle": "Supprimer la conversation ?",
   "messages.replyPlaceholder": "Écrire un message...",
   "messages.sendBtn": "Envoyer le message",
   "messages.sending": "Envoi en cours...",

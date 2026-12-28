@@ -1,7 +1,7 @@
 // src/components/messages/MessagesView.tsx
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Info, MessageSquare, MessageSquarePlus, RefreshCw, X } from "lucide-react";
+import { MessageSquare, MessageSquarePlus, RefreshCw, X } from "lucide-react";
 import {
     Contact,
     FrontendMarketSnapshot,
@@ -22,12 +22,15 @@ import { isExactSameUserId } from "../../utils/userIdHelper";
 import { buildPaymentRequestUri } from "../../utils/humocoUri";
 import { getEligibleContactPostSyncs, hasContactPostSync } from "../../utils/syncCapability";
 import ContactDialog from "../contacts/ContactDialog";
+import { AlertBanner } from "../ui/AlertBanner";
 import { Button } from "../ui/Button";
 import { ModalShell } from "../ui/ModalShell";
 import { PageLayout } from "../ui/PageLayout";
 import { PageEmptyState, PageLoadingState } from "../ui/PageState";
 import { ComposeMessageModal } from "./ComposeMessageModal";
 import { MessageThreadCard } from "./MessageThreadCard";
+
+export const ASYNC_BANNER_DISMISSED_KEY = "humoco_messages_async_banner_dismissed";
 
 function formatContactDisplayName(contact: Contact): string {
     const fullName = [contact.profile?.firstName, contact.profile?.lastName]
@@ -84,6 +87,22 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     const [isNewMessagePickerOpen, setIsNewMessagePickerOpen] = useState(false);
     const [newMessageSearch, setNewMessageSearch] = useState("");
     const [composeContact, setComposeContact] = useState<Contact | null>(null);
+    const [isAsyncBannerDismissed, setIsAsyncBannerDismissed] = useState<boolean>(() => {
+        try {
+            return localStorage.getItem(ASYNC_BANNER_DISMISSED_KEY) === "true";
+        } catch {
+            return false;
+        }
+    });
+
+    const handleDismissAsyncBanner = useCallback(() => {
+        setIsAsyncBannerDismissed(true);
+        try {
+            localStorage.setItem(ASYNC_BANNER_DISMISSED_KEY, "true");
+        } catch {
+            // ignore best-effort storage
+        }
+    }, []);
 
     const mountedRef = useRef(true);
     const loadSeqRef = useRef(0);
@@ -461,14 +480,19 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
         >
             <div className="space-y-3">
                 {/* Quiet compact 1-line async info banner */}
-                <div
-                    data-testid="messages-async-banner"
-                    title={asyncBannerText}
-                    className="px-2.5 py-1 rounded-lg bg-bg-app border border-theme-subtle text-[11px] leading-tight text-theme-light flex items-center gap-1.5"
-                >
-                    <Info size={12} className="text-theme-primary shrink-0" />
-                    <span className="truncate">{asyncBannerText}</span>
-                </div>
+                {!isAsyncBannerDismissed && (
+                    <AlertBanner
+                        variant="neutral"
+                        compact
+                        role="status"
+                        data-testid="messages-async-banner"
+                        tooltip={asyncBannerText}
+                        onDismiss={handleDismissAsyncBanner}
+                        dismissLabel={t("common.close", "Schließen")}
+                    >
+                        {asyncBannerText}
+                    </AlertBanner>
+                )}
 
                 {error && (
                     <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium">

@@ -1838,6 +1838,8 @@
   "messages.paymentRequestWithWot": "Mit Vertrauensnachweis",
   "messages.paymentRequestsTitle": "Zahlungsanfragen",
   "messages.regardingLabel": "Betrifft",
+  "messages.removeThreadDesc": "Diese Unterhaltung wird aus deinem Posteingang auf diesem Gerät entfernt. Der Kontakt und künftige Nachrichten bleiben davon unberührt.",
+  "messages.removeThreadTitle": "Unterhaltung entfernen?",
   "messages.replyPlaceholder": "Nachricht schreiben...",
   "messages.sendBtn": "Nachricht senden",
   "messages.sending": "Wird gesendet...",

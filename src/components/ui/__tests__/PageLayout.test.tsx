@@ -299,23 +299,24 @@ describe('PageHeader', () => {
     expect(screen.getByTestId('action-btn')).toBeInTheDocument();
   });
 
-  it('applies custom className prop and renders non-sticky non-glass header without bottom border', () => {
+  it('applies custom className prop and renders non-sticky non-glass header with bottom border', () => {
     const { container } = render(<PageHeader title="Custom Class" className="my-header-class" />);
     const header = container.querySelector('header');
     expect(header?.className).toContain('my-header-class');
     expect(header?.className).not.toContain('sticky');
     expect(header?.className).not.toContain('glass-panel');
-    expect(header?.className).not.toContain('border-b');
+    expect(header?.className).toContain('border-b border-theme-subtle/50');
+    expect(header?.className).toContain('py-2 mb-2');
   });
 
-  it('uses a compact single-row header layout when no title or description is rendered', () => {
+  it('uses a compact single-row header layout with bottom border when no title or description is rendered', () => {
     const { container } = render(
       <PageHeader onBack={vi.fn()} actions={<button type="button">Action</button>} />
     );
     const header = container.querySelector('header');
     const row = header?.firstElementChild;
-    expect(header?.className).toContain('py-1.5 mb-2');
-    expect(header?.className).not.toContain('border-b');
+    expect(header?.className).toContain('py-1.5 mb-1.5');
+    expect(header?.className).toContain('border-b border-theme-subtle/50');
     expect(row?.className).toContain('flex-nowrap');
     expect(row?.className).not.toContain('flex-wrap');
   });

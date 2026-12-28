@@ -17458,6 +17458,26 @@
       "it": "ai-translated"
     }
   },
+  "messages.removeThreadDesc": {
+    "source_text": "This conversation will be removed from your inbox on this device. The contact and future messages are not affected.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "messages.removeThreadTitle": {
+    "source_text": "Remove conversation?",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "messages.replyPlaceholder": {
     "source_text": "Write a message...",
     "status": {

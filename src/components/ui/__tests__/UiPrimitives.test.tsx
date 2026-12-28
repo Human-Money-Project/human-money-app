@@ -32,6 +32,35 @@ describe('AlertBanner', () => {
     rerender(<AlertBanner variant="info" data-testid="alert">Info Alert</AlertBanner>);
     alert = screen.getByTestId('alert');
     expect(alert.className).toContain('bg-blue-50 border-blue-200 text-blue-800');
+
+    rerender(
+      <AlertBanner variant="neutral" compact tooltip="Full hint text" data-testid="alert">
+        Compact Neutral Alert
+      </AlertBanner>
+    );
+    alert = screen.getByTestId('alert');
+    expect(alert.className).toContain('bg-bg-app border-theme-subtle text-theme-light');
+    expect(alert.className).toContain('py-1 rounded-lg');
+    expect(alert).toHaveAttribute('title', 'Full hint text');
+
+    const handleCompactDismiss = vi.fn();
+    rerender(
+      <AlertBanner
+        variant="warning"
+        compact
+        title="Hidden Heading"
+        onDismiss={handleCompactDismiss}
+        dismissLabel="Ausblenden"
+        data-testid="alert"
+      >
+        Compact Warning Alert
+      </AlertBanner>
+    );
+    alert = screen.getByTestId('alert');
+    expect(alert.querySelector('svg')).toHaveAttribute('width', '12');
+    expect(screen.queryByText('Hidden Heading')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Ausblenden' }));
+    expect(handleCompactDismiss).toHaveBeenCalledTimes(1);
   });
 
   it('renders role="alert", optional title, message content, and custom icon', () => {

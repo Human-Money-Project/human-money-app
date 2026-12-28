@@ -1838,6 +1838,8 @@
   "messages.paymentRequestWithWot": "With trust endorsement",
   "messages.paymentRequestsTitle": "Payment Requests",
   "messages.regardingLabel": "Regarding",
+  "messages.removeThreadDesc": "This conversation will be removed from your inbox on this device. The contact and future messages are not affected.",
+  "messages.removeThreadTitle": "Remove conversation?",
   "messages.replyPlaceholder": "Write a message...",
   "messages.sendBtn": "Send message",
   "messages.sending": "Sending...",

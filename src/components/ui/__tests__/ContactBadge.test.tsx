@@ -47,6 +47,23 @@ describe('ContactBadge & canonical DID contact resolution', () => {
         const valueEl = screen.getByTestId('tech-id-value');
         expect(valueEl).toHaveTextContent('did:key:z6MkrUnk…9999');
         expect(valueEl).toHaveAttribute('title', unknownDid);
+        expect(screen.getByText('Unknown person').parentElement?.className).toContain('flex-wrap');
+    });
+
+    it('lays out known contact name and did:key in a wrapping inline row in Expert mode', () => {
+        render(
+            <UiModeProvider initialMode="expert">
+                <ContactBadge did={canonicalDid} contacts={contacts} />
+            </UiModeProvider>
+        );
+
+        const nameEl = screen.getByText('Lena Krenn');
+        const techIdEl = screen.getByTestId('tech-id');
+        expect(nameEl.className).toContain('min-w-0 max-w-full');
+        expect(nameEl.parentElement?.className).toContain('flex-wrap');
+        expect(nameEl.parentElement?.className).not.toContain('flex-col');
+        expect(nameEl.parentElement).toContainElement(techIdEl);
+        expect(screen.getByTestId('tech-id-value')).toHaveAttribute('title', canonicalDid);
     });
 
     it('never leaks raw did:key fallbackName on an unnamed saved contact in Simple mode', () => {

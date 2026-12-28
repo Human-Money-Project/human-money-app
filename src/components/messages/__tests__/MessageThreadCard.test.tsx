@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { FrontendMessageThread } from "../../../types";
 import { MAX_MESSAGES_PER_THREAD, MessageThreadCard } from "../MessageThreadCard";
@@ -72,10 +72,11 @@ describe("MessageThreadCard", () => {
         expect(screen.queryByTestId("message-send-btn-thr_1")).not.toBeInTheDocument();
     });
 
-    it("shows pay button, allows dismissing, and invokes context navigation without legacy confirm state", async () => {
+    it("shows pay button, confirms before dismissing, and avoids bubbling to expand", async () => {
         const onPay = vi.fn();
         const onDismiss = vi.fn().mockResolvedValue(undefined);
         const onOpenContext = vi.fn();
+        const onToggleExpand = vi.fn();
         const thread = makeThread({
             threadId: "thr_ad",
             context: { kind: "ad", adId: "ad_1", adTitle: "Apfelkiste" },
@@ -86,6 +87,8 @@ describe("MessageThreadCard", () => {
             <MessageThreadCard
                 thread={thread}
                 adStatus="active"
+                expanded={false}
+                onToggleExpand={onToggleExpand}
                 onPay={onPay}
                 onDismiss={onDismiss}
                 onOpenContext={onOpenContext}
@@ -100,9 +103,60 @@ describe("MessageThreadCard", () => {
         expect(onOpenContext).toHaveBeenCalledWith(thread);
 
         fireEvent.click(screen.getByTestId("message-dismiss-btn-thr_ad"));
+        expect(onDismiss).not.toHaveBeenCalled();
+        expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole("button", { name: /^Cancel$|^Abbrechen$/i }));
+        expect(onDismiss).not.toHaveBeenCalled();
+        expect(onToggleExpand).not.toHaveBeenCalled();
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByTestId("message-dismiss-btn-thr_ad"));
+        fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^Remove$|^Entfernen$/i }));
         await waitFor(() => {
             expect(onDismiss).toHaveBeenCalledTimes(1);
+            expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
         });
+        expect(onToggleExpand).not.toHaveBeenCalled();
+    });
+
+    it("ignores cancelled authentication without showing an error alert on dismiss", async () => {
+        const onDismiss = vi.fn().mockRejectedValue(new Error("User cancelled authentication"));
+
+        render(
+            <MessageThreadCard
+                thread={makeThread({ unread: false })}
+                expanded={false}
+                onDismiss={onDismiss}
+            />,
+        );
+
+        fireEvent.click(screen.getByTestId("message-dismiss-btn-thr_1"));
+        fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^Remove$|^Entfernen$/i }));
+
+        await waitFor(() => {
+            expect(onDismiss).toHaveBeenCalledTimes(1);
+            expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        });
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("surfaces dismiss errors cleanly inside the card when removal fails", async () => {
+        const onDismiss = vi.fn().mockRejectedValue(new Error("boom"));
+
+        render(
+            <MessageThreadCard
+                thread={makeThread({ unread: false })}
+                expanded={false}
+                onDismiss={onDismiss}
+            />,
+        );
+
+        fireEvent.click(screen.getByTestId("message-dismiss-btn-thr_1"));
+        fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^Remove$|^Entfernen$/i }));
+
+        expect(await screen.findByRole("alert")).toHaveTextContent(/boom/i);
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
 
     it("shows missing reply channel notice when both replySyncs and isContact are absent", () => {

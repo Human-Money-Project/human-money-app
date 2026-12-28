@@ -1838,6 +1838,8 @@
   "messages.paymentRequestWithWot": "Con attestazione di fiducia",
   "messages.paymentRequestsTitle": "Richieste di pagamento",
   "messages.regardingLabel": "Oggetto",
+  "messages.removeThreadDesc": "Questa conversazione verrà rimossa dalla posta in arrivo su questo dispositivo. Il contatto e i messaggi futuri non vengono modificati.",
+  "messages.removeThreadTitle": "Rimuovere la conversazione?",
   "messages.replyPlaceholder": "Scrivi un messaggio...",
   "messages.sendBtn": "Invia messaggio",
   "messages.sending": "Invio in corso...",

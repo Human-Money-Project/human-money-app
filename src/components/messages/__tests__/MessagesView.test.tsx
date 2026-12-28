@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FrontendMessageThread, FrontendPostInboxSummary } from "../../../types";
 import { APP_EVENTS, emitAppEvent } from "../../../utils/appEvents";
-import { MessagesView } from "../MessagesView";
+import { ASYNC_BANNER_DISMISSED_KEY, MessagesView } from "../MessagesView";
 import { postService } from "../../../services/postService";
 import { contactService } from "../../../services/contactService";
 import { marketService } from "../../../services/marketService";
@@ -105,6 +105,7 @@ describe("MessagesView", () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
+        localStorage.clear();
         mockHasCachedSession = false;
         vi.mocked(postService.getPostInboxSummary).mockResolvedValue(
             makeInbox([adThread, directThread]),
@@ -451,5 +452,23 @@ describe("MessagesView", () => {
             "title",
             expect.stringMatching(/Echtzeit-Chat|real-time|messages\.asyncBanner/i)
         );
+    });
+
+    it("dismisses the async info banner permanently via localStorage across remounts", async () => {
+        const { unmount } = render(<MessagesView />);
+
+        const banner = await screen.findByTestId("messages-async-banner");
+        expect(banner).toBeInTheDocument();
+
+        const dismissBtn = within(banner).getByRole("button", { name: /Close|Schließen/i });
+        fireEvent.click(dismissBtn);
+
+        expect(screen.queryByTestId("messages-async-banner")).not.toBeInTheDocument();
+        expect(localStorage.getItem(ASYNC_BANNER_DISMISSED_KEY)).toBe("true");
+
+        unmount();
+        render(<MessagesView />);
+        expect(await screen.findByTestId("message-thread-thr_ad_1")).toBeInTheDocument();
+        expect(screen.queryByTestId("messages-async-banner")).not.toBeInTheDocument();
     });
 });

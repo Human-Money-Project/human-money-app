@@ -16,6 +16,7 @@ import {
 import { Contact, FrontendMessageThread } from "../../types";
 import { translateError } from "../../utils/errorHelper";
 import { Button } from "../ui/Button";
+import { ConfirmationModal } from "../ui/ConfirmationModal";
 import { ContactBadge } from "../ui/ContactBadge";
 import { BubblePosition, groupThreadMessages } from "./messageGrouping";
 
@@ -73,6 +74,8 @@ export const MessageThreadCard: React.FC<MessageThreadCardProps> = ({
     const [draftText, setDraftText] = useState("");
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [isDismissing, setIsDismissing] = useState(false);
+    const [isConfirmDismissOpen, setIsConfirmDismissOpen] = useState(false);
+    const [dismissError, setDismissError] = useState<string | null>(null);
     const [sendError, setSendError] = useState<string | null>(null);
 
     const hasReplyChannel = thread.replySyncs.length > 0 || thread.isContact;
@@ -84,6 +87,24 @@ export const MessageThreadCard: React.FC<MessageThreadCardProps> = ({
     const markReadIfNeeded = () => {
         if (thread.unread && onMarkRead) {
             void onMarkRead(thread.threadId);
+        }
+    };
+
+    const handleConfirmDismiss = async () => {
+        if (!onDismiss || isDismissing) return;
+        setIsDismissing(true);
+        setDismissError(null);
+        try {
+            await onDismiss();
+            setIsConfirmDismissOpen(false);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (!msg.includes("User cancelled authentication")) {
+                setDismissError(translateError(err, t));
+            }
+            setIsConfirmDismissOpen(false);
+        } finally {
+            setIsDismissing(false);
         }
     };
 
@@ -188,6 +209,7 @@ export const MessageThreadCard: React.FC<MessageThreadCardProps> = ({
     };
 
     return (
+        <>
         <div
             data-testid={`message-thread-${thread.threadId}`}
             onClick={() => {
@@ -244,14 +266,10 @@ export const MessageThreadCard: React.FC<MessageThreadCardProps> = ({
                         <button
                             type="button"
                             disabled={isDismissing}
-                            onClick={async (e) => {
+                            onClick={(e) => {
                                 e.stopPropagation();
-                                setIsDismissing(true);
-                                try {
-                                    await onDismiss();
-                                } finally {
-                                    setIsDismissing(false);
-                                }
+                                setDismissError(null);
+                                setIsConfirmDismissOpen(true);
                             }}
                             title={t("common.remove", "Entfernen")}
                             aria-label={t("common.remove", "Entfernen")}
@@ -305,6 +323,12 @@ export const MessageThreadCard: React.FC<MessageThreadCardProps> = ({
                 }
                 onViewCard={onViewCard}
             />
+
+            {dismissError && (
+                <p className="text-[11px] text-rose-600 font-medium" role="alert">
+                    {dismissError}
+                </p>
+            )}
 
             {!expanded ? (
                 lastMessage && (
@@ -444,6 +468,27 @@ export const MessageThreadCard: React.FC<MessageThreadCardProps> = ({
                 </>
             )}
         </div>
+        {onDismiss && (
+            <ConfirmationModal
+                isOpen={isConfirmDismissOpen}
+                title={t("messages.removeThreadTitle", "Unterhaltung entfernen?")}
+                description={t(
+                    "messages.removeThreadDesc",
+                    "Diese Unterhaltung wird aus deinem Posteingang auf diesem Gerät entfernt. Der Kontakt und künftige Nachrichten bleiben davon unberührt."
+                )}
+                confirmVariant="danger"
+                confirmText={t("common.remove", "Entfernen")}
+                cancelText={t("common.cancel", "Abbrechen")}
+                isProcessing={isDismissing}
+                onConfirm={() => void handleConfirmDismiss()}
+                onCancel={() => {
+                    if (!isDismissing) {
+                        setIsConfirmDismissOpen(false);
+                    }
+                }}
+            />
+        )}
+        </>
     );
 };
 

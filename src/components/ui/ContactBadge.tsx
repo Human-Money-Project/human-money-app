@@ -82,7 +82,7 @@ export const ContactBadge: React.FC<ContactBadgeProps> = ({
 
         return (
             <div
-                className={`flex items-center ${config.gap} ${config.padding} bg-theme-primary/5 border border-theme-primary/10 rounded-2xl shadow-inner-soft`}
+                className={`flex items-center min-w-0 ${config.gap} ${config.padding} bg-theme-primary/5 border border-theme-primary/10 rounded-2xl shadow-inner-soft`}
             >
                 <UserAvatar
                     size={config.avatar}
@@ -90,17 +90,17 @@ export const ContactBadge: React.FC<ContactBadgeProps> = ({
                     pictureUrl={contact.profile.pictureUrl || fallbackPictureUrl}
                     name={contactName}
                 />
-                <div className="flex-1 min-w-0 flex flex-col">
+                <div className="flex-1 min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                     <p
-                        className={`${config.name} font-black text-theme-secondary truncate tracking-tight`}
+                        className={`${config.name} font-black text-theme-secondary truncate tracking-tight min-w-0 max-w-full`}
                         title={contactName}
                     >
                         {contactName}
                     </p>
                     <Advanced>
-                        <div className="mt-0.5">
+                        <span className="inline-flex items-center min-w-0 max-w-full">
                             <TechId value={contact.did} kind="did" />
-                        </div>
+                        </span>
                     </Advanced>
                 </div>
                 {onViewCard && (
@@ -145,24 +145,24 @@ export const ContactBadge: React.FC<ContactBadgeProps> = ({
     const labelText = displayFallback || t("contacts.unknownPerson", "Unbekannte Person");
 
     return (
-        <div className={`flex items-center ${config.gap} ${config.padding} bg-slate-50 border border-slate-200 rounded-2xl`}>
+        <div className={`flex items-center min-w-0 ${config.gap} ${config.padding} bg-slate-50 border border-slate-200 rounded-2xl`}>
             <UserAvatar
                 size={config.avatar}
                 rounded="xl"
                 pictureUrl={fallbackPictureUrl}
                 name={labelText}
             />
-            <div className="flex-1 min-w-0 flex flex-col">
+            <div className="flex-1 min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <p
-                    className={`${config.name} font-bold text-theme-secondary truncate`}
+                    className={`${config.name} font-bold text-theme-secondary truncate min-w-0 max-w-full`}
                     title={labelText}
                 >
                     {labelText}
                 </p>
                 <Advanced>
-                    <div className="mt-0.5">
+                    <span className="inline-flex items-center min-w-0 max-w-full">
                         <TechId value={did} kind="did" />
-                    </div>
+                    </span>
                 </Advanced>
             </div>
             {(onViewCard || onAddContact) && (

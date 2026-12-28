@@ -1838,6 +1838,8 @@
   "messages.paymentRequestWithWot": "Con respaldo de confianza",
   "messages.paymentRequestsTitle": "Solicitudes de pago",
   "messages.regardingLabel": "Asunto",
+  "messages.removeThreadDesc": "Esta conversación se eliminará de tu bandeja de entrada en este dispositivo. El contacto y los mensajes futuros no se verán afectados.",
+  "messages.removeThreadTitle": "¿Eliminar conversación?",
   "messages.replyPlaceholder": "Escribe un mensaje...",
   "messages.sendBtn": "Enviar mensaje",
   "messages.sending": "Enviando...",
