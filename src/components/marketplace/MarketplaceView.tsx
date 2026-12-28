@@ -203,7 +203,7 @@ export function MarketplaceView({
             menuBusy={view.isSyncing}
             menuActive={view.isOptionsOpen}
         >
-            <div className="space-y-6">
+            <div className="space-y-3 sm:space-y-6">
                 {view.error && (
                     <AlertBanner
                         variant="error"
@@ -223,10 +223,9 @@ export function MarketplaceView({
                     </AlertBanner>
                 )}
 
-                {/* Segmented Control Tabs & Last Updated */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                {/* Segmented Control Tabs */}
+                <div className="flex items-center justify-center sm:justify-start">
                     <SegmentedTabs<MarketplaceTab>
-                        className="self-center sm:self-auto"
                         activeTab={view.activeTab}
                         onChange={(tab) => {
                             view.setActiveTab(tab);
@@ -262,17 +261,6 @@ export function MarketplaceView({
                             },
                         ]}
                     />
-                    {view.lastSyncAt && (
-                        <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2.5">
-                            <span
-                                className="text-[11px] text-theme-light"
-                                data-testid="marketplace-last-sync"
-                            >
-                                {t('common.lastUpdatedPrefix', 'Zuletzt aktualisiert:')}{' '}
-                                {formatLastSyncLabel(view.lastSyncAt, t)}
-                            </span>
-                        </div>
-                    )}
                 </div>
 
                 {/* Tab content */}
@@ -281,6 +269,7 @@ export function MarketplaceView({
                         <BoardTab
                             items={view.snapshot?.board || []}
                             people={view.snapshot?.people || []}
+                            myProfile={view.currentProfile}
                             myCoordinates={view.currentProfile.profile.coordinates}
                             myPictureUrl={view.currentProfile.profile.pictureUrl}
                             maxDistanceKm={view.maxDistanceKm}
@@ -361,6 +350,18 @@ export function MarketplaceView({
                         />
                     )}
                 </div>
+
+                {view.lastSyncAt && (
+                    <div className="flex items-center justify-center sm:justify-end pt-1">
+                        <span
+                            className="text-[11px] text-theme-light"
+                            data-testid="marketplace-last-sync"
+                        >
+                            {t('common.lastUpdatedPrefix', 'Zuletzt aktualisiert:')}{' '}
+                            {formatLastSyncLabel(view.lastSyncAt, t)}
+                        </span>
+                    </div>
+                )}
             </div>
 
             <MarketplaceModals

@@ -204,6 +204,57 @@ describe('TrustBadge', () => {
     expect(screen.queryByTestId('trust-badge-popover')).toBeNull();
   });
 
+  it('renders short non-shrinking label with full tooltip in compact binaryTrust mode', () => {
+    const trust: VoucherTrustDto = {
+      score: 0.85,
+      trustPercent: 85,
+      isOwnVoucher: false,
+      blockedByOffender: false,
+      shortestHops: 2,
+      primaryBridgeName: 'Alice',
+      additionalPathsCount: 0,
+      viaGuarantor: false,
+      bestPathNames: ['Alice'],
+    };
+    render(<TrustBadge trust={trust} binaryTrust compact />);
+    const badge = screen.getByTestId('trust-badge');
+    expect(badge).toHaveTextContent('marketplace.trustTrustedCompact');
+    expect(badge).toHaveAttribute('title', 'marketplace.trustTrusted');
+    expect(badge).toHaveAttribute('aria-label', 'marketplace.trustTrusted');
+    expect(badge.className).toContain('shrink-0');
+    expect(badge.parentElement?.className).toContain('shrink-0');
+  });
+
+  it('does not attach trusted tooltip/aria-label to own or offender badges in compact binaryTrust mode', () => {
+    const offenderTrust: VoucherTrustDto = {
+      score: 1.0,
+      trustPercent: 100,
+      isOwnVoucher: false,
+      blockedByOffender: true,
+      shortestHops: 1,
+      additionalPathsCount: 0,
+      viaGuarantor: false,
+      bestPathNames: [],
+    };
+    const { rerender } = render(<TrustBadge trust={offenderTrust} binaryTrust compact />);
+    let badge = screen.getByTestId('trust-badge');
+    expect(badge).toHaveTextContent('voucher.trustOffender');
+    expect(badge).not.toHaveAttribute('title');
+    expect(badge).not.toHaveAttribute('aria-label');
+
+    rerender(
+      <TrustBadge
+        trust={{ ...offenderTrust, blockedByOffender: false, isOwnVoucher: true }}
+        binaryTrust
+        compact
+      />
+    );
+    badge = screen.getByTestId('trust-badge');
+    expect(badge).toHaveTextContent('voucher.trustOwn');
+    expect(badge).not.toHaveAttribute('title');
+    expect(badge).not.toHaveAttribute('aria-label');
+  });
+
   it('prioritizes blockedByOffender warning over own voucher and 100% trust', () => {
     const trust: VoucherTrustDto = {
       score: 1.0,

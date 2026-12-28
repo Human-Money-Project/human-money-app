@@ -63,7 +63,7 @@ describe('BoardTab Component', () => {
     expect(screen.getByText('Suche Balken')).toBeInTheDocument();
 
     // Filter by offers
-    const offersBtn = screen.getByRole('button', { name: /Nur Angebote|Offers only/i });
+    const offersBtn = screen.getByRole('button', { name: /^Angebote$|^Offers$/i });
     fireEvent.click(offersBtn);
 
     expect(screen.getByText('Bio-Honig 500g')).toBeInTheDocument();
@@ -717,5 +717,86 @@ describe('BoardTab Component', () => {
     fireEvent.change(screen.getByTestId('board-search-input'), { target: { value: 'Freiburg' } });
     expect(screen.getByText('Bio-Honig 500g')).toBeInTheDocument();
     expect(screen.queryByText('Suche Balken')).not.toBeInTheDocument();
+  });
+
+  it('shows permanent offers when there are zero ads, keeps toggle accessible, and avoids dead-end empty states', () => {
+    localStorage.clear();
+    const onOwnerClick = vi.fn();
+    const onOpenProfileEditor = vi.fn();
+    const peopleWithSkills: FrontendMarketPerson[] = [
+      {
+        did: 'did:key:z6MkuAlice',
+        profile: { id: 'did:key:z6MkuAlice', firstName: 'Alice', address: { city: 'Freiburg' } },
+        skills: [
+          { title: 'Fahrradreparatur', text: 'Bremsen einstellen', pricing: 'Free', isRemote: false, origin: 'card' },
+        ],
+        activeAds: [],
+        adsPending: 0,
+        allowInquiries: true,
+        sources: [{ kind: 'card', hops: 1 }],
+        asOf: nowSecs,
+        standards: [],
+        trust: 'trusted',
+        canForward: false,
+        cardSyncs: [],
+      },
+    ];
+
+    const { unmount } = render(
+      <BoardTab
+        items={[]}
+        people={peopleWithSkills}
+        hasSyncService={true}
+        onCreateAd={vi.fn()}
+        onImportCard={vi.fn()}
+        onNavigateToSyncSettings={vi.fn()}
+        onOwnerClick={onOwnerClick}
+        onOpenProfileEditor={onOpenProfileEditor}
+      />
+    );
+
+    // No redundant board subtitle
+    expect(screen.queryByTestId('board-subtitle')).not.toBeInTheDocument();
+    // 4 kind filter chips sit in one mobile row (grid-cols-4)
+    expect(screen.getByTestId('board-filter-chips').className).toContain('grid-cols-4');
+    // Hint for missing temporary ads + permanent offer card rendered instead of empty state
+    expect(screen.getByTestId('board-no-current-ads-hint')).toBeInTheDocument();
+    expect(screen.getByTestId('permanent-offers-section')).toBeInTheDocument();
+    expect(screen.getByText('Fahrradreparatur')).toBeInTheDocument();
+    expect(screen.getByTestId('permanent-offer-badge')).toHaveTextContent(/Dauerhaft|Permanent/i);
+
+    // Clicking a foreign permanent offer opens the person card directly
+    fireEvent.click(screen.getByTestId('permanent-offer-card-did:key:z6MkuAlice:0:Fahrradreparatur'));
+    expect(onOwnerClick).toHaveBeenCalledWith('did:key:z6MkuAlice');
+
+    // Switching to Requests with 0 ads shows noFilterResults (not empty board)
+    fireEvent.click(screen.getByTestId('filter-chip-requests'));
+    expect(screen.queryByTestId('permanent-offers-section')).not.toBeInTheDocument();
+    expect(screen.getByText(/Keine passenden Inserate|No matching ads/i)).toBeInTheDocument();
+
+    // Reset back to All and turn off permanent offers toggle: divider + checkbox stay visible
+    fireEvent.click(screen.getByRole('button', { name: /Filter zurücksetzen|Reset filters/i }));
+    const checkbox = screen.getByTestId('toggle-permanent-offers-checkbox') as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(false);
+    expect(screen.queryByText('Fahrradreparatur')).not.toBeInTheDocument();
+    expect(screen.getByTestId('permanent-offers-section')).toBeInTheDocument();
+    expect(screen.getByTestId('board-no-current-ads-hint')).toBeInTheDocument();
+
+    // Preference persists across remount
+    unmount();
+    render(
+      <BoardTab
+        items={[]}
+        people={peopleWithSkills}
+        hasSyncService={true}
+        onCreateAd={vi.fn()}
+        onImportCard={vi.fn()}
+        onNavigateToSyncSettings={vi.fn()}
+      />
+    );
+    expect((screen.getByTestId('toggle-permanent-offers-checkbox') as HTMLInputElement).checked).toBe(false);
+    expect(screen.queryByText('Fahrradreparatur')).not.toBeInTheDocument();
   });
 });

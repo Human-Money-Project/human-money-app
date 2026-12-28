@@ -39,4 +39,26 @@ describe('CreatorBalanceBadge', () => {
         );
         expect(zeroActiveContainer).toBeEmptyDOMElement();
     });
+
+    it('renders concise label with full tooltip and extra standards suffix in compact mode', () => {
+        render(
+            <CreatorBalanceBadge
+                compact
+                balance={{
+                    creatorDid: 'did:key:zAlice',
+                    amount: '18',
+                    unit: 'Talent',
+                    activeCount: 2,
+                    expiredCount: 0,
+                    extraStandardsCount: 1,
+                }}
+            />,
+        );
+
+        const badge = screen.getByTestId('creator-balance-badge');
+        expect(badge).toHaveTextContent('18 Talent (+1)');
+        expect(badge).not.toHaveTextContent(/You have|Du hast/i);
+        expect(badge).toHaveAttribute('title', expect.stringMatching(/18 Talent.*\(\+1\)/));
+        expect(badge).toHaveAttribute('aria-label', expect.stringMatching(/18 Talent.*\(\+1\)/));
+    });
 });

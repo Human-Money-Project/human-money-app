@@ -10,6 +10,7 @@ export interface TrustBadgeProps {
   size?: 'sm' | 'md';
   className?: string;
   binaryTrust?: boolean;
+  compact?: boolean;
   voucherStatus?: string;
 }
 
@@ -18,6 +19,7 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
   size = 'md',
   className = '',
   binaryTrust = false,
+  compact = false,
   voucherStatus,
 }) => {
   const { t } = useTranslation();
@@ -164,6 +166,7 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
   let colorClasses = '';
   let Icon = Shield;
   let label = '';
+  let isCompactBinaryLabel = false;
 
   if (trust.blockedByOffender) {
     colorClasses = 'bg-rose-100 text-rose-800 border-rose-200';
@@ -180,7 +183,10 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
   } else if (binaryTrust) {
     colorClasses = 'bg-emerald-50 text-emerald-800 border-emerald-200';
     Icon = ShieldCheck;
-    label = t('marketplace.trustTrusted');
+    isCompactBinaryLabel = Boolean(compact);
+    label = compact
+      ? t('marketplace.trustTrustedCompact', 'Vertraut')
+      : t('marketplace.trustTrusted');
   } else {
     // Score colors when trustPercent > 0
     if (trust.trustPercent >= 60) {
@@ -241,16 +247,24 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
       : 'text-xs px-2.5 py-1 gap-1.5';
   const iconSize = size === 'sm' ? 12 : 14;
 
+  const fullBinaryTooltip = isCompactBinaryLabel ? t('marketplace.trustTrusted') : undefined;
+
   return (
-    <div className="relative inline-flex items-center max-w-full min-w-0">
+    <div
+      className={`relative inline-flex items-center max-w-full ${
+        isCompactBinaryLabel ? 'shrink-0' : 'min-w-0'
+      }`}
+    >
       <span
         ref={badgeRef}
         data-testid="trust-badge"
+        title={fullBinaryTooltip}
+        aria-label={fullBinaryTooltip}
         onClick={binaryTrust ? undefined : handleClick}
         onKeyDown={binaryTrust ? undefined : handleKeyDown}
         onMouseEnter={binaryTrust ? undefined : handleMouseEnter}
         onMouseLeave={binaryTrust ? undefined : handleMouseLeave}
-        className={`inline-flex items-center max-w-full min-w-0 font-bold rounded-full border select-none transition-colors ${binaryTrust ? '' : 'cursor-pointer '} ${sizeClasses} ${colorClasses} ${className}`}
+        className={`inline-flex items-center max-w-full ${isCompactBinaryLabel ? 'shrink-0' : 'min-w-0'} font-bold rounded-full border select-none transition-colors ${binaryTrust ? '' : 'cursor-pointer '} ${sizeClasses} ${colorClasses} ${className}`}
         role={binaryTrust ? undefined : "button"}
         tabIndex={binaryTrust ? undefined : 0}
         aria-expanded={binaryTrust ? undefined : showPopover}

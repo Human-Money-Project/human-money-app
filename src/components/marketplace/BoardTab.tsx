@@ -2,17 +2,33 @@
 import React, { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Search, Plus, Cloud, FileUp, RotateCcw, MapPin } from 'lucide-react';
-import { AD_CATEGORIES, AD_CATEGORY_LABEL_KEYS, Ad, AdCategory, FrontendBoardItem, FrontendMarketPerson } from '../../types';
+import {
+    AD_CATEGORIES,
+    AD_CATEGORY_LABEL_KEYS,
+    Ad,
+    AdCategory,
+    FrontendBoardItem,
+    FrontendMarketPerson,
+    FrontendMyMarketProfile,
+} from '../../types';
 import { AdCard, resolveAuthorHops } from './AdCard';
+import { PermanentOfferCard } from './PermanentOfferCard';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { calculateDistanceKm, normalizeCoordinates } from '../../utils/geoUtils';
+import {
+    buildPermanentOfferItems,
+    filterPermanentOffers,
+    readShowPermanentOffers,
+    writeShowPermanentOffers,
+} from '../../utils/boardSkills';
 import { findByDidKey, isExactSameUserId } from '../../utils/userIdHelper';
 import { useCreatorBalances } from '../../hooks/useCreatorBalances';
 
 export interface BoardTabProps {
     items: FrontendBoardItem[];
     people?: FrontendMarketPerson[];
+    myProfile?: FrontendMyMarketProfile;
     myCoordinates?: string | null;
     maxDistanceKm?: number | null;
     onMaxDistanceChange?: (val: number | null) => void;
@@ -44,6 +60,7 @@ function resolveOwnerPerson(
 export const BoardTab: React.FC<BoardTabProps> = ({
     items,
     people,
+    myProfile,
     myCoordinates,
     maxDistanceKm,
     onMaxDistanceChange,
@@ -66,6 +83,12 @@ export const BoardTab: React.FC<BoardTabProps> = ({
     const [filterKind, setFilterKind] = useState<BoardFilter>('all');
     const [filterCategory, setFilterCategory] = useState<BoardCategoryFilter>('all');
     const [internalMaxDistance, setInternalMaxDistance] = useState<number | null>(null);
+    const [showPermanentOffers, setShowPermanentOffers] = useState<boolean>(() => readShowPermanentOffers());
+
+    const handleTogglePermanentOffers = (checked: boolean) => {
+        setShowPermanentOffers(checked);
+        writeShowPermanentOffers(checked);
+    };
 
     const effectiveMaxDistance = maxDistanceKm !== undefined ? maxDistanceKm : internalMaxDistance;
     const setEffectiveMaxDistance = onMaxDistanceChange || setInternalMaxDistance;
@@ -157,17 +180,39 @@ export const BoardTab: React.FC<BoardTabProps> = ({
         return result;
     }, [items, people, filterKind, effectiveFilterCategory, searchQuery, effectiveMaxDistance, myCoordinates, hasCoords]);
 
-    const isBoardEmptyOverall = items.length === 0;
+    const unknownPersonLabel = t('marketplace.unknownPerson', 'Unbekannte Person');
+    const allPermanentOffers = useMemo(
+        () => buildPermanentOfferItems(people, myProfile, unknownPersonLabel),
+        [people, myProfile, unknownPersonLabel],
+    );
+
+    const filteredPermanentOffers = useMemo(
+        () =>
+            filterPermanentOffers(allPermanentOffers, {
+                filterKind,
+                filterCategory: effectiveFilterCategory,
+                searchQuery,
+                maxDistanceKm: effectiveMaxDistance,
+                myCoordinates,
+                hasCoords,
+            }),
+        [
+            allPermanentOffers,
+            filterKind,
+            effectiveFilterCategory,
+            searchQuery,
+            effectiveMaxDistance,
+            myCoordinates,
+            hasCoords,
+        ],
+    );
+
+    const isBoardEmptyOverall = items.length === 0 && allPermanentOffers.length === 0;
+    const hasPermanentSection = filteredPermanentOffers.length > 0;
+    const hasAnyVisibleResult = filteredItems.length > 0 || hasPermanentSection;
 
     return (
-        <div className="space-y-4">
-            {/* Subtle section subtitle */}
-            {!isBoardEmptyOverall && (
-                <p className="text-xs font-semibold text-theme-light" data-testid="board-subtitle">
-                    {t('marketplace.tabBoardSubtitle', 'Aktuelle Inserate')}
-                </p>
-            )}
-
+        <div className="space-y-2.5 sm:space-y-4">
             {/* Missing coords hint only when user already has an active distance filter */}
             {effectiveMaxDistance !== null && effectiveMaxDistance > 0 && !hasCoords && !isBoardEmptyOverall && (
                 <div
@@ -194,29 +239,68 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                 </div>
             )}
 
-            {/* Filter toolbar: Search input + Radius select (when location configured) + Kind chips */}
+            {/* Filter toolbar: Search + Radius on 1 compact mobile row (+ Category compact below on mobile) + 4 Kind chips in 1 row */}
             {!isBoardEmptyOverall && (
-                <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
-                    {/* Search box & Radius select */}
-                    <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 flex-1 min-w-0 lg:max-w-xl">
-                        <div className="relative w-full sm:flex-1 sm:min-w-[180px]">
-                            <Search
-                                size={16}
-                                className="absolute left-3.5 top-1/2 -translate-y-1/2 text-theme-light pointer-events-none"
-                            />
-                            <Input
-                                value={searchQuery}
-                                onChange={(e) => setSearchQuery(e.target.value)}
-                                placeholder={t('marketplace.searchBoardPlaceholder', 'Pinnwand durchsuchen...')}
-                                className="pl-9 bg-white border-theme-subtle"
-                                data-testid="board-search-input"
-                            />
+                <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2 lg:gap-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2 flex-1 min-w-0 lg:max-w-xl">
+                        {/* Search + Radius always share one compact row on mobile */}
+                        <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0" data-testid="board-search-radius-row">
+                            <div className="relative flex-1 min-w-0">
+                                <Search
+                                    size={15}
+                                    className="absolute left-3 top-1/2 -translate-y-1/2 text-theme-light pointer-events-none"
+                                    aria-hidden="true"
+                                />
+                                <Input
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    placeholder={t('marketplace.searchBoardPlaceholder', 'Pinnwand durchsuchen...')}
+                                    className="pl-8 sm:pl-9 bg-white border-theme-subtle"
+                                    data-testid="board-search-input"
+                                />
+                            </div>
+                            {hasCoords ? (
+                                <div className="relative shrink-0">
+                                    <MapPin
+                                        size={13}
+                                        className="absolute left-2.5 top-1/2 -translate-y-1/2 text-theme-light pointer-events-none"
+                                        aria-hidden="true"
+                                    />
+                                    <select
+                                        value={effectiveMaxDistance === null ? '' : String(effectiveMaxDistance)}
+                                        onChange={(e) => setEffectiveMaxDistance(e.target.value === '' ? null : Number(e.target.value))}
+                                        className="pl-7 pr-7 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer"
+                                        data-testid="board-radius-select"
+                                        aria-label={t('marketplace.radiusLabel', 'Umkreis')}
+                                    >
+                                        <option value="">{t('marketplace.radiusAll', 'Alle')}</option>
+                                        <option value="10">{t('marketplace.radius10', '≤ 10 km')}</option>
+                                        <option value="25">{t('marketplace.radius25', '≤ 25 km')}</option>
+                                        <option value="50">{t('marketplace.radius50', '≤ 50 km')}</option>
+                                        <option value="100">{t('marketplace.radius100', '≤ 100 km')}</option>
+                                    </select>
+                                </div>
+                            ) : (
+                                onOpenProfileEditor && (
+                                    <button
+                                        type="button"
+                                        onClick={onOpenProfileEditor}
+                                        data-testid="board-set-location-chip"
+                                        aria-label={t('marketplace.radiusSetLocationChip', 'Ort für Umkreis')}
+                                        className="inline-flex items-center justify-center gap-1 px-2.5 sm:px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-light hover:text-theme-primary hover:border-theme-primary/30 transition-colors cursor-pointer shrink-0"
+                                    >
+                                        <MapPin size={13} aria-hidden="true" />
+                                        <span className="sm:hidden">{t('marketplace.radiusSetLocationShort', 'Ort')}</span>
+                                        <span className="hidden sm:inline">{t('marketplace.radiusSetLocationChip', 'Ort für Umkreis')}</span>
+                                    </button>
+                                )
+                            )}
                         </div>
                         {categoryOptions.length > 0 && (
                             <select
                                 value={effectiveFilterCategory}
                                 onChange={(e) => setFilterCategory(e.target.value as BoardCategoryFilter)}
-                                className="w-full sm:w-auto pl-3 pr-8 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer shrink-0"
+                                className="w-full sm:w-auto pl-3 pr-7 py-1.5 sm:py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer shrink-0"
                                 data-testid="board-category-select"
                                 aria-label={t('marketplace.adCategoryLabel', 'Kategorie')}
                             >
@@ -228,41 +312,17 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                                 ))}
                             </select>
                         )}
-                        {hasCoords ? (
-                            <select
-                                value={effectiveMaxDistance === null ? '' : String(effectiveMaxDistance)}
-                                onChange={(e) => setEffectiveMaxDistance(e.target.value === '' ? null : Number(e.target.value))}
-                                className="w-full sm:w-auto pl-3 pr-8 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/30 cursor-pointer shrink-0"
-                                data-testid="board-radius-select"
-                                aria-label={t('marketplace.radiusLabel', 'Umkreis')}
-                            >
-                                <option value="">{t('marketplace.radiusAll', 'Alle Entfernungen')}</option>
-                                <option value="10">{t('marketplace.radius10', 'Umkreis ≤ 10 km')}</option>
-                                <option value="25">{t('marketplace.radius25', 'Umkreis ≤ 25 km')}</option>
-                                <option value="50">{t('marketplace.radius50', 'Umkreis ≤ 50 km')}</option>
-                                <option value="100">{t('marketplace.radius100', 'Umkreis ≤ 100 km')}</option>
-                            </select>
-                        ) : (
-                            onOpenProfileEditor && (
-                                <button
-                                    type="button"
-                                    onClick={onOpenProfileEditor}
-                                    data-testid="board-set-location-chip"
-                                    className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-light hover:text-theme-primary hover:border-theme-primary/30 transition-colors cursor-pointer shrink-0"
-                                >
-                                    <MapPin size={13} aria-hidden="true" />
-                                    <span>{t('marketplace.radiusSetLocationChip', 'Ort für Umkreis')}</span>
-                                </button>
-                            )
-                        )}
                     </div>
 
-                    {/* Filter chips: Alle / Angebote / Gesuche / Termine */}
-                    <div className="grid grid-cols-2 sm:inline-flex gap-1 w-full sm:w-auto rounded-xl p-1 bg-bg-app border border-theme-subtle">
+                    {/* Filter chips: Alle / Angebote / Gesuche / Termine in 1 row on mobile */}
+                    <div
+                        className="grid grid-cols-4 sm:inline-flex gap-1 w-full sm:w-auto rounded-xl p-1 bg-bg-app border border-theme-subtle"
+                        data-testid="board-filter-chips"
+                    >
                         <button
                             type="button"
                             onClick={() => setFilterKind('all')}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                            className={`px-1.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold whitespace-nowrap truncate transition-all ${
                                 filterKind === 'all'
                                     ? 'bg-white text-theme-primary shadow-xs'
                                     : 'text-theme-light hover:text-theme-secondary'
@@ -274,7 +334,7 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                         <button
                             type="button"
                             onClick={() => setFilterKind('offer')}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                            className={`px-1.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold whitespace-nowrap truncate transition-all ${
                                 filterKind === 'offer'
                                     ? 'bg-white text-emerald-700 shadow-xs'
                                     : 'text-theme-light hover:text-theme-secondary'
@@ -286,7 +346,7 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                         <button
                             type="button"
                             onClick={() => setFilterKind('request')}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                            className={`px-1.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold whitespace-nowrap truncate transition-all ${
                                 filterKind === 'request'
                                     ? 'bg-white text-sky-700 shadow-xs'
                                     : 'text-theme-light hover:text-theme-secondary'
@@ -298,7 +358,7 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                         <button
                             type="button"
                             onClick={() => setFilterKind('event')}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                            className={`px-1.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold whitespace-nowrap truncate transition-all ${
                                 filterKind === 'event'
                                     ? 'bg-white text-violet-700 shadow-xs'
                                     : 'text-theme-light hover:text-theme-secondary'
@@ -312,45 +372,108 @@ export const BoardTab: React.FC<BoardTabProps> = ({
             )}
 
             {/* List or Empty States */}
-            {filteredItems.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-                    {filteredItems.map((item) => {
-                        const targetOwnerDid = item.ownerDid;
-                        const ownerPerson = resolveOwnerPerson(people, item);
-                        const ownerCity = ownerPerson?.profile.address?.city?.trim() || null;
-                        const ownerCoords = ownerPerson?.profile.coordinates;
-                        const distanceKm =
-                            !item.isOwn && !item.ad.isRemote && hasCoords && ownerCoords
-                                ? calculateDistanceKm(myCoordinates, ownerCoords)
-                                : null;
-                        return (
-                            <AdCard
-                                key={item.ad.id}
-                                ad={item.ad}
-                                ownerDid={targetOwnerDid}
-                                ownerName={item.ownerName}
-                                ownerPictureUrl={item.isOwn ? myPictureUrl : ownerPerson?.profile.pictureUrl}
-                                trust={item.trust}
-                                daysLeft={item.daysLeft}
-                                isOwn={item.isOwn}
-                                allowInquiries={ownerPerson?.allowInquiries}
-                                ownerCity={ownerCity}
-                                distanceKm={distanceKm}
-                                authorHops={
-                                    item.isOwn
-                                        ? 0
-                                        : (findByDidKey(hopsByDid, targetOwnerDid) ?? findByDidKey(hopsByDid, item.ownerDid) ?? 99)
-                                }
-                                mediaAutoLoadMaxHops={mediaAutoLoadMaxHops}
-                                wifiOnly={wifiOnly}
-                                creatorBalance={!item.isOwn ? getActiveBalanceForDid(targetOwnerDid) : null}
-                                onEditOwnAd={onEditOwnAd}
-                                onInquire={onInquire}
-                                onPay={onPay ? () => onPay(targetOwnerDid) : undefined}
-                                onOwnerClick={onOwnerClick}
-                            />
-                        );
-                    })}
+            {hasAnyVisibleResult ? (
+                <div className="space-y-3 sm:space-y-4">
+                    {filteredItems.length > 0 ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3">
+                            {filteredItems.map((item) => {
+                                const targetOwnerDid = item.ownerDid;
+                                const ownerPerson = resolveOwnerPerson(people, item);
+                                const ownerCity = ownerPerson?.profile.address?.city?.trim() || null;
+                                const ownerCoords = ownerPerson?.profile.coordinates;
+                                const distanceKm =
+                                    !item.isOwn && !item.ad.isRemote && hasCoords && ownerCoords
+                                        ? calculateDistanceKm(myCoordinates, ownerCoords)
+                                        : null;
+                                return (
+                                    <AdCard
+                                        key={item.ad.id}
+                                        ad={item.ad}
+                                        ownerDid={targetOwnerDid}
+                                        ownerName={item.ownerName}
+                                        ownerPictureUrl={item.isOwn ? myPictureUrl : ownerPerson?.profile.pictureUrl}
+                                        trust={item.trust}
+                                        daysLeft={item.daysLeft}
+                                        isOwn={item.isOwn}
+                                        allowInquiries={ownerPerson?.allowInquiries}
+                                        ownerCity={ownerCity}
+                                        distanceKm={distanceKm}
+                                        authorHops={
+                                            item.isOwn
+                                                ? 0
+                                                : (findByDidKey(hopsByDid, targetOwnerDid) ?? findByDidKey(hopsByDid, item.ownerDid) ?? 99)
+                                        }
+                                        mediaAutoLoadMaxHops={mediaAutoLoadMaxHops}
+                                        wifiOnly={wifiOnly}
+                                        creatorBalance={!item.isOwn ? getActiveBalanceForDid(targetOwnerDid) : null}
+                                        onEditOwnAd={onEditOwnAd}
+                                        onInquire={onInquire}
+                                        onPay={onPay ? () => onPay(targetOwnerDid) : undefined}
+                                        onOwnerClick={onOwnerClick}
+                                    />
+                                );
+                            })}
+                        </div>
+                    ) : items.length === 0 ? (
+                        <div
+                            className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-bg-app border border-theme-subtle"
+                            data-testid="board-no-current-ads-hint"
+                        >
+                            <p className="text-xs text-theme-light">
+                                {t('marketplace.noCurrentAdsHint', 'Aktuell keine befristeten Inserate.')}
+                            </p>
+                            <Button size="xs" variant="outline" onClick={onCreateAd} className="inline-flex items-center gap-1">
+                                <Plus size={13} aria-hidden="true" />
+                                <span>{t('marketplace.createAdBtn', 'Inserat aufgeben')}</span>
+                            </Button>
+                        </div>
+                    ) : null}
+
+                    {hasPermanentSection && (
+                        <section className="space-y-2.5" data-testid="permanent-offers-section">
+                            <div
+                                className={`flex items-center justify-between gap-2 ${
+                                    filteredItems.length > 0 ? 'pt-2 border-t border-theme-subtle/70' : ''
+                                }`}
+                            >
+                                <h2 className="text-xs font-bold text-theme-secondary truncate">
+                                    {t('marketplace.permanentOffersSectionTitle', 'Dauerangebote aus Visitenkarten')}{' '}
+                                    <span className="text-theme-light font-semibold">({filteredPermanentOffers.length})</span>
+                                </h2>
+                                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-theme-secondary cursor-pointer select-none shrink-0">
+                                    <input
+                                        type="checkbox"
+                                        checked={showPermanentOffers}
+                                        onChange={(e) => handleTogglePermanentOffers(e.target.checked)}
+                                        data-testid="toggle-permanent-offers-checkbox"
+                                        className="rounded border-theme-subtle text-theme-primary focus:ring-theme-primary/30 cursor-pointer"
+                                    />
+                                    <span>{t('marketplace.permanentOffersToggleLabel', 'Anzeigen')}</span>
+                                </label>
+                            </div>
+
+                            {showPermanentOffers && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3">
+                                    {filteredPermanentOffers.map((item) => {
+                                        const distanceKm =
+                                            !item.isOwn && !item.skill.isRemote && hasCoords && item.ownerCoordinates
+                                                ? calculateDistanceKm(myCoordinates, item.ownerCoordinates)
+                                                : null;
+                                        return (
+                                            <PermanentOfferCard
+                                                key={item.id}
+                                                item={item}
+                                                distanceKm={distanceKm}
+                                                creatorBalance={!item.isOwn ? getActiveBalanceForDid(item.ownerDid) : null}
+                                                onOpenOwnProfile={onOpenProfileEditor}
+                                                onOwnerClick={onOwnerClick}
+                                            />
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </section>
+                    )}
                 </div>
             ) : isBoardEmptyOverall ? (
                 /* Empty state when the board has zero items */

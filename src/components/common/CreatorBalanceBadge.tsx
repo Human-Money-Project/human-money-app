@@ -7,6 +7,7 @@ import type { ResolvedCreatorBalance } from '../../hooks/useCreatorBalances';
 
 interface CreatorBalanceBadgeProps {
     balance: ResolvedCreatorBalance | null | undefined;
+    compact?: boolean;
     className?: string;
 }
 
@@ -16,6 +17,7 @@ interface CreatorBalanceBadgeProps {
  */
 export const CreatorBalanceBadge: React.FC<CreatorBalanceBadgeProps> = ({
     balance,
+    compact = false,
     className = '',
 }) => {
     const { t } = useTranslation();
@@ -27,23 +29,34 @@ export const CreatorBalanceBadge: React.FC<CreatorBalanceBadgeProps> = ({
     const fractionLen = getDecimalFractionLength(balance.amount, true);
     const decimals = Math.min(4, fractionLen > 0 ? Math.max(2, fractionLen) : 0);
     const formatted = formatAmount(balance.amount, decimals);
+    const extraSuffix =
+        balance.extraStandardsCount && balance.extraStandardsCount > 0
+            ? ` (+${balance.extraStandardsCount})`
+            : '';
+    const fullLabel = `${t('marketplace.hasBalanceFromPerson', {
+        amount: formatted,
+        currency: balance.unit,
+        defaultValue: 'Du hast {{amount}} {{currency}} von dieser Person',
+    })}${extraSuffix}`;
+    const displayLabel = compact
+        ? `${t('marketplace.hasBalanceFromPersonCompact', {
+              amount: formatted,
+              currency: balance.unit,
+              defaultValue: '{{amount}} {{currency}}',
+          })}${extraSuffix}`
+        : fullLabel;
 
     return (
         <span
             data-testid="creator-balance-badge"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-semibold ${className}`}
+            title={compact ? fullLabel : undefined}
+            aria-label={compact ? fullLabel : undefined}
+            className={`inline-flex items-center rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold ${
+                compact ? 'gap-1 px-2 py-0.5 text-[10px]' : 'gap-1.5 px-2.5 py-0.5 text-[11px]'
+            } ${className}`}
         >
-            <Coins size={12} className="text-emerald-600 shrink-0" />
-            <span>
-                {t('marketplace.hasBalanceFromPerson', {
-                    amount: formatted,
-                    currency: balance.unit,
-                    defaultValue: 'Du hast {{amount}} {{currency}} von dieser Person',
-                })}
-                {balance.extraStandardsCount && balance.extraStandardsCount > 0
-                    ? ` (+${balance.extraStandardsCount})`
-                    : ''}
-            </span>
+            <Coins size={compact ? 11 : 12} className="text-emerald-600 shrink-0" aria-hidden="true" />
+            <span>{displayLabel}</span>
         </span>
     );
 };

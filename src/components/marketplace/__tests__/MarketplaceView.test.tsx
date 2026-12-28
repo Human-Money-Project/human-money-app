@@ -340,14 +340,14 @@ describe('MarketplaceView Component', () => {
     });
 
     // Filter by offers only
-    const offersBtn = screen.getByRole('button', { name: /Nur Angebote|Offers only/i });
+    const offersBtn = screen.getByRole('button', { name: /^Angebote$|^Offers$/i });
     fireEvent.click(offersBtn);
 
     expect(screen.getByText('Bio Honey 500g')).toBeInTheDocument();
     expect(screen.queryByText('Suche Eichenbohlen')).not.toBeInTheDocument();
 
     // Filter by requests only
-    const requestsBtn = screen.getByRole('button', { name: /Nur Gesuche|Requests only/i });
+    const requestsBtn = screen.getByRole('button', { name: /^Gesuche$|^Requests$/i });
     fireEvent.click(requestsBtn);
 
     expect(screen.queryByText('Bio Honey 500g')).not.toBeInTheDocument();

@@ -397,7 +397,7 @@ export const AdCard: React.FC<AdCardProps> = ({
                                             <span>{locationLabel}</span>
                                         </span>
                                     ) : null}
-                                    {!isOwn && <CreatorBalanceBadge balance={creatorBalance} />}
+                                    {!isOwn && <CreatorBalanceBadge balance={creatorBalance} compact />}
                                 </div>
                             )}
                         </div>
@@ -459,7 +459,7 @@ export const AdCard: React.FC<AdCardProps> = ({
                         <span className="text-[11px] font-semibold text-theme-secondary truncate">
                             {displayName}
                         </span>
-                        {!isOwn && <TrustBadge trust={trustDto} size="sm" binaryTrust />}
+                        {!isOwn && <TrustBadge trust={trustDto} size="sm" binaryTrust compact />}
                     </div>
                     <ChevronRight size={14} className="text-theme-light shrink-0" aria-hidden="true" />
                 </div>
