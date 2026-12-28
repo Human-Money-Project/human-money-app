@@ -1,8 +1,13 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Fingerprint, Lock, LogOut } from 'lucide-react';
+import { Lock, LockOpen, LogOut } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { authService, SessionStatusDto } from '../../services/authService';
+import {
+    authService,
+    buildBiometricPromptStrings,
+    isBiometricFatalFallbackError,
+    SessionStatusDto,
+} from '../../services/authService';
 import { isBackendError, stringifyError, translateError } from '../../utils/errorHelper';
 import { registerBackHandler } from '../../utils/mobileBackHandler';
 import { Button } from './Button';
@@ -51,11 +56,10 @@ export function SessionLockScreen({
         try {
             let status: SessionStatusDto;
             if (isBiometric) {
-                status = await authService.unlockSessionWithBiometric(folderName, {
-                    promptTitle: t('auth.biometricPromptTitle'),
-                    promptSubtitle: t('auth.biometricPromptSubtitle'),
-                    promptNegative: t('common.cancel'),
-                });
+                status = await authService.unlockSessionWithBiometric(
+                    folderName,
+                    buildBiometricPromptStrings(t),
+                );
             } else if (isPin) {
                 status = await authService.unlockSessionWithPin(credential, folderName);
             } else if (credentialKind === 'pin' || credentialKind === 'biometric') {
@@ -75,9 +79,7 @@ export function SessionLockScreen({
             const shouldSwitchToPassword =
                 code === 'error.auth.pinWipedMaxAttempts' ||
                 msg.includes('pinWipedMaxAttempts') ||
-                code === 'error.auth.biometricInvalidated' ||
-                code === 'error.auth.biometricWipedLockout' ||
-                code === 'error.auth.biometricUnavailable';
+                isBiometricFatalFallbackError(err);
             if (shouldSwitchToPassword) {
                 setActiveKind('password');
                 setCredential('');
@@ -162,8 +164,8 @@ export function SessionLockScreen({
                             disabled={isSubmitting}
                             className="w-full py-3.5 gap-2"
                         >
-                            <Fingerprint size={18} />
-                            <span>{t('auth.unlockWithFingerprint')}</span>
+                            <LockOpen size={18} />
+                            <span>{t('auth.unlockWithBiometric')}</span>
                         </Button>
                     )}
 

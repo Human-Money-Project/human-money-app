@@ -16,7 +16,7 @@ impl Default for BiometricPromptText {
     fn default() -> Self {
         Self {
             title: "Human Money".to_string(),
-            subtitle: "Verify your fingerprint to unlock".to_string(),
+            subtitle: "Verify your identity to unlock".to_string(),
             negative_text: "Cancel".to_string(),
         }
     }
@@ -31,7 +31,7 @@ pub struct BiometricEnrollOutput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BiometricError {
     Unavailable,
-    Cancelled,
+    Cancelled { failed_attempts: u8 },
     Invalidated,
     Lockout,
     Failed(String),
@@ -43,8 +43,16 @@ impl BiometricError {
             Self::Invalidated
         } else if msg.contains("BIOMETRIC_LOCKOUT") {
             Self::Lockout
-        } else if msg.contains("BIOMETRIC_CANCELLED") {
-            Self::Cancelled
+        } else if let Some(idx) = msg.find("BIOMETRIC_CANCELLED") {
+            let tail = &msg[idx + "BIOMETRIC_CANCELLED".len()..];
+            let failed_attempts = tail
+                .strip_prefix(':')
+                .map(|rest| {
+                    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    digits.parse::<u8>().unwrap_or(0)
+                })
+                .unwrap_or(0);
+            Self::Cancelled { failed_attempts }
         } else if msg.contains("BIOMETRIC_UNAVAILABLE") {
             Self::Unavailable
         } else {
@@ -57,7 +65,7 @@ impl std::fmt::Display for BiometricError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unavailable => f.write_str("Biometric authentication is unavailable."),
-            Self::Cancelled => f.write_str("Biometric authentication was cancelled."),
+            Self::Cancelled { .. } => f.write_str("Biometric authentication was cancelled."),
             Self::Invalidated => {
                 f.write_str("Biometric key invalidated due to system biometric changes.")
             }
@@ -79,13 +87,17 @@ pub trait BiometricBackend: Send + Sync {
         secret_bytes: &[u8],
         prompt: &BiometricPromptText,
     ) -> Result<BiometricEnrollOutput, BiometricError>;
+    #[allow(clippy::too_many_arguments)]
     fn unwrap_secret(
         &self,
         alias: &str,
         iv_b64: &str,
         ciphertext_b64: &str,
         prompt: &BiometricPromptText,
+        prior_attempts: u8,
+        max_attempts: u8,
     ) -> Result<Zeroizing<Vec<u8>>, BiometricError>;
+    fn reset_attempts(&self, alias: &str);
     fn wipe_key(&self, alias: &str);
 }
 
@@ -134,6 +146,8 @@ struct UnwrapPayload<'a> {
     title: &'a str,
     subtitle: &'a str,
     negative_text: &'a str,
+    prior_attempts: u8,
+    max_attempts: u8,
 }
 
 #[derive(Deserialize)]
@@ -245,6 +259,8 @@ impl BiometricBackend for SystemBiometricBackend<'_> {
         iv_b64: &str,
         ciphertext_b64: &str,
         prompt: &BiometricPromptText,
+        prior_attempts: u8,
+        max_attempts: u8,
     ) -> Result<Zeroizing<Vec<u8>>, BiometricError> {
         #[cfg(target_os = "android")]
         {
@@ -264,6 +280,8 @@ impl BiometricBackend for SystemBiometricBackend<'_> {
                         title: &prompt.title,
                         subtitle: &prompt.subtitle,
                         negative_text: &prompt.negative_text,
+                        prior_attempts,
+                        max_attempts,
                     },
                 )
                 .map_err(|e| BiometricError::from_plugin_message(&e.to_string()))?;
@@ -274,8 +292,34 @@ impl BiometricBackend for SystemBiometricBackend<'_> {
         }
         #[cfg(not(target_os = "android"))]
         {
-            let _ = (alias, iv_b64, ciphertext_b64, prompt);
+            let _ = (
+                alias,
+                iv_b64,
+                ciphertext_b64,
+                prompt,
+                prior_attempts,
+                max_attempts,
+            );
             Err(BiometricError::Unavailable)
+        }
+    }
+
+    fn reset_attempts(&self, alias: &str) {
+        #[cfg(target_os = "android")]
+        {
+            use tauri::Manager;
+            if let Some(app) = self.app {
+                if let Some(handle) = app.try_state::<AndroidBiometricHandle<tauri::Wry>>() {
+                    let _ = handle.0.run_mobile_plugin::<serde_json::Value>(
+                        "resetAttempts",
+                        WipePayload { alias },
+                    );
+                }
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = alias;
         }
     }
 
@@ -300,4 +344,49 @@ impl BiometricBackend for SystemBiometricBackend<'_> {
 
 pub fn wipe_key(app: Option<&tauri::AppHandle>, alias: &str) {
     SystemBiometricBackend::new(app).wipe_key(alias);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_plugin_message_parses_cancelled_strike_count_and_fallbacks() {
+        assert_eq!(
+            BiometricError::from_plugin_message("BIOMETRIC_CANCELLED:3"),
+            BiometricError::Cancelled { failed_attempts: 3 }
+        );
+        assert_eq!(
+            BiometricError::from_plugin_message("BIOMETRIC_CANCELLED:0"),
+            BiometricError::Cancelled { failed_attempts: 0 }
+        );
+        assert_eq!(
+            BiometricError::from_plugin_message("plugin error: BIOMETRIC_CANCELLED:4 trailing"),
+            BiometricError::Cancelled { failed_attempts: 4 }
+        );
+        assert_eq!(
+            BiometricError::from_plugin_message("BIOMETRIC_CANCELLED"),
+            BiometricError::Cancelled { failed_attempts: 0 }
+        );
+        assert_eq!(
+            BiometricError::from_plugin_message("BIOMETRIC_LOCKOUT"),
+            BiometricError::Lockout
+        );
+        assert_eq!(
+            BiometricError::from_plugin_message("BIOMETRIC_INVALIDATED"),
+            BiometricError::Invalidated
+        );
+        assert_eq!(
+            BiometricError::from_plugin_message("BIOMETRIC_UNAVAILABLE"),
+            BiometricError::Unavailable
+        );
+        assert_eq!(
+            BiometricError::from_plugin_message("UNEXPECTED"),
+            BiometricError::Failed("UNEXPECTED".to_string())
+        );
+        assert_eq!(
+            BiometricPromptText::default().subtitle,
+            "Verify your identity to unlock"
+        );
+    }
 }

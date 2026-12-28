@@ -5,15 +5,21 @@ import {
     KeyRound,
     ShieldCheck,
     Lock,
+    LockOpen,
     CheckCircle2,
     Trash2,
-    Fingerprint,
 } from 'lucide-react';
 import { Card } from '../ui/Card';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { AlertBanner } from '../ui/AlertBanner';
-import { authService, PinScope, ProfilePinStatusDto } from '../../services/authService';
+import { DailyAccessBadges } from '../ui/DailyAccessBadges';
+import {
+    authService,
+    buildBiometricPromptStrings,
+    PinScope,
+    ProfilePinStatusDto,
+} from '../../services/authService';
 import { useSession } from '../../context/SessionContext';
 import { translateError } from '../../utils/errorHelper';
 
@@ -100,11 +106,7 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
                 const updated = await authService.enableProfileBiometric(
                     masterPassword,
                     folderName || undefined,
-                    {
-                        promptTitle: t('auth.biometricPromptTitle'),
-                        promptSubtitle: t('auth.biometricPromptSubtitle'),
-                        promptNegative: t('common.cancel'),
-                    }
+                    buildBiometricPromptStrings(t)
                 );
                 setStatus(updated);
                 onPinStatusChange?.(Boolean(updated?.enabled));
@@ -187,6 +189,7 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
                 failedAttempts: 0,
                 maxAttempts: status?.maxAttempts ?? 5,
                 remainingAttempts: status?.maxAttempts ?? 5,
+                passwordCheckDue: false,
             });
             onPinStatusChange?.(false);
             await refreshSessionStatus?.();
@@ -215,20 +218,15 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
                         </span>
                     </div>
                     {!isLoading && (
-                        <span
-                            data-testid="quick-pin-status-badge"
-                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border whitespace-nowrap shrink-0 ${
-                                status?.enabled
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                    : 'bg-gray-100 text-gray-600 border-gray-200'
-                            }`}
-                        >
-                            {status?.enabled
-                                ? status.method === 'biometric'
-                                    ? t('settings.biometricBadgeActive')
-                                    : t('settings.pinBadgeDailyPay')
-                                : t('settings.pinBadgeDisabled')}
-                        </span>
+                        <DailyAccessBadges
+                            method={status?.method ?? 'none'}
+                            enabled={Boolean(status?.enabled)}
+                            showDisabled={true}
+                            containerTestId="quick-pin-status-badge"
+                            scopeTestId="quick-pin-scope-badge"
+                            methodTestId="quick-pin-method-badge"
+                            size="sm"
+                        />
                     )}
                 </div>
             }
@@ -264,7 +262,7 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
                                 data-testid="biometric-configure-btn"
                                 className="gap-2"
                             >
-                                <Fingerprint size={15} />
+                                <LockOpen size={15} />
                                 <span>
                                     {status?.method === 'biometric'
                                         ? t('settings.biometricReenrollButton')
@@ -328,7 +326,11 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
                             <div className="p-3.5 rounded-xl border border-theme-primary bg-theme-primary/5">
                                 <div className="flex items-center gap-2 font-bold text-sm text-theme-secondary">
                                     <ShieldCheck size={16} className="text-theme-primary shrink-0" />
-                                    <span>{t('settings.pinScopeDailyPayTitle')}</span>
+                                    <span>
+                                        {targetMethod === 'biometric'
+                                            ? t('settings.biometricScopeDailyPayTitle')
+                                            : t('settings.pinScopeDailyPayTitle')}
+                                    </span>
                                 </div>
                                 <p className="text-xs text-theme-light mt-1">
                                     {t('settings.pinScopeDailyPayDesc')}
@@ -337,9 +339,10 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
                         </div>
 
                         {targetMethod === 'biometric' ? (
-                            <p className="text-xs text-theme-light leading-relaxed">
-                                {t('settings.biometricSetupReplaceHint')}
-                            </p>
+                            <div className="space-y-1.5 text-xs text-theme-light leading-relaxed">
+                                <p>{t('settings.biometricSetupOrderHint')}</p>
+                                <p>{t('settings.biometricSetupReplaceHint')}</p>
+                            </div>
                         ) : (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
@@ -419,7 +422,11 @@ export const QuickPinCard: React.FC<QuickPinCardProps> = ({
                                 }
                                 data-testid="quick-pin-save-btn"
                             >
-                                {isSaving ? t('common.saving') : t('settings.pinSaveButton')}
+                                {isSaving
+                                    ? t('common.saving')
+                                    : targetMethod === 'biometric'
+                                      ? t('settings.biometricSetupButton')
+                                      : t('settings.pinSaveButton')}
                             </Button>
                         </div>
                     </form>

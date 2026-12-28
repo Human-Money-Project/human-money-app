@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Fingerprint } from 'lucide-react';
+import { LockOpen } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from './Button';
 import { Input } from './Input';
@@ -102,8 +102,8 @@ export function AuthModal({
                             disabled={isSubmitting}
                             className="w-full py-3.5 gap-2"
                         >
-                            <Fingerprint size={18} />
-                            <span>{t('auth.unlockWithFingerprint')}</span>
+                            <LockOpen size={18} />
+                            <span>{t('auth.unlockWithBiometric')}</span>
                         </Button>
                     )}
                     <div className="flex items-center justify-between gap-3 pt-2">

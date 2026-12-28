@@ -10,25 +10,34 @@ const mockRefreshSessionStatus = vi.fn().mockResolvedValue(undefined);
 const mockProtectAction = vi.fn();
 
 let mockAccessMode: 'full' | 'dailyPay' = 'full';
+let mockDailyAuthMethod: 'none' | 'pin' | 'biometric' = 'none';
 let mockOptionalSession: { protectAction: typeof mockProtectAction } | null = null;
 
 vi.mock('../../../context/SessionContext', () => ({
     useSession: () => ({
         folderName: 'alice_folder',
         accessMode: mockAccessMode,
+        dailyAuthMethod: mockDailyAuthMethod,
         elevateSession: mockElevateSession,
         refreshSessionStatus: mockRefreshSessionStatus,
     }),
     useOptionalSession: () => mockOptionalSession,
 }));
 
-vi.mock('../../../services/authService', () => ({
-    authService: {
-        getProfilePinStatus: vi.fn(),
-        enableProfilePin: vi.fn(),
-        disableProfilePin: vi.fn(),
-    },
-}));
+vi.mock('../../../services/authService', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../../../services/authService')>();
+    return {
+        ...actual,
+        authService: {
+            ...actual.authService,
+            getProfilePinStatus: vi.fn(),
+            enableProfilePin: vi.fn(),
+            disableProfilePin: vi.fn(),
+            enableProfileBiometric: vi.fn(),
+            disableProfileBiometric: vi.fn(),
+        },
+    };
+});
 
 vi.mock('../../../services/recoveryService', () => ({
     recoveryService: {
@@ -41,6 +50,7 @@ describe('QuickPinCard & RecoveryRehearsalModal', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mockAccessMode = 'full';
+        mockDailyAuthMethod = 'none';
         mockOptionalSession = null;
         mockElevateSession.mockResolvedValue(undefined);
         mockRefreshSessionStatus.mockResolvedValue(undefined);
@@ -60,6 +70,7 @@ describe('QuickPinCard & RecoveryRehearsalModal', () => {
             .mockRejectedValueOnce(new Error('Wrong master password'))
             .mockResolvedValueOnce({
                 enabled: true,
+                method: 'pin',
                 scope: 'dailyPay',
                 failedAttempts: 0,
                 maxAttempts: 5,
@@ -113,27 +124,82 @@ describe('QuickPinCard & RecoveryRehearsalModal', () => {
             expect(mockElevateSession).toHaveBeenCalledWith('MasterPass123');
             expect(mockRefreshSessionStatus).toHaveBeenCalled();
         });
-        expect(await screen.findByTestId('quick-pin-status-badge')).toHaveTextContent('Daily PIN');
+        const updatedBadge = await screen.findByTestId('quick-pin-status-badge');
+        expect(updatedBadge).toHaveTextContent('Everyday mode');
+        expect(updatedBadge).toHaveTextContent('PIN');
         expect(
             screen.getByText('Quick PIN has been securely configured for this device.')
         ).toBeInTheDocument();
     });
 
-    it('QuickPinCard keeps Daily PIN enabled when disable fails and removes it on valid master password', async () => {
+    it('QuickPinCard biometric setup uses generic biometric scope and button text without PIN wording', async () => {
+        vi.mocked(authService.getProfilePinStatus).mockResolvedValue({
+            enabled: false,
+            method: 'none',
+            biometricAvailable: true,
+            scope: null,
+            failedAttempts: 0,
+            maxAttempts: 5,
+            remainingAttempts: 5,
+            passwordCheckDue: false,
+        });
+        vi.mocked(authService.enableProfileBiometric).mockResolvedValueOnce({
+            enabled: true,
+            method: 'biometric',
+            biometricAvailable: true,
+            scope: 'dailyPay',
+            failedAttempts: 0,
+            maxAttempts: 5,
+            remainingAttempts: 5,
+            passwordCheckDue: false,
+        });
+
+        render(<QuickPinCard />);
+
+        fireEvent.click(await screen.findByTestId('biometric-configure-btn'));
+        expect(screen.getByText('Biometrics (Everyday mode)')).toBeInTheDocument();
+        expect(screen.queryByText(/Quick PIN \(Everyday mode\)/i)).not.toBeInTheDocument();
+        expect(screen.getByTestId('quick-pin-save-btn')).toHaveTextContent('Enable biometrics');
+        expect(screen.getByTestId('quick-pin-save-btn')).not.toHaveTextContent('Save PIN');
+
+        fireEvent.change(screen.getByTestId('quick-pin-master-password-input'), {
+            target: { value: 'ProfilePass123' },
+        });
+        fireEvent.click(screen.getByTestId('quick-pin-save-btn'));
+
+        await waitFor(() => {
+            expect(authService.enableProfileBiometric).toHaveBeenCalledWith(
+                'ProfilePass123',
+                'alice_folder',
+                expect.objectContaining({
+                    promptTitle: 'Unlock Human Money',
+                    promptSubtitle: 'Verify your identity',
+                })
+            );
+        });
+        const badge = await screen.findByTestId('quick-pin-status-badge');
+        expect(badge).toHaveTextContent('Everyday mode');
+        expect(badge).toHaveTextContent('Biometrics');
+    });
+
+    it('QuickPinCard keeps Daily PIN enabled when disable fails and removes it on valid profile password', async () => {
         vi.mocked(authService.getProfilePinStatus).mockResolvedValue({
             enabled: true,
+            method: 'pin',
             scope: 'dailyPay',
             failedAttempts: 0,
             maxAttempts: 5,
             remainingAttempts: 5,
         });
         vi.mocked(authService.disableProfilePin)
-            .mockRejectedValueOnce(new Error('Wrong master password'))
+            .mockRejectedValueOnce(new Error('Wrong profile password'))
             .mockResolvedValueOnce(undefined);
 
         render(<QuickPinCard />);
 
-        expect(await screen.findByTestId('quick-pin-status-badge')).toHaveTextContent('Daily PIN');
+        const badge = await screen.findByTestId('quick-pin-status-badge');
+        expect(badge).toHaveTextContent('Everyday mode');
+        expect(badge).toHaveTextContent('PIN');
 
         fireEvent.click(screen.getByTestId('quick-pin-disable-open-btn'));
         fireEvent.change(screen.getByTestId('quick-pin-disable-password-input'), {
@@ -141,8 +207,8 @@ describe('QuickPinCard & RecoveryRehearsalModal', () => {
         });
         fireEvent.click(screen.getByTestId('quick-pin-disable-confirm-btn'));
 
-        expect(await screen.findByText('Wrong master password')).toBeInTheDocument();
-        expect(screen.getByTestId('quick-pin-status-badge')).toHaveTextContent('Daily PIN');
+        expect(await screen.findByText('Wrong profile password')).toBeInTheDocument();
+        expect(screen.getByTestId('quick-pin-status-badge')).toHaveTextContent('Everyday mode');
 
         fireEvent.change(screen.getByTestId('quick-pin-disable-password-input'), {
             target: { value: 'MasterPass123' },
@@ -160,7 +226,7 @@ describe('QuickPinCard & RecoveryRehearsalModal', () => {
             'Not configured'
         );
         expect(
-            screen.getByText('Quick PIN removed. Sign-in now requires your master password.')
+            screen.getByText('Quick PIN removed. Sign-in now requires your profile password.')
         ).toBeInTheDocument();
     });
 

@@ -13,6 +13,16 @@ use zeroize::Zeroizing;
 const PIN_KEYSTORE_FILE: &str = "pin_keystore.json";
 const PIN_KEYSTORE_LOCK_FILE: &str = "pin_keystore.lock";
 pub const MAX_PIN_ATTEMPTS: u8 = 5;
+pub const PASSWORD_CHECK_INTERVAL_SECS: [u64; 3] = [86_400, 7 * 86_400, 30 * 86_400];
+pub const PASSWORD_CHECK_SNOOZE_SECS: u64 = 86_400;
+const PASSWORD_CHECK_MAX_INTERVAL_SECS: u64 = 30 * 86_400;
+
+pub fn current_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 static PIN_KEYSTORE_PROCESS_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -74,6 +84,10 @@ pub enum PinKeystoreEntry {
         #[serde(rename = "failedAttempts")]
         failed_attempts: u8,
         scope: SecondaryScope,
+        #[serde(default, rename = "passwordCheckStage")]
+        password_check_stage: u8,
+        #[serde(default, rename = "nextPasswordCheckAt")]
+        next_password_check_at: Option<u64>,
     },
     Biometric {
         #[serde(rename = "keyAlias")]
@@ -85,6 +99,10 @@ pub enum PinKeystoreEntry {
         #[serde(rename = "failedAttempts")]
         failed_attempts: u8,
         scope: SecondaryScope,
+        #[serde(default, rename = "passwordCheckStage")]
+        password_check_stage: u8,
+        #[serde(default, rename = "nextPasswordCheckAt")]
+        next_password_check_at: Option<u64>,
     },
 }
 
@@ -130,6 +148,61 @@ impl PinKeystoreEntry {
             Self::Pin { .. } => None,
         }
     }
+
+    pub fn password_check_stage(&self) -> u8 {
+        match self {
+            Self::Pin {
+                password_check_stage,
+                ..
+            }
+            | Self::Biometric {
+                password_check_stage,
+                ..
+            } => (*password_check_stage).min((PASSWORD_CHECK_INTERVAL_SECS.len() - 1) as u8),
+        }
+    }
+
+    pub fn next_password_check_at(&self) -> Option<u64> {
+        match self {
+            Self::Pin {
+                next_password_check_at,
+                ..
+            }
+            | Self::Biometric {
+                next_password_check_at,
+                ..
+            } => *next_password_check_at,
+        }
+    }
+
+    fn set_password_check_schedule(&mut self, stage: u8, next_at: Option<u64>) {
+        let clamped_stage = stage.min((PASSWORD_CHECK_INTERVAL_SECS.len() - 1) as u8);
+        match self {
+            Self::Pin {
+                password_check_stage,
+                next_password_check_at,
+                ..
+            }
+            | Self::Biometric {
+                password_check_stage,
+                next_password_check_at,
+                ..
+            } => {
+                *password_check_stage = clamped_stage;
+                *next_password_check_at = next_at;
+            }
+        }
+    }
+
+    pub fn is_password_check_due(&self, now_secs: u64) -> bool {
+        let Some(next) = self.next_password_check_at() else {
+            return false;
+        };
+        if next > now_secs.saturating_add(PASSWORD_CHECK_MAX_INTERVAL_SECS) {
+            return false;
+        }
+        now_secs >= next
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -148,6 +221,7 @@ pub struct ProfilePinStatusDto {
     pub failed_attempts: u8,
     pub max_attempts: u8,
     pub remaining_attempts: u8,
+    pub password_check_due: bool,
 }
 
 impl ProfilePinStatusDto {
@@ -160,6 +234,7 @@ impl ProfilePinStatusDto {
             failed_attempts: 0,
             max_attempts: MAX_PIN_ATTEMPTS,
             remaining_attempts: MAX_PIN_ATTEMPTS,
+            password_check_due: false,
         }
     }
 }
@@ -221,7 +296,23 @@ fn load_keystore_file(keystore_dir: &Path) -> Result<PinKeystoreFile, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PinKeystoreFile::default()),
         Err(e) => return Err(format!("Failed to read PIN keystore: {}", e)),
     };
-    serde_json::from_slice(&bytes).map_err(|e| format!("Invalid PIN keystore JSON: {}", e))
+    // TEMP-COMPAT(v0.13.1): remove before v1.0
+    // v0.13.1 `pin_keystore.json` entries had no `"method"` tag (all entries were PIN).
+    let mut raw: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("Invalid PIN keystore JSON: {}", e))?;
+    if let Some(entries) = raw.get_mut("entries").and_then(|v| v.as_object_mut()) {
+        for entry in entries.values_mut() {
+            if let Some(obj) = entry.as_object_mut() {
+                if !obj.contains_key("method") {
+                    obj.insert(
+                        "method".to_string(),
+                        serde_json::Value::String("pin".to_string()),
+                    );
+                }
+            }
+        }
+    }
+    serde_json::from_value(raw).map_err(|e| format!("Invalid PIN keystore JSON: {}", e))
 }
 
 fn save_keystore_file(keystore_dir: &Path, store: &PinKeystoreFile) -> Result<(), String> {
@@ -289,6 +380,7 @@ pub fn create_and_store_pepper(
     let encrypted = crypto::encrypt_data(&wrap_key, pepper.as_ref())
         .map_err(|e| format!("Failed to encrypt device pepper: {}", e))?;
 
+    let now = current_unix_secs();
     with_keystore_lock::<_, String>(keystore_dir, || {
         let mut store = load_keystore_file(keystore_dir)?;
         store.entries.insert(
@@ -297,6 +389,8 @@ pub fn create_and_store_pepper(
                 encrypted_pepper_b64: B64.encode(encrypted),
                 failed_attempts: 0,
                 scope,
+                password_check_stage: 0,
+                next_password_check_at: Some(now.saturating_add(PASSWORD_CHECK_INTERVAL_SECS[0])),
             },
         );
         save_keystore_file(keystore_dir, &store)?;
@@ -324,6 +418,7 @@ pub fn store_biometric_entry(
     ciphertext_b64: String,
     scope: SecondaryScope,
 ) -> Result<(), String> {
+    let now = current_unix_secs();
     with_keystore_lock::<_, String>(keystore_dir, || {
         let mut store = load_keystore_file(keystore_dir)?;
         store.entries.insert(
@@ -334,48 +429,35 @@ pub fn store_biometric_entry(
                 ciphertext_b64,
                 failed_attempts: 0,
                 scope,
+                password_check_stage: 0,
+                next_password_check_at: Some(now.saturating_add(PASSWORD_CHECK_INTERVAL_SECS[0])),
             },
         );
         save_keystore_file(keystore_dir, &store)
     })
 }
 
-pub fn begin_biometric_attempt(
+/// Persists reported biometric strikes from Android into `pin_keystore.json` without
+/// ever lowering the stored counter or exceeding `MAX_PIN_ATTEMPTS`.
+pub fn sync_biometric_failed_attempts(
     keystore_dir: &Path,
     folder_name: &str,
-) -> Result<(String, String, String, u8), PinAttemptError> {
-    with_keystore_lock::<_, PinAttemptError>(keystore_dir, || {
-        let mut store = load_keystore_file(keystore_dir).map_err(PinAttemptError::Storage)?;
-        let entry = store.entries.get_mut(folder_name).ok_or_else(|| {
-            PinAttemptError::NotEnabled(
-                "Biometric unlock is not enabled for this profile on this device.".to_string(),
-            )
-        })?;
-        let PinKeystoreEntry::Biometric {
-            key_alias,
-            iv_b64,
-            ciphertext_b64,
-            failed_attempts,
-            ..
-        } = entry
-        else {
-            return Err(PinAttemptError::NotEnabled(
-                "Biometric unlock is not enabled for this profile on this device.".to_string(),
-            ));
+    reported_attempts: u8,
+) -> Result<u8, String> {
+    with_keystore_lock::<_, String>(keystore_dir, || {
+        let mut store = load_keystore_file(keystore_dir)?;
+        let Some(entry) = store.entries.get_mut(folder_name) else {
+            return Ok(0);
         };
-        if *failed_attempts >= MAX_PIN_ATTEMPTS {
-            return Err(PinAttemptError::MaxAttemptsReached);
+        let next = entry
+            .failed_attempts()
+            .max(reported_attempts)
+            .min(MAX_PIN_ATTEMPTS);
+        if next != entry.failed_attempts() {
+            entry.set_failed_attempts(next);
+            save_keystore_file(keystore_dir, &store)?;
         }
-        *failed_attempts = failed_attempts.saturating_add(1);
-        let attempt = *failed_attempts;
-        let out = (
-            key_alias.clone(),
-            iv_b64.clone(),
-            ciphertext_b64.clone(),
-            attempt,
-        );
-        save_keystore_file(keystore_dir, &store).map_err(PinAttemptError::Storage)?;
-        Ok(out)
+        Ok(next)
     })
 }
 
@@ -499,6 +581,94 @@ pub fn reset_failed_attempts(keystore_dir: &Path, folder_name: &str) -> Result<(
         }
         Ok(())
     })
+}
+
+/// Single post-login hook for daily auth (PIN / Biometric): resets strike count and,
+/// if the password check reminder was due, snoozes it by 24h without advancing stage.
+pub fn record_daily_login_success_at(
+    keystore_dir: &Path,
+    folder_name: &str,
+    now_secs: u64,
+) -> Result<(), String> {
+    with_keystore_lock::<_, String>(keystore_dir, || {
+        let mut store = load_keystore_file(keystore_dir)?;
+        let Some(entry) = store.entries.get_mut(folder_name) else {
+            return Ok(());
+        };
+        let mut changed = false;
+        if entry.failed_attempts() != 0 {
+            entry.set_failed_attempts(0);
+            changed = true;
+        }
+        let stage = entry.password_check_stage();
+        match entry.next_password_check_at() {
+            None => {
+                let initialized =
+                    now_secs.saturating_add(PASSWORD_CHECK_INTERVAL_SECS[stage as usize]);
+                entry.set_password_check_schedule(stage, Some(initialized));
+                changed = true;
+            }
+            Some(next) if next > now_secs.saturating_add(PASSWORD_CHECK_MAX_INTERVAL_SECS) => {
+                let capped = now_secs.saturating_add(PASSWORD_CHECK_INTERVAL_SECS[stage as usize]);
+                entry.set_password_check_schedule(stage, Some(capped));
+                changed = true;
+            }
+            Some(next) if now_secs >= next => {
+                entry.set_password_check_schedule(
+                    stage,
+                    Some(now_secs.saturating_add(PASSWORD_CHECK_SNOOZE_SECS)),
+                );
+                changed = true;
+            }
+            Some(_) => {}
+        }
+        if changed {
+            save_keystore_file(keystore_dir, &store)?;
+        }
+        Ok(())
+    })
+}
+
+pub fn record_daily_login_success(keystore_dir: &Path, folder_name: &str) -> Result<(), String> {
+    record_daily_login_success_at(keystore_dir, folder_name, current_unix_secs())
+}
+
+/// Single post-hook for genuine master/profile password verification: resets strike count,
+/// advances the reminder stage ONLY when the reminder was actually due (otherwise keeps stage
+/// and refreshes the timer), and returns the biometric key alias if enrolled so the caller
+/// can also clear Android's persistent strike counter.
+pub fn record_master_password_verified_at(
+    keystore_dir: &Path,
+    folder_name: &str,
+    now_secs: u64,
+) -> Result<Option<String>, String> {
+    with_keystore_lock::<_, String>(keystore_dir, || {
+        let mut store = load_keystore_file(keystore_dir)?;
+        let Some(entry) = store.entries.get_mut(folder_name) else {
+            return Ok(None);
+        };
+        entry.set_failed_attempts(0);
+        let current_stage = entry.password_check_stage();
+        let next_stage = if entry.is_password_check_due(now_secs) {
+            current_stage
+                .saturating_add(1)
+                .min((PASSWORD_CHECK_INTERVAL_SECS.len() - 1) as u8)
+        } else {
+            current_stage
+        };
+        let next_at = now_secs.saturating_add(PASSWORD_CHECK_INTERVAL_SECS[next_stage as usize]);
+        entry.set_password_check_schedule(next_stage, Some(next_at));
+        let alias = entry.biometric_alias().map(str::to_string);
+        save_keystore_file(keystore_dir, &store)?;
+        Ok(alias)
+    })
+}
+
+pub fn record_master_password_verified(
+    keystore_dir: &Path,
+    folder_name: &str,
+) -> Result<Option<String>, String> {
+    record_master_password_verified_at(keystore_dir, folder_name, current_unix_secs())
 }
 
 /// Atomically rolls back one failed daily-auth attempt under the keystore file lock when verification
@@ -698,6 +868,8 @@ mod tests {
                 encrypted_pepper_b64: "!!!not-base64!!!".to_string(),
                 failed_attempts: 0,
                 scope: SecondaryScope::DailyPay,
+                password_check_stage: 0,
+                next_password_check_at: None,
             }),
         )
         .unwrap();
@@ -717,6 +889,8 @@ mod tests {
                 encrypted_pepper_b64: B64.encode(short_wrapped),
                 failed_attempts: 0,
                 scope: SecondaryScope::DailyPay,
+                password_check_stage: 0,
+                next_password_check_at: None,
             }),
         )
         .unwrap();
@@ -803,5 +977,184 @@ mod tests {
             0,
             "F23: revert_last_attempt must saturate cleanly at 0"
         );
+    }
+
+    #[test]
+    fn password_check_schedule_progresses_only_when_due_and_snoozes_without_advancing() {
+        let dir = temp_keystore_dir("pw_check");
+        let folder = "prof-pw-check";
+        let t0: u64 = 1_760_000_000;
+
+        // Legacy JSON without new fields deserializes cleanly via #[serde(default)]
+        let legacy_json = serde_json::json!({
+            "entries": {
+                folder: {
+                    "method": "biometric",
+                    "keyAlias": "humoco_bio_v1_test",
+                    "ivB64": "aXY=",
+                    "ciphertextB64": "Y3Q=",
+                    "failedAttempts": 2,
+                    "scope": "dailyPay"
+                }
+            }
+        });
+        fs::write(keystore_path(&dir.0), legacy_json.to_string()).unwrap();
+        let legacy_entry = get_entry(&dir.0, folder).unwrap().unwrap();
+        assert_eq!(legacy_entry.password_check_stage(), 0);
+        assert_eq!(legacy_entry.next_password_check_at(), None);
+        assert!(!legacy_entry.is_password_check_due(t0));
+        assert_eq!(legacy_entry.failed_attempts(), 2);
+
+        // First daily login on a legacy entry bootstraps next_password_check_at (stage 0 -> +1d)
+        record_daily_login_success_at(&dir.0, folder, t0).unwrap();
+        let bootstrapped = get_entry(&dir.0, folder).unwrap().unwrap();
+        assert_eq!(bootstrapped.failed_attempts(), 0);
+        assert_eq!(bootstrapped.password_check_stage(), 0);
+        assert_eq!(
+            bootstrapped.next_password_check_at(),
+            Some(t0 + PASSWORD_CHECK_INTERVAL_SECS[0])
+        );
+
+        // Set explicit schedule at t0 + 1 day (stage 0)
+        store_biometric_entry(
+            &dir.0,
+            folder,
+            "humoco_bio_v1_test".to_string(),
+            "aXY=".to_string(),
+            "Y3Q=".to_string(),
+            SecondaryScope::DailyPay,
+        )
+        .unwrap();
+        let mut entry = get_entry(&dir.0, folder).unwrap().unwrap();
+        entry.set_password_check_schedule(0, Some(t0 + PASSWORD_CHECK_INTERVAL_SECS[0]));
+        restore_entry(&dir.0, folder, Some(entry)).unwrap();
+
+        // Early voluntary master password verification before due date must NOT skip stage 0 -> 1
+        let alias = record_master_password_verified_at(&dir.0, folder, t0 + 300).unwrap();
+        assert_eq!(alias.as_deref(), Some("humoco_bio_v1_test"));
+        let after_early = get_entry(&dir.0, folder).unwrap().unwrap();
+        assert_eq!(after_early.password_check_stage(), 0);
+        assert_eq!(
+            after_early.next_password_check_at(),
+            Some(t0 + 300 + PASSWORD_CHECK_INTERVAL_SECS[0])
+        );
+
+        // Once due, daily login snoozes by 24h without advancing stage
+        let due_t1 = t0 + 300 + PASSWORD_CHECK_INTERVAL_SECS[0];
+        assert!(after_early.is_password_check_due(due_t1));
+        record_daily_login_success_at(&dir.0, folder, due_t1).unwrap();
+        let after_snooze = get_entry(&dir.0, folder).unwrap().unwrap();
+        assert_eq!(after_snooze.password_check_stage(), 0);
+        assert_eq!(
+            after_snooze.next_password_check_at(),
+            Some(due_t1 + PASSWORD_CHECK_SNOOZE_SECS)
+        );
+        assert!(!after_snooze.is_password_check_due(due_t1 + PASSWORD_CHECK_SNOOZE_SECS - 1));
+
+        // Master password verification once due advances stage 0 -> 1 (7d) -> 2 (30d) -> 2 (30d)
+        let due_t2 = due_t1 + PASSWORD_CHECK_SNOOZE_SECS;
+        record_master_password_verified_at(&dir.0, folder, due_t2).unwrap();
+        let stage1 = get_entry(&dir.0, folder).unwrap().unwrap();
+        assert_eq!(stage1.password_check_stage(), 1);
+        assert_eq!(
+            stage1.next_password_check_at(),
+            Some(due_t2 + PASSWORD_CHECK_INTERVAL_SECS[1])
+        );
+
+        let due_t3 = due_t2 + PASSWORD_CHECK_INTERVAL_SECS[1];
+        record_master_password_verified_at(&dir.0, folder, due_t3).unwrap();
+        let stage2 = get_entry(&dir.0, folder).unwrap().unwrap();
+        assert_eq!(stage2.password_check_stage(), 2);
+        assert_eq!(
+            stage2.next_password_check_at(),
+            Some(due_t3 + PASSWORD_CHECK_INTERVAL_SECS[2])
+        );
+
+        let due_t4 = due_t3 + PASSWORD_CHECK_INTERVAL_SECS[2];
+        record_master_password_verified_at(&dir.0, folder, due_t4).unwrap();
+        let stage2_cap = get_entry(&dir.0, folder).unwrap().unwrap();
+        assert_eq!(stage2_cap.password_check_stage(), 2);
+        assert_eq!(
+            stage2_cap.next_password_check_at(),
+            Some(due_t4 + PASSWORD_CHECK_INTERVAL_SECS[2])
+        );
+
+        // Future-clock clamp: timestamp far beyond 30d does NOT trigger due, and daily login caps it
+        let mut far_future = stage2_cap.clone();
+        far_future.set_password_check_schedule(1, Some(due_t4 + 365 * 86_400));
+        restore_entry(&dir.0, folder, Some(far_future)).unwrap();
+        let loaded_far = get_entry(&dir.0, folder).unwrap().unwrap();
+        assert!(!loaded_far.is_password_check_due(due_t4));
+        record_daily_login_success_at(&dir.0, folder, due_t4).unwrap();
+        let capped = get_entry(&dir.0, folder).unwrap().unwrap();
+        assert_eq!(
+            capped.next_password_check_at(),
+            Some(due_t4 + PASSWORD_CHECK_INTERVAL_SECS[1])
+        );
+    }
+
+    #[test]
+    fn sync_biometric_failed_attempts_is_monotonic_and_clamped_at_max() {
+        let dir = temp_keystore_dir("bio_strikes");
+        let folder = "prof-bio-strikes";
+        store_biometric_entry(
+            &dir.0,
+            folder,
+            "humoco_bio_v1_strikes".to_string(),
+            "aXY=".to_string(),
+            "Y3Q=".to_string(),
+            SecondaryScope::DailyPay,
+        )
+        .unwrap();
+
+        assert_eq!(sync_biometric_failed_attempts(&dir.0, folder, 2).unwrap(), 2);
+        // Never lowers an already persisted higher count
+        assert_eq!(sync_biometric_failed_attempts(&dir.0, folder, 1).unwrap(), 2);
+        assert_eq!(sync_biometric_failed_attempts(&dir.0, folder, 4).unwrap(), 4);
+        // Clamps above MAX_PIN_ATTEMPTS
+        assert_eq!(
+            sync_biometric_failed_attempts(&dir.0, folder, 9).unwrap(),
+            MAX_PIN_ATTEMPTS
+        );
+    }
+
+    #[test]
+    fn temp_compat_v0_13_1_pin_keystore_entry_without_method_loads_and_verifies() {
+        let dir = temp_keystore_dir("compat_v0131");
+        let folder = "prof-v0131";
+        let device_id = "dev-v0131";
+        let pin = "246810";
+
+        // Positive baseline: create current entry, then strip `"method"` and schedule fields
+        // to reproduce the exact v0.13.1 on-disk layout.
+        let expected_secret =
+            create_and_store_pepper(&dir.0, device_id, folder, pin, SecondaryScope::DailyPay)
+                .unwrap();
+        let mut raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(keystore_path(&dir.0)).unwrap()).unwrap();
+        let obj = raw["entries"][folder].as_object_mut().unwrap();
+        assert_eq!(
+            obj.remove("method"),
+            Some(serde_json::Value::String("pin".to_string()))
+        );
+        obj.remove("passwordCheckStage");
+        obj.remove("nextPasswordCheckAt");
+        obj.insert("failedAttempts".to_string(), serde_json::json!(1));
+        fs::write(keystore_path(&dir.0), raw.to_string()).unwrap();
+
+        let entry = get_entry(&dir.0, folder)
+            .expect("v0.13.1 pin_keystore.json must load cleanly")
+            .expect("entry must be present");
+        assert_eq!(entry.method_str(), "pin");
+        assert_eq!(entry.scope(), SecondaryScope::DailyPay);
+        assert_eq!(entry.failed_attempts(), 1);
+        assert_eq!(entry.password_check_stage(), 0);
+        assert_eq!(entry.next_password_check_at(), None);
+
+        // Verify PIN unwrap still derives the identical secondary secret and upgrades on write.
+        let (derived_secret, attempt) =
+            begin_pin_attempt(&dir.0, device_id, folder, pin).expect("PIN attempt must succeed");
+        assert_eq!(attempt, 2);
+        assert_eq!(derived_secret.as_str(), expected_secret.as_str());
     }
 }

@@ -6,29 +6,37 @@ import { authService } from '../../../services/authService';
 
 const mockRefreshSessionStatus = vi.fn().mockResolvedValue(undefined);
 const mockProtectAction = vi.fn();
+let mockDailyAuthMethod: 'none' | 'pin' | 'biometric' = 'pin';
 
 vi.mock('../../../context/SessionContext', () => ({
     useSession: () => ({
         folderName: 'alice_folder',
         accessMode: 'full',
+        dailyAuthMethod: mockDailyAuthMethod,
         elevateSession: vi.fn(),
         refreshSessionStatus: mockRefreshSessionStatus,
         protectAction: mockProtectAction,
     }),
 }));
 
-vi.mock('../../../services/authService', () => ({
-    authService: {
-        changeProfilePassword: vi.fn(),
-        getProfilePinStatus: vi.fn(),
-        enableProfilePin: vi.fn(),
-        disableProfilePin: vi.fn(),
-    },
-}));
+vi.mock('../../../services/authService', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../../../services/authService')>();
+    return {
+        ...actual,
+        authService: {
+            ...actual.authService,
+            changeProfilePassword: vi.fn(),
+            getProfilePinStatus: vi.fn(),
+            enableProfilePin: vi.fn(),
+            disableProfilePin: vi.fn(),
+        },
+    };
+});
 
 describe('ChangePasswordSection & AppAccessCard', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mockDailyAuthMethod = 'pin';
         mockRefreshSessionStatus.mockResolvedValue(undefined);
         vi.mocked(authService.getProfilePinStatus).mockResolvedValue({
             enabled: true,
@@ -78,8 +86,44 @@ describe('ChangePasswordSection & AppAccessCard', () => {
         expect(mockRefreshSessionStatus).toHaveBeenCalledTimes(1);
         expect(onPinReset).toHaveBeenCalledTimes(1);
         expect(screen.getByTestId('change-password-success')).toHaveTextContent(
-            'Master password changed. Your Quick PIN was reset for security reasons.'
+            'Profile password changed. Your Quick PIN was reset for security reasons.'
         );
+    });
+
+    it('shows biometric-specific reset warning and success text when dailyAuthMethod is biometric', async () => {
+        mockDailyAuthMethod = 'biometric';
+        vi.mocked(authService.changeProfilePassword).mockResolvedValue({
+            sessionStatus: {
+                isUnlocked: true,
+                hasCachedSession: false,
+                accessMode: 'full',
+                baseAccessMode: 'full',
+            },
+            pinWasReset: true,
+        });
+
+        render(<ChangePasswordSection hasQuickPin={true} onPinReset={vi.fn()} />);
+        fireEvent.click(screen.getByTestId('change-password-open-btn'));
+        expect(screen.getByTestId('change-password-pin-warning')).toHaveTextContent(
+            'biometric unlock'
+        );
+
+        fireEvent.change(screen.getByTestId('change-password-current-input'), {
+            target: { value: 'OldProfile1!' },
+        });
+        fireEvent.change(screen.getByTestId('change-password-new-input'), {
+            target: { value: 'NewProfile2!' },
+        });
+        fireEvent.change(screen.getByTestId('change-password-confirm-input'), {
+            target: { value: 'NewProfile2!' },
+        });
+        fireEvent.submit(screen.getByTestId('change-password-form'));
+
+        await waitFor(() => {
+            expect(screen.getByTestId('change-password-success')).toHaveTextContent(
+                'Profile password changed. Your biometric unlock was reset for security reasons.'
+            );
+        });
     });
 
     it('shows standard success message and skips onPinReset when pinWasReset is false', async () => {
@@ -109,7 +153,7 @@ describe('ChangePasswordSection & AppAccessCard', () => {
 
         await waitFor(() => {
             expect(screen.getByTestId('change-password-success')).toHaveTextContent(
-                'Master password changed successfully.'
+                'Profile password changed successfully.'
             );
         });
         expect(onPinReset).not.toHaveBeenCalled();

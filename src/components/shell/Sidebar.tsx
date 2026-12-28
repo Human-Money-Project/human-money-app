@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AppState, UiMode } from '../../types';
 import { useSession } from '../../context/SessionContext';
+import { DailyAccessBadges } from '../ui/DailyAccessBadges';
 import { useNavigation } from '../../context/NavigationContext';
 import { useUiMode } from '../../context/UiModeContext';
 import { profileService } from '../../services/profileService';
@@ -55,7 +56,7 @@ interface NavGroup {
 
 export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
   const { t } = useTranslation();
-  const { hasCachedSession, isAuthenticated, profileName, displayProfileName, userAvatarUrl, notifyLogout, protectAction, lockSession, accessMode = 'full', requireFullAccess, sessionTimeoutSeconds } = useSession();
+  const { hasCachedSession, isAuthenticated, profileName, displayProfileName, userAvatarUrl, notifyLogout, protectAction, lockSession, accessMode = 'full', dailyAuthMethod = 'none', requireFullAccess, sessionTimeoutSeconds } = useSession();
   const { appState, navigate, appVersion, isSidebarOpen, setSidebarOpen } = useNavigation();
   const { isExpert } = useUiMode();
   const currentView = appState.view;
@@ -259,12 +260,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ openClaimsCount }) => {
               </span>
               {isAuthenticated && accessMode !== 'full' && sessionTimeoutSeconds !== 0 && (
                 <div className="mt-1 flex items-center gap-1.5 flex-wrap">
-                  <span
-                    data-testid="sidebar-access-mode-badge"
-                    className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold tracking-wide border bg-sky-50 text-sky-800 border-sky-200"
-                  >
-                    {t('auth.quickPinModeBadge')}
-                  </span>
+                  <DailyAccessBadges
+                    method={dailyAuthMethod === 'none' ? 'pin' : dailyAuthMethod}
+                    enabled={true}
+                    showMethod={dailyAuthMethod !== 'none'}
+                    scopeTestId="sidebar-access-mode-badge"
+                    methodTestId="sidebar-access-method-badge"
+                  />
                   {requireFullAccess && (
                     <button
                       type="button"

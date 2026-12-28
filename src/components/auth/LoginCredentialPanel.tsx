@@ -3,11 +3,11 @@ import { useTranslation } from 'react-i18next';
 import {
     ArrowRight,
     CheckCircle2,
-    Fingerprint,
     Info,
     Key,
     KeyRound,
     Lock,
+    LockOpen,
     LogIn,
     Pencil,
     PlusCircle,
@@ -19,6 +19,7 @@ import {
 import { ProfilePinStatusDto } from '../../services/authService';
 import { ProfileInfo } from '../../types';
 import { Button } from '../ui/Button';
+import { DailyAccessBadges } from '../ui/DailyAccessBadges';
 import { HelpIcon } from '../ui/HelpIcon';
 import { Input } from '../ui/Input';
 
@@ -190,14 +191,14 @@ export const LoginCredentialPanel: React.FC<LoginCredentialPanelProps> = ({
                 <div className="space-y-4">
                     <div className="flex items-center justify-between gap-2">
                         <span className="text-[10px] font-black text-theme-light uppercase tracking-widest flex items-center gap-1.5">
-                            <Fingerprint size={12} /> {t('auth.biometricLabel')}
+                            <LockOpen size={12} /> {t('auth.biometricLabel')}
                         </span>
-                        <span
-                            data-testid="login-biometric-scope-badge"
-                            className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-800 border border-sky-200"
-                        >
-                            {t('auth.quickPinModeBadge')}
-                        </span>
+                        <DailyAccessBadges
+                            method="biometric"
+                            enabled={true}
+                            showMethod={false}
+                            scopeTestId="login-biometric-scope-badge"
+                        />
                     </div>
                     <Button
                         type="submit"
@@ -205,9 +206,19 @@ export const LoginCredentialPanel: React.FC<LoginCredentialPanelProps> = ({
                         disabled={isLoggingIn}
                         className="w-full py-4 rounded-3xl shadow-premium-lg text-base gap-3"
                     >
-                        {isLoggingIn ? <RefreshCw className="animate-spin" size={20} /> : <Fingerprint size={22} />}
-                        <span>{t('auth.unlockWithFingerprint')}</span>
+                        {isLoggingIn ? <RefreshCw className="animate-spin" size={20} /> : <LockOpen size={22} />}
+                        <span>{t('auth.unlockWithBiometric')}</span>
                     </Button>
+                    {pinStatus.remainingAttempts < pinStatus.maxAttempts && (
+                        <p
+                            data-testid="login-biometric-attempts-remaining"
+                            className="text-center text-[11px] text-theme-light"
+                        >
+                            {t('auth.biometricAttemptsRemaining', {
+                                count: pinStatus.remainingAttempts,
+                            })}
+                        </p>
+                    )}
                     <div className="text-center">
                         <button
                             type="button"
@@ -228,12 +239,12 @@ export const LoginCredentialPanel: React.FC<LoginCredentialPanelProps> = ({
                         >
                             <KeyRound size={12} /> {t('auth.quickPinLabel')}
                         </label>
-                        <span
-                            data-testid="login-pin-scope-badge"
-                            className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-800 border border-sky-200"
-                        >
-                            {t('auth.quickPinModeBadge')}
-                        </span>
+                        <DailyAccessBadges
+                            method="pin"
+                            enabled={true}
+                            showMethod={false}
+                            scopeTestId="login-pin-scope-badge"
+                        />
                     </div>
                     <Input
                         id="pin-input"
@@ -282,12 +293,28 @@ export const LoginCredentialPanel: React.FC<LoginCredentialPanelProps> = ({
                                 data-testid="switch-to-pin-btn"
                                 className="text-[11px] font-bold text-theme-primary hover:underline cursor-pointer"
                             >
-                                {pinStatus.method === 'biometric'
-                                    ? t('auth.useFingerprintInstead')
-                                    : t('auth.useQuickPinInstead')}
+                                {pinStatus.passwordCheckDue
+                                    ? t('auth.passwordCheckSkipToday', {
+                                          method:
+                                              pinStatus.method === 'biometric'
+                                                  ? t('auth.biometricLabel')
+                                                  : t('auth.pinBadge'),
+                                      })
+                                    : pinStatus.method === 'biometric'
+                                      ? t('auth.useBiometricInstead')
+                                      : t('auth.useQuickPinInstead')}
                             </button>
                         )}
                     </div>
+                    {pinStatus?.enabled && pinStatus?.passwordCheckDue && !showHandoverUI && (
+                        <div
+                            data-testid="login-password-check-notice"
+                            className="rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs font-medium text-sky-900 flex items-center gap-2"
+                        >
+                            <Info size={14} className="text-sky-600 shrink-0" />
+                            <span>{t('auth.passwordCheckNotice')}</span>
+                        </div>
+                    )}
                     <Input
                         id="password-input"
                         type="password"

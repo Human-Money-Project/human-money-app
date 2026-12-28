@@ -317,7 +317,8 @@ pub fn login(
                 .with_wallet_and_identity(|_, id| id.user_id.clone())
                 .ok();
             if let Ok(config_dir) = app.path().app_config_dir() {
-                let _ = pin_keystore::reset_failed_attempts(&config_dir, &folder_name);
+                let backend = crate::biometric::SystemBiometricBackend::new(Some(&app));
+                on_master_password_verified(&config_dir, &folder_name, &backend);
             }
             if let Err(e) = record_profile_metadata(&app, &folder_name, user_id) {
                 error!("Failed to update profile metadata: {}", e);
@@ -767,12 +768,40 @@ pub fn unlock_session_impl(
     Ok(build_session_status(&service))
 }
 
+fn on_master_password_verified(
+    keystore_dir: &Path,
+    folder_name: &str,
+    backend: &dyn crate::biometric::BiometricBackend,
+) {
+    if let Ok(Some(alias)) = pin_keystore::record_master_password_verified(keystore_dir, folder_name)
+    {
+        backend.reset_attempts(&alias);
+    }
+}
+
+fn on_active_profile_master_password_verified(state: &AppState, app: &tauri::AppHandle) {
+    if let Ok(config_dir) = app.path().app_config_dir() {
+        let folder = state
+            .service
+            .lock()
+            .ok()
+            .and_then(|svc| svc.active_profile_folder_name().ok());
+        if let Some(folder_name) = folder {
+            let backend = crate::biometric::SystemBiometricBackend::new(Some(app));
+            on_master_password_verified(&config_dir, &folder_name, &backend);
+        }
+    }
+}
+
 #[tauri::command]
 pub fn unlock_session(
     password: String,
     state: tauri::State<AppState>,
+    app: tauri::AppHandle,
 ) -> Result<SessionStatusDto, FrontendError> {
-    unlock_session_impl(&password, &state)
+    let status = unlock_session_impl(&password, &state)?;
+    on_active_profile_master_password_verified(&state, &app);
+    Ok(status)
 }
 
 #[tauri::command]
@@ -1066,6 +1095,7 @@ pub fn get_profile_pin_status_with_backend(
         (true, Some(e)) => {
             let failed = e.failed_attempts();
             let remaining = MAX_PIN_ATTEMPTS.saturating_sub(failed);
+            let now = pin_keystore::current_unix_secs();
             Ok(ProfilePinStatusDto {
                 enabled: true,
                 method: e.method_str().to_string(),
@@ -1074,6 +1104,7 @@ pub fn get_profile_pin_status_with_backend(
                 failed_attempts: failed,
                 max_attempts: MAX_PIN_ATTEMPTS,
                 remaining_attempts: remaining,
+                password_check_due: e.is_password_check_due(now),
             })
         }
         (false, Some(_)) => {
@@ -1284,6 +1315,7 @@ pub fn enable_profile_pin_impl(
         failed_attempts: 0,
         max_attempts: MAX_PIN_ATTEMPTS,
         remaining_attempts: MAX_PIN_ATTEMPTS,
+        password_check_due: false,
     })
 }
 
@@ -1392,7 +1424,7 @@ pub fn login_with_pin_impl(
 
     match service.login_with_secondary(folder_name, &secret, cleanup_on_login, local_instance_id) {
         Ok(mode) => {
-            let _ = pin_keystore::reset_failed_attempts(keystore_dir, folder_name);
+            let _ = pin_keystore::record_daily_login_success(keystore_dir, folder_name);
             let user_id = service
                 .with_wallet_and_identity(|_, id| id.user_id.clone())
                 .ok();
@@ -1487,8 +1519,11 @@ pub fn elevate_session_with_password_impl(
 pub fn elevate_session_with_password(
     master_password: String,
     state: tauri::State<AppState>,
+    app: tauri::AppHandle,
 ) -> Result<SessionStatusDto, FrontendError> {
-    elevate_session_with_password_impl(&master_password, &state)
+    let status = elevate_session_with_password_impl(&master_password, &state)?;
+    on_active_profile_master_password_verified(&state, &app);
+    Ok(status)
 }
 
 #[derive(serde::Serialize, Debug, Clone, PartialEq, Eq)]
@@ -1672,7 +1707,7 @@ fn map_biometric_error(
             "error.auth.biometricUnavailable",
             "Biometric authentication is not available on this device.".to_string(),
         ),
-        crate::biometric::BiometricError::Cancelled => FrontendError::with_code(
+        crate::biometric::BiometricError::Cancelled { .. } => FrontendError::with_code(
             "error.auth.biometricCancelled",
             "Biometric authentication was cancelled.".to_string(),
         ),
@@ -1765,7 +1800,7 @@ pub fn enable_profile_biometric_impl(
     let enrolled = backend
         .enroll_secret(&alias, secret_bytes.as_ref(), prompt)
         .map_err(|err| match err {
-            crate::biometric::BiometricError::Cancelled => FrontendError::with_code(
+            crate::biometric::BiometricError::Cancelled { .. } => FrontendError::with_code(
                 "error.auth.biometricCancelled",
                 "Biometric enrollment was cancelled.".to_string(),
             ),
@@ -1823,6 +1858,7 @@ pub fn enable_profile_biometric_impl(
         failed_attempts: 0,
         max_attempts: MAX_PIN_ATTEMPTS,
         remaining_attempts: MAX_PIN_ATTEMPTS,
+        password_check_due: false,
     })
 }
 
@@ -1927,7 +1963,6 @@ fn handle_biometric_verification_failure(
         )
     );
     if !is_auth_failure {
-        let _ = pin_keystore::revert_last_attempt(keystore_dir, folder_name);
         return FrontendError::from(err);
     }
     map_biometric_error(
@@ -1941,17 +1976,19 @@ fn handle_biometric_verification_failure(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn login_with_biometric_impl(
+/// Single biometric unwrap pipeline shared by login and session unlock:
+/// checks stored strike count before launching the native prompt, persists
+/// genuine strikes reported on cancel without touching the counter on pure
+/// cancel (0), wipes everything symmetrically at `MAX_PIN_ATTEMPTS`, and avoids
+/// any synthetic post-success +1/-1 adjustment.
+fn unwrap_biometric_secret_with_strikes(
     folder_name: &str,
-    cleanup_on_login: bool,
-    local_instance_id: String,
     keystore_dir: &Path,
     prompt: &crate::biometric::BiometricPromptText,
     backend: &dyn crate::biometric::BiometricBackend,
     state: &AppState,
-    app: Option<&tauri::AppHandle>,
-) -> Result<String, FrontendError> {
+    lock_active_session: bool,
+) -> Result<zeroize::Zeroizing<String>, FrontendError> {
     let entry = pin_keystore::get_entry(keystore_dir, folder_name).map_err(FrontendError::from)?;
     let Some(pin_keystore::PinKeystoreEntry::Biometric {
         key_alias,
@@ -1966,59 +2003,88 @@ pub fn login_with_biometric_impl(
             "Biometric unlock is not enabled for this profile on this device.".to_string(),
         ));
     };
-    if failed_attempts >= MAX_PIN_ATTEMPTS {
-        let mut service = state.lock_service()?;
-        return Err(map_biometric_error(
-            crate::biometric::BiometricError::Lockout,
+
+    let map_with_lock = |err: crate::biometric::BiometricError| -> Result<FrontendError, FrontendError> {
+        let mut service = if lock_active_session {
+            state.authorize_and_lock(RequiredAccess::Unlocked, None)?
+        } else {
+            state.lock_service()?
+        };
+        Ok(map_biometric_error(
+            err,
             backend,
             &mut service,
             folder_name,
             keystore_dir,
             state,
-            false,
-        ));
+            lock_active_session,
+        ))
+    };
+
+    if failed_attempts >= MAX_PIN_ATTEMPTS {
+        return Err(map_with_lock(crate::biometric::BiometricError::Lockout)?);
     }
 
-    let secret_bytes = match backend.unwrap_secret(&key_alias, &iv_b64, &ciphertext_b64, prompt) {
+    let secret_bytes = match backend.unwrap_secret(
+        &key_alias,
+        &iv_b64,
+        &ciphertext_b64,
+        prompt,
+        failed_attempts,
+        MAX_PIN_ATTEMPTS,
+    ) {
         Ok(b) => b,
-        Err(err) => {
-            if matches!(err, crate::biometric::BiometricError::Cancelled) {
-                return Err(FrontendError::with_code(
-                    "error.auth.biometricCancelled",
-                    "Biometric authentication was cancelled.".to_string(),
-                ));
+        Err(crate::biometric::BiometricError::Cancelled {
+            failed_attempts: reported,
+        }) => {
+            if reported > 0 {
+                let synced = pin_keystore::sync_biometric_failed_attempts(
+                    keystore_dir,
+                    folder_name,
+                    reported,
+                )
+                .map_err(FrontendError::from)?;
+                if synced >= MAX_PIN_ATTEMPTS {
+                    return Err(map_with_lock(crate::biometric::BiometricError::Lockout)?);
+                }
             }
-            let mut service = state.lock_service()?;
-            return Err(map_biometric_error(
-                err,
-                backend,
-                &mut service,
-                folder_name,
-                keystore_dir,
-                state,
-                false,
+            return Err(FrontendError::with_code(
+                "error.auth.biometricCancelled",
+                "Biometric authentication was cancelled.".to_string(),
             ));
         }
+        Err(err) => {
+            return Err(map_with_lock(err)?);
+        }
     };
-    let secret_hex = crate::biometric::secret_bytes_to_hex(secret_bytes.as_slice());
+
+    Ok(crate::biometric::secret_bytes_to_hex(
+        secret_bytes.as_slice(),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn login_with_biometric_impl(
+    folder_name: &str,
+    cleanup_on_login: bool,
+    local_instance_id: String,
+    keystore_dir: &Path,
+    prompt: &crate::biometric::BiometricPromptText,
+    backend: &dyn crate::biometric::BiometricBackend,
+    state: &AppState,
+    app: Option<&tauri::AppHandle>,
+) -> Result<String, FrontendError> {
+    let secret_hex = unwrap_biometric_secret_with_strikes(
+        folder_name,
+        keystore_dir,
+        prompt,
+        backend,
+        state,
+        false,
+    )?;
 
     let pending_lock = state.acquire_profile_lock(folder_name)?;
     let mut service = state.lock_service()?;
-    let (_, _, _, _attempt) = pin_keystore::begin_biometric_attempt(keystore_dir, folder_name)
-        .map_err(|err| match err {
-            pin_keystore::PinAttemptError::MaxAttemptsReached => map_biometric_error(
-                crate::biometric::BiometricError::Lockout,
-                backend,
-                &mut service,
-                folder_name,
-                keystore_dir,
-                state,
-                false,
-            ),
-            other => {
-                map_pin_attempt_error(other, &mut service, folder_name, keystore_dir, state, false)
-            }
-        })?;
 
     match service.login_with_secondary(
         folder_name,
@@ -2027,7 +2093,7 @@ pub fn login_with_biometric_impl(
         local_instance_id,
     ) {
         Ok(mode) => {
-            let _ = pin_keystore::reset_failed_attempts(keystore_dir, folder_name);
+            let _ = pin_keystore::record_daily_login_success(keystore_dir, folder_name);
             let user_id = service
                 .with_wallet_and_identity(|_, id| id.user_id.clone())
                 .ok();
@@ -2130,73 +2196,17 @@ pub fn unlock_session_with_biometric_impl(
         }
     }
 
-    let entry = pin_keystore::get_entry(keystore_dir, folder_name).map_err(FrontendError::from)?;
-    let Some(pin_keystore::PinKeystoreEntry::Biometric {
-        key_alias,
-        iv_b64,
-        ciphertext_b64,
-        failed_attempts,
-        ..
-    }) = entry
-    else {
-        return Err(FrontendError::with_code(
-            "error.auth.biometricUnavailable",
-            "Biometric unlock is not enabled for this profile on this device.".to_string(),
-        ));
-    };
-    if failed_attempts >= MAX_PIN_ATTEMPTS {
-        let mut service = state.authorize_and_lock(RequiredAccess::Unlocked, None)?;
-        return Err(map_biometric_error(
-            crate::biometric::BiometricError::Lockout,
-            backend,
-            &mut service,
-            folder_name,
-            keystore_dir,
-            state,
-            true,
-        ));
-    }
-
-    let secret_bytes = match backend.unwrap_secret(&key_alias, &iv_b64, &ciphertext_b64, prompt) {
-        Ok(b) => b,
-        Err(err) => {
-            if matches!(err, crate::biometric::BiometricError::Cancelled) {
-                return Err(FrontendError::with_code(
-                    "error.auth.biometricCancelled",
-                    "Biometric authentication was cancelled.".to_string(),
-                ));
-            }
-            let mut service = state.authorize_and_lock(RequiredAccess::Unlocked, None)?;
-            return Err(map_biometric_error(
-                err,
-                backend,
-                &mut service,
-                folder_name,
-                keystore_dir,
-                state,
-                true,
-            ));
-        }
-    };
-    let secret_hex = crate::biometric::secret_bytes_to_hex(secret_bytes.as_slice());
+    let secret_hex = unwrap_biometric_secret_with_strikes(
+        folder_name,
+        keystore_dir,
+        prompt,
+        backend,
+        state,
+        true,
+    )?;
 
     let mut service = state.authorize_and_lock(RequiredAccess::Unlocked, None)?;
     require_unlocked_active_profile(&service, folder_name)?;
-    let (_, _, _, _attempt) = pin_keystore::begin_biometric_attempt(keystore_dir, folder_name)
-        .map_err(|err| match err {
-            pin_keystore::PinAttemptError::MaxAttemptsReached => map_biometric_error(
-                crate::biometric::BiometricError::Lockout,
-                backend,
-                &mut service,
-                folder_name,
-                keystore_dir,
-                state,
-                true,
-            ),
-            other => {
-                map_pin_attempt_error(other, &mut service, folder_name, keystore_dir, state, true)
-            }
-        })?;
 
     let timeout_seconds = resolve_policy_session_timeout(state, &mut service, &secret_hex);
     match service.unlock_secondary_session(&secret_hex, timeout_seconds) {
@@ -3327,6 +3337,8 @@ mod tests {
             encrypted_pepper_b64: "ZHVtbXk=".to_string(),
             failed_attempts: 2,
             scope: human_money_core::SecondaryScope::DailyPay,
+            password_check_stage: 0,
+            next_password_check_at: None,
         };
         pin_keystore::restore_entry(&env.keystore_dir, bogus, Some(dummy_entry)).unwrap();
         let status_err =
@@ -4429,6 +4441,8 @@ mod tests {
         unwrap_err: std::sync::Mutex<Option<crate::biometric::BiometricError>>,
         secrets: std::sync::Mutex<HashMap<String, Vec<u8>>>,
         wiped_aliases: std::sync::Mutex<Vec<String>>,
+        reset_aliases: std::sync::Mutex<Vec<String>>,
+        last_unwrap_params: std::sync::Mutex<Option<(u8, u8)>>,
     }
 
     impl MockBiometricBackend {
@@ -4439,6 +4453,8 @@ mod tests {
                 unwrap_err: std::sync::Mutex::new(None),
                 secrets: std::sync::Mutex::new(HashMap::new()),
                 wiped_aliases: std::sync::Mutex::new(Vec::new()),
+                reset_aliases: std::sync::Mutex::new(Vec::new()),
+                last_unwrap_params: std::sync::Mutex::new(None),
             }
         }
     }
@@ -4474,7 +4490,10 @@ mod tests {
             _iv_b64: &str,
             _ciphertext_b64: &str,
             _prompt: &crate::biometric::BiometricPromptText,
+            prior_attempts: u8,
+            max_attempts: u8,
         ) -> Result<zeroize::Zeroizing<Vec<u8>>, crate::biometric::BiometricError> {
+            *self.last_unwrap_params.lock().unwrap() = Some((prior_attempts, max_attempts));
             if let Some(err) = self.unwrap_err.lock().unwrap().take() {
                 return Err(err);
             }
@@ -4485,6 +4504,10 @@ mod tests {
                 .cloned()
                 .map(zeroize::Zeroizing::new)
                 .ok_or(crate::biometric::BiometricError::Invalidated)
+        }
+
+        fn reset_attempts(&self, alias: &str) {
+            self.reset_aliases.lock().unwrap().push(alias.to_string());
         }
 
         fn wipe_key(&self, alias: &str) {
@@ -4597,7 +4620,9 @@ mod tests {
         let alias = pin_keystore::biometric_key_alias(&env.folder);
 
         // 1. Cancel during enroll leaves profile untouched with no daily auth entry
-        *mock.enroll_err.lock().unwrap() = Some(crate::biometric::BiometricError::Cancelled);
+        *mock.enroll_err.lock().unwrap() = Some(crate::biometric::BiometricError::Cancelled {
+            failed_attempts: 0,
+        });
         let cancel_enroll = enable_profile_biometric_impl(
             env.master_pw,
             &env.folder,
@@ -4638,7 +4663,9 @@ mod tests {
 
         // 3. Logout + cancel login keeps biometric entry intact
         logout_impl(&env.app_state);
-        *mock.unwrap_err.lock().unwrap() = Some(crate::biometric::BiometricError::Cancelled);
+        *mock.unwrap_err.lock().unwrap() = Some(crate::biometric::BiometricError::Cancelled {
+            failed_attempts: 0,
+        });
         let cancel_login = login_with_biometric_impl(
             &env.folder,
             false,
@@ -4802,5 +4829,212 @@ mod tests {
             let svc = env.app_state.service.lock().unwrap();
             assert!(!svc.has_secondary_auth(&env.folder).unwrap());
         }
+    }
+
+    #[test]
+    fn biometric_login_persists_strikes_and_resets_on_master_password() {
+        let env = setup_pin_test_profile("bio_strikes_login", true, "dev-bio-strikes-l");
+        let mock = MockBiometricBackend::new(true);
+        let prompt = crate::biometric::BiometricPromptText::default();
+        let alias = pin_keystore::biometric_key_alias(&env.folder);
+
+        enable_profile_biometric_impl(
+            env.master_pw,
+            &env.folder,
+            &env.keystore_dir,
+            &prompt,
+            &mock,
+            &env.app_state,
+        )
+        .unwrap();
+        logout_impl(&env.app_state);
+
+        // Pure cancel (0 failed attempts) leaves counter at 0
+        *mock.unwrap_err.lock().unwrap() = Some(crate::biometric::BiometricError::Cancelled {
+            failed_attempts: 0,
+        });
+        let pure_cancel = login_with_biometric_impl(
+            &env.folder,
+            false,
+            "dev-bio-strikes-l".to_string(),
+            &env.keystore_dir,
+            &prompt,
+            &mock,
+            &env.app_state,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(pure_cancel.code, "error.auth.biometricCancelled");
+        assert_eq!(
+            pin_keystore::get_entry(&env.keystore_dir, &env.folder)
+                .unwrap()
+                .unwrap()
+                .failed_attempts(),
+            0
+        );
+
+        // Cancel after 3 strikes persists 3 and forwards prior_attempts=3 on next prompt
+        *mock.unwrap_err.lock().unwrap() = Some(crate::biometric::BiometricError::Cancelled {
+            failed_attempts: 3,
+        });
+        let cancel_3 = login_with_biometric_impl(
+            &env.folder,
+            false,
+            "dev-bio-strikes-l".to_string(),
+            &env.keystore_dir,
+            &prompt,
+            &mock,
+            &env.app_state,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(cancel_3.code, "error.auth.biometricCancelled");
+        assert_eq!(
+            pin_keystore::get_entry(&env.keystore_dir, &env.folder)
+                .unwrap()
+                .unwrap()
+                .failed_attempts(),
+            3
+        );
+
+        *mock.unwrap_err.lock().unwrap() = Some(crate::biometric::BiometricError::Cancelled {
+            failed_attempts: 4,
+        });
+        let cancel_4 = login_with_biometric_impl(
+            &env.folder,
+            false,
+            "dev-bio-strikes-l".to_string(),
+            &env.keystore_dir,
+            &prompt,
+            &mock,
+            &env.app_state,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(cancel_4.code, "error.auth.biometricCancelled");
+        assert_eq!(
+            *mock.last_unwrap_params.lock().unwrap(),
+            Some((3, MAX_PIN_ATTEMPTS))
+        );
+        assert_eq!(
+            pin_keystore::get_entry(&env.keystore_dir, &env.folder)
+                .unwrap()
+                .unwrap()
+                .failed_attempts(),
+            4
+        );
+
+        // Master password verification resets both pin_keystore counter AND Android backend strikes
+        on_master_password_verified(&env.keystore_dir, &env.folder, &mock);
+        assert_eq!(
+            pin_keystore::get_entry(&env.keystore_dir, &env.folder)
+                .unwrap()
+                .unwrap()
+                .failed_attempts(),
+            0
+        );
+        assert!(mock.reset_aliases.lock().unwrap().contains(&alias));
+    }
+
+    #[test]
+    fn biometric_unlock_persists_strikes_keeps_them_on_non_auth_error_and_wipes_at_max() {
+        let env = setup_pin_test_profile("bio_strikes_unlock", true, "dev-bio-strikes-u");
+        let mock = MockBiometricBackend::new(true);
+        let prompt = crate::biometric::BiometricPromptText::default();
+        let alias = pin_keystore::biometric_key_alias(&env.folder);
+
+        enable_profile_biometric_impl(
+            env.master_pw,
+            &env.folder,
+            &env.keystore_dir,
+            &prompt,
+            &mock,
+            &env.app_state,
+        )
+        .unwrap();
+        logout_impl(&env.app_state);
+        login_with_biometric_impl(
+            &env.folder,
+            false,
+            "dev-bio-strikes-u".to_string(),
+            &env.keystore_dir,
+            &prompt,
+            &mock,
+            &env.app_state,
+            None,
+        )
+        .unwrap();
+        {
+            let mut svc = env.app_state.service.lock().unwrap();
+            svc.lock_session();
+        }
+
+        *mock.unwrap_err.lock().unwrap() = Some(crate::biometric::BiometricError::Cancelled {
+            failed_attempts: 4,
+        });
+        let unlock_cancel_4 = unlock_session_with_biometric_impl(
+            &env.folder,
+            &env.keystore_dir,
+            &prompt,
+            &mock,
+            &env.app_state,
+        )
+        .unwrap_err();
+        assert_eq!(unlock_cancel_4.code, "error.auth.biometricCancelled");
+        assert_eq!(
+            pin_keystore::get_entry(&env.keystore_dir, &env.folder)
+                .unwrap()
+                .unwrap()
+                .failed_attempts(),
+            4
+        );
+
+        // A non-auth error (e.g. fork lock) must NOT decrement the genuine strike count of 4
+        {
+            let mut svc = env.app_state.service.lock().unwrap();
+            let err = handle_biometric_verification_failure(
+                human_money_core::Error::App(
+                    human_money_core::error::AppError::DeviceMismatch {
+                        message: "fork".to_string(),
+                    },
+                ),
+                &mock,
+                &mut svc,
+                &env.folder,
+                &env.keystore_dir,
+                &env.app_state,
+                true,
+            );
+            assert_eq!(err.code, "error.internal.unknown");
+            assert!(err.message.contains("fork"));
+        }
+        assert_eq!(
+            pin_keystore::get_entry(&env.keystore_dir, &env.folder)
+                .unwrap()
+                .unwrap()
+                .failed_attempts(),
+            4,
+            "non-auth error after biometric unlock must never decrement genuine prior strikes"
+        );
+
+        // 5th strike reported via Cancelled triggers full symmetric wipe + Lockout error
+        *mock.unwrap_err.lock().unwrap() = Some(crate::biometric::BiometricError::Cancelled {
+            failed_attempts: MAX_PIN_ATTEMPTS,
+        });
+        let wipe_err = unlock_session_with_biometric_impl(
+            &env.folder,
+            &env.keystore_dir,
+            &prompt,
+            &mock,
+            &env.app_state,
+        )
+        .unwrap_err();
+        assert_eq!(wipe_err.code, "error.auth.biometricWipedLockout");
+        assert!(
+            pin_keystore::get_entry(&env.keystore_dir, &env.folder)
+                .unwrap()
+                .is_none()
+        );
+        assert!(mock.wiped_aliases.lock().unwrap().contains(&alias));
     }
 }

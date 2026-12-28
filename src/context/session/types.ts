@@ -22,6 +22,7 @@ export interface SessionContextType {
     elevateSession: (masterPassword: string) => Promise<void>;
     accessMode: SessionAccessMode;
     baseAccessMode: SessionAccessMode;
+    dailyAuthMethod?: import('../../services/authService').DailyAuthMethod;
     hasCachedSession: boolean;
     isAuthenticated: boolean;
     profileName: string;

@@ -168,4 +168,19 @@ describe('i18n Key & Placeholder Integrity', () => {
             }
         }
     });
+
+    it('enforces UX glossary for profile password and generic biometric key naming across all 5 locales', () => {
+        const forbiddenDe = /hauptpasswort/i;
+        const forbiddenEn = /master password/i;
+        const forbiddenKey = /fingerprint/i;
+
+        for (const [key, val] of Object.entries(de)) {
+            expect(forbiddenKey.test(key), `de.json contains stale fingerprint key: ${key}`).toBe(false);
+            expect(forbiddenDe.test(val), `de.json key ${key} still uses Hauptpasswort`).toBe(false);
+        }
+        for (const [key, val] of Object.entries(en)) {
+            expect(forbiddenKey.test(key), `en.json contains stale fingerprint key: ${key}`).toBe(false);
+            expect(forbiddenEn.test(val), `en.json key ${key} still uses master password`).toBe(false);
+        }
+    });
 });

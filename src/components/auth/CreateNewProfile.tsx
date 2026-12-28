@@ -1,10 +1,10 @@
 // src/components/auth/CreateNewProfile.tsx
 import { useState, useEffect, useRef, FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, ArrowLeft, CheckCircle2, Fingerprint, Lock, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, Fingerprint, Lock, LockOpen, RefreshCw } from 'lucide-react';
 import logo from '../../assets/logo.png';
 import { profileService } from '../../services/profileService';
-import { authService } from '../../services/authService';
+import { authService, buildBiometricPromptStrings } from '../../services/authService';
 import { recoveryService } from '../../services/recoveryService';
 import { ActiveRecoverySessionDto, MnemonicLanguage } from '../../types';
 import { isBackendError, translateError } from '../../utils/errorHelper';
@@ -284,11 +284,11 @@ export function CreateNewProfile({
         setQuickAccessBusy(true);
         setQuickAccessError('');
         try {
-            await authService.enableProfileBiometric(password, createdProfileInfo.folderName, {
-                promptTitle: t('auth.biometricPromptTitle'),
-                promptSubtitle: t('auth.biometricPromptSubtitle'),
-                promptNegative: t('common.cancel'),
-            });
+            await authService.enableProfileBiometric(
+                password,
+                createdProfileInfo.folderName,
+                buildBiometricPromptStrings(t)
+            );
             finishPostCreateQuickAccess();
         } catch (err) {
             if (isBackendError(err) && err.code === 'error.auth.biometricCancelled') {
@@ -334,7 +334,7 @@ export function CreateNewProfile({
             return (
                 <div className="space-y-5 text-center" data-testid="post-create-quick-access">
                     <div className="mx-auto w-14 h-14 rounded-2xl bg-theme-primary/10 text-theme-primary flex items-center justify-center">
-                        <Fingerprint size={28} />
+                        <LockOpen size={28} />
                     </div>
                     <div className="space-y-1.5">
                         <h2 className="text-xl font-black text-theme-secondary">
@@ -362,8 +362,8 @@ export function CreateNewProfile({
                                     onClick={() => void handleEnablePostCreateBiometric()}
                                     className="w-full py-3.5 rounded-2xl gap-2"
                                 >
-                                    <Fingerprint size={18} />
-                                    <span>{t('auth.postCreateEnableFingerprint')}</span>
+                                    <LockOpen size={18} />
+                                    <span>{t('auth.postCreateEnableBiometric')}</span>
                                 </Button>
                             )}
                             <Button

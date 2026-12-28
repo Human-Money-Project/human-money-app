@@ -581,6 +581,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                 elevateSession,
                 accessMode,
                 baseAccessMode,
+                dailyAuthMethod,
                 hasCachedSession,
                 isAuthenticated,
                 profileName,

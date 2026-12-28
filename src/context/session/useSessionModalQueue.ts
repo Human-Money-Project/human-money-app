@@ -1,6 +1,12 @@
 import { MutableRefObject, useCallback, useEffect, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
-import { authService, SessionAccessMode, SessionStatusDto } from '../../services/authService';
+import {
+    authService,
+    buildBiometricPromptStrings,
+    isBiometricFatalFallbackError,
+    SessionAccessMode,
+    SessionStatusDto,
+} from '../../services/authService';
 import { settingsService } from '../../services/settingsService';
 import { isBackendError, stringifyError, translateError } from '../../utils/errorHelper';
 import { logger } from '../../utils/log';
@@ -224,11 +230,10 @@ export function useSessionModalQueue({
                         const isBio = currentPending.credentialKind === 'biometric';
                         try {
                             const status = isBio
-                                ? await authService.unlockSessionWithBiometric(folderArg, {
-                                      promptTitle: t('auth.biometricPromptTitle'),
-                                      promptSubtitle: t('auth.biometricPromptSubtitle'),
-                                      promptNegative: t('common.cancel'),
-                                  })
+                                ? await authService.unlockSessionWithBiometric(
+                                      folderArg,
+                                      buildBiometricPromptStrings(t),
+                                  )
                                 : await authService.unlockSessionWithPin(
                                       credential,
                                       folderArg,
@@ -243,9 +248,7 @@ export function useSessionModalQueue({
                             const shouldSwitch =
                                 code === 'error.auth.pinWipedMaxAttempts' ||
                                 msg.includes('pinWipedMaxAttempts') ||
-                                code === 'error.auth.biometricInvalidated' ||
-                                code === 'error.auth.biometricWipedLockout' ||
-                                code === 'error.auth.biometricUnavailable';
+                                isBiometricFatalFallbackError(err);
                             if (shouldSwitch) {
                                 switchActivePendingToPassword(translateError(err, t));
                             } else {
@@ -320,11 +323,10 @@ export function useSessionModalQueue({
                         let status: Awaited<ReturnType<typeof authService.unlockSessionWithPin>>;
                         try {
                             status = isBio
-                                ? await authService.unlockSessionWithBiometric(folderArg, {
-                                      promptTitle: t('auth.biometricPromptTitle'),
-                                      promptSubtitle: t('auth.biometricPromptSubtitle'),
-                                      promptNegative: t('common.cancel'),
-                                  })
+                                ? await authService.unlockSessionWithBiometric(
+                                      folderArg,
+                                      buildBiometricPromptStrings(t),
+                                  )
                                 : await authService.unlockSessionWithPin(credential, folderArg);
                             if (!isAttemptCurrent()) return;
                         } catch (err) {
@@ -334,9 +336,7 @@ export function useSessionModalQueue({
                             const shouldSwitch =
                                 code === 'error.auth.pinWipedMaxAttempts' ||
                                 msg.includes('pinWipedMaxAttempts') ||
-                                code === 'error.auth.biometricInvalidated' ||
-                                code === 'error.auth.biometricWipedLockout' ||
-                                code === 'error.auth.biometricUnavailable';
+                                isBiometricFatalFallbackError(err);
                             if (shouldSwitch) {
                                 switchActivePendingToPassword(translateError(err, t));
                             } else {

@@ -25,7 +25,7 @@ export const ChangePasswordSection: React.FC<ChangePasswordSectionProps> = ({
     onPinReset,
 }) => {
     const { t } = useTranslation();
-    const { folderName, refreshSessionStatus } = useSession();
+    const { folderName, dailyAuthMethod = 'none', refreshSessionStatus } = useSession();
 
     const [isOpen, setIsOpen] = useState(false);
     const [oldPassword, setOldPassword] = useState('');
@@ -71,8 +71,13 @@ export const ChangePasswordSection: React.FC<ChangePasswordSectionProps> = ({
             );
             await refreshSessionStatus?.();
             if (result.pinWasReset) {
+                const wasBiometric = dailyAuthMethod === 'biometric';
                 onPinReset?.();
-                setSuccessMsg(t('settings.changePasswordSuccessPinReset'));
+                setSuccessMsg(
+                    wasBiometric
+                        ? t('settings.changePasswordSuccessBiometricReset')
+                        : t('settings.changePasswordSuccessPinReset')
+                );
             } else {
                 setSuccessMsg(t('settings.changePasswordSuccess'));
             }
@@ -139,7 +144,11 @@ export const ChangePasswordSection: React.FC<ChangePasswordSectionProps> = ({
                         <AlertBanner variant="warning">
                             <span className="flex items-start gap-2 text-xs" data-testid="change-password-pin-warning">
                                 <AlertTriangle size={15} className="shrink-0 mt-0.5" />
-                                <span>{t('settings.changePasswordPinResetHint')}</span>
+                                <span>
+                                    {dailyAuthMethod === 'biometric'
+                                        ? t('settings.changePasswordBiometricResetHint')
+                                        : t('settings.changePasswordPinResetHint')}
+                                </span>
                             </span>
                         </AlertBanner>
                     )}

@@ -6,7 +6,7 @@ You are an Engineer on **Human Money App**, the Desktop and Mobile wallet host b
 
 - **HuMoCo Mission:** HuMoCo is a neutral, open everyday economic tool empowering people to cooperate directly without central authorities (*"Trust people, verify math"*). People freely create value promises and define their own voucher standards without central planning or fixed exchange rates; good reputation and trust reward ethical behavior.
 - **User / Maintainer chat (Plain German first):** Always reply in **German**, leading with clear everyday explanations before technical identifiers. **Code, comments, skills, docs & commits:** Idiomatic **English** (except localized UI strings and existing German guides).
-- **Pre-Launch Zero-Compat & KISS:** Make clean breaks (*Subtraction before Construction*) across Tauri commands, DTOs, local storage, and backup formats — never retain `#[serde(alias = ...)]` or fallback shims. Choose the simplest direct UX/code solution and delete directly superseded code.
+- **KISS & Marked Test-Phase Compatibility (`>= v0.13.1`):** Choose the simplest direct UX/code solution, delete dead/superseded code, and maintain backwards compatibility for persisted profiles, keystores, and local storage from `v0.13.1` onward during active testing. Mark every temporary compatibility shim with `// TEMP-COMPAT(v0.13.1): remove before v1.0` so all test-phase shims can be removed cleanly before `v1.0`.
 
 ## Core Paradigm & UX Compass
 

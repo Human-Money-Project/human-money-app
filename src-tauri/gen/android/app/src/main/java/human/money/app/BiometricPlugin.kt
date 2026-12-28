@@ -1,6 +1,7 @@
 package human.money.app
 
 import android.app.Activity
+import android.content.Context
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
@@ -41,6 +42,8 @@ class BiometricUnwrapArgs {
     lateinit var title: String
     lateinit var subtitle: String
     lateinit var negativeText: String
+    var priorAttempts: Int = 0
+    var maxAttempts: Int = 5
 }
 
 @InvokeArg
@@ -59,6 +62,35 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
         private const val ERR_CANCELLED = "BIOMETRIC_CANCELLED"
         private const val ERR_INVALIDATED = "BIOMETRIC_INVALIDATED"
         private const val ERR_LOCKOUT = "BIOMETRIC_LOCKOUT"
+
+        private const val PREFS_NAME = "humoco_bio_strikes"
+        private const val PREF_PREFIX = "strikes_"
+    }
+
+    private fun strikesPrefs() = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun getStrikes(alias: String): Int {
+        return try {
+            strikesPrefs().getInt(PREF_PREFIX + alias, 0).coerceAtLeast(0)
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    private fun setStrikes(alias: String, value: Int) {
+        try {
+            strikesPrefs().edit().putInt(PREF_PREFIX + alias, value.coerceAtLeast(0)).commit()
+        } catch (_: Throwable) {
+            // Best-effort persistence
+        }
+    }
+
+    private fun clearStrikes(alias: String) {
+        try {
+            strikesPrefs().edit().remove(PREF_PREFIX + alias).commit()
+        } catch (_: Throwable) {
+            // Best-effort cleanup
+        }
     }
 
     private fun isStrongBiometricAvailable(): Boolean {
@@ -181,12 +213,14 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
         }
 
         val cipher = try {
+            clearStrikes(args.alias)
             val key = generateHardwareKey(args.alias)
             Cipher.getInstance(CIPHER_TRANSFORMATION).apply {
                 init(Cipher.ENCRYPT_MODE, key)
             }
         } catch (ex: Throwable) {
             deleteAliasQuietly(args.alias)
+            clearStrikes(args.alias)
             invoke.reject("KEYGEN_FAILED:${ex.message}")
             return
         }
@@ -202,6 +236,7 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
                         val cryptoCipher = result.cryptoObject?.cipher
                         if (cryptoCipher == null) {
                             deleteAliasQuietly(args.alias)
+                            clearStrikes(args.alias)
                             invoke.reject("MISSING_CIPHER")
                             return
                         }
@@ -216,6 +251,7 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
                             invoke.resolve(out)
                         } catch (ex: Throwable) {
                             deleteAliasQuietly(args.alias)
+                            clearStrikes(args.alias)
                             invoke.reject("ENCRYPT_FAILED:${ex.message}")
                         } finally {
                             plainBytes?.let { Arrays.fill(it, 0.toByte()) }
@@ -224,6 +260,7 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
 
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                         deleteAliasQuietly(args.alias)
+                        clearStrikes(args.alias)
                         invoke.reject(mapAuthError(errorCode))
                     }
                 }
@@ -232,6 +269,7 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
                 prompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
             } catch (ex: Throwable) {
                 deleteAliasQuietly(args.alias)
+                clearStrikes(args.alias)
                 invoke.reject("PROMPT_FAILED:${ex.message}")
             }
         }
@@ -252,9 +290,19 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
 
+        val maxAttempts = if (args.maxAttempts > 0) args.maxAttempts else 5
+        val baseTotal = maxOf(args.priorAttempts.coerceAtLeast(0), getStrikes(args.alias))
+        if (baseTotal >= maxAttempts) {
+            deleteAliasQuietly(args.alias)
+            clearStrikes(args.alias)
+            invoke.reject(ERR_LOCKOUT)
+            return
+        }
+
         val cipher = try {
             val key = loadHardwareKey(args.alias)
             if (key == null) {
+                clearStrikes(args.alias)
                 invoke.reject(ERR_INVALIDATED)
                 return
             }
@@ -264,6 +312,7 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
             }
         } catch (_: KeyPermanentlyInvalidatedException) {
             deleteAliasQuietly(args.alias)
+            clearStrikes(args.alias)
             invoke.reject(ERR_INVALIDATED)
             return
         } catch (ex: Throwable) {
@@ -281,11 +330,36 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
         val promptInfo = buildPromptInfo(args.title, args.subtitle, args.negativeText)
         activity.runOnUiThread {
             val executor = ContextCompat.getMainExecutor(activity)
-            val prompt = BiometricPrompt(
+            var settled = false
+            var countedInThisPrompt = false
+            var currentTotal = baseTotal
+            lateinit var promptRef: BiometricPrompt
+            promptRef = BiometricPrompt(
                 fragmentActivity,
                 executor,
                 object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationFailed() {
+                        if (settled || countedInThisPrompt) return
+                        countedInThisPrompt = true
+                        currentTotal = baseTotal + 1
+                        setStrikes(args.alias, currentTotal)
+                        if (currentTotal >= maxAttempts) {
+                            settled = true
+                            deleteAliasQuietly(args.alias)
+                            clearStrikes(args.alias)
+                            try {
+                                promptRef.cancelAuthentication()
+                            } catch (_: Throwable) {
+                                // Best-effort cancel
+                            }
+                            invoke.reject(ERR_LOCKOUT)
+                        }
+                    }
+
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        if (settled) return
+                        settled = true
+                        clearStrikes(args.alias)
                         val cryptoCipher = result.cryptoObject?.cipher
                         if (cryptoCipher == null) {
                             invoke.reject("MISSING_CIPHER")
@@ -299,6 +373,7 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
                             invoke.resolve(out)
                         } catch (_: KeyPermanentlyInvalidatedException) {
                             deleteAliasQuietly(args.alias)
+                            clearStrikes(args.alias)
                             invoke.reject(ERR_INVALIDATED)
                         } catch (ex: Throwable) {
                             invoke.reject("DECRYPT_FAILED:${ex.message}")
@@ -308,19 +383,41 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
                     }
 
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        if (settled) return
+                        settled = true
                         val mapped = mapAuthError(errorCode)
                         if (mapped == ERR_LOCKOUT) {
                             deleteAliasQuietly(args.alias)
+                            clearStrikes(args.alias)
+                            invoke.reject(ERR_LOCKOUT)
+                        } else if (mapped == ERR_CANCELLED) {
+                            val reported = if (countedInThisPrompt) currentTotal else 0
+                            invoke.reject("$ERR_CANCELLED:$reported")
+                        } else {
+                            invoke.reject(mapped)
                         }
-                        invoke.reject(mapped)
                     }
                 }
             )
             try {
-                prompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
+                promptRef.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
             } catch (ex: Throwable) {
-                invoke.reject("PROMPT_FAILED:${ex.message}")
+                if (!settled) {
+                    settled = true
+                    invoke.reject("PROMPT_FAILED:${ex.message}")
+                }
             }
+        }
+    }
+
+    @Command
+    fun resetAttempts(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(BiometricWipeArgs::class.java)
+            clearStrikes(args.alias)
+            invoke.resolve()
+        } catch (ex: Throwable) {
+            invoke.reject("RESET_FAILED:${ex.message}")
         }
     }
 
@@ -329,6 +426,7 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
         try {
             val args = invoke.parseArgs(BiometricWipeArgs::class.java)
             deleteAliasQuietly(args.alias)
+            clearStrikes(args.alias)
             invoke.resolve()
         } catch (ex: Throwable) {
             invoke.reject("WIPE_FAILED:${ex.message}")

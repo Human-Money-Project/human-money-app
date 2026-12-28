@@ -1,6 +1,11 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { authService, ProfilePinStatusDto } from '../../services/authService';
+import {
+    authService,
+    buildBiometricPromptStrings,
+    isBiometricFatalFallbackError,
+    ProfilePinStatusDto,
+} from '../../services/authService';
 import { recoveryService } from '../../services/recoveryService';
 import { profileService } from '../../services/profileService';
 import { ActiveRecoverySessionDto, ProfileInfo } from '../../types';
@@ -27,6 +32,8 @@ export function useLoginFlow({
 
     const [profiles, setProfiles] = useState<ProfileInfo[]>([]);
     const [selectedProfile, setSelectedProfile] = useState<string>('');
+    const selectedProfileRef = useRef(selectedProfile);
+    selectedProfileRef.current = selectedProfile;
     const [password, setPassword] = useState('');
     const [pinStatus, setPinStatus] = useState<ProfilePinStatusDto | null>(null);
     const [authMethod, setAuthMethod] = useState<'pin' | 'biometric' | 'password'>('password');
@@ -131,7 +138,11 @@ export function useLoginFlow({
                 if (!active) return;
                 if (dto && dto.enabled) {
                     setPinStatus(dto);
-                    setAuthMethod(dto.method === 'biometric' ? 'biometric' : 'pin');
+                    if (dto.passwordCheckDue) {
+                        setAuthMethod('password');
+                    } else {
+                        setAuthMethod(dto.method === 'biometric' ? 'biometric' : 'pin');
+                    }
                 } else {
                     setPinStatus(dto ?? null);
                     setAuthMethod('password');
@@ -265,9 +276,7 @@ export function useLoginFlow({
                 folderName: profileToLogin,
                 cleanupOnLogin: true,
                 localInstanceId,
-                promptTitle: t('auth.biometricPromptTitle'),
-                promptSubtitle: t('auth.biometricPromptSubtitle'),
-                promptNegative: t('common.cancel'),
+                ...buildBiometricPromptStrings(t),
             });
             const loggedInProfile = profiles.find((p) => p.folderName === profileToLogin);
             if (loggedInProfile) {
@@ -275,11 +284,7 @@ export function useLoginFlow({
             }
         } catch (e) {
             const code = isBackendError(e) ? e.code : '';
-            if (
-                code === 'error.auth.biometricInvalidated' ||
-                code === 'error.auth.biometricWipedLockout' ||
-                code === 'error.auth.biometricUnavailable'
-            ) {
+            if (isBiometricFatalFallbackError(e)) {
                 setPinStatus((prev) =>
                     prev ? { ...prev, enabled: false, method: 'none' } : null
                 );
@@ -288,6 +293,14 @@ export function useLoginFlow({
                 passwordInputRef.current?.focus();
             } else if (code === 'error.auth.biometricCancelled') {
                 setFeedback('', null);
+                // Refresh strike count immediately so remainingAttempts stays honest after failed scans
+                Promise.resolve(authService.getProfilePinStatus?.(profileToLogin))
+                    .then((dto) => {
+                        if (dto && selectedProfileRef.current === profileToLogin) {
+                            setPinStatus(dto);
+                        }
+                    })
+                    .catch(() => {});
             } else {
                 handleSharedLoginError(e);
             }

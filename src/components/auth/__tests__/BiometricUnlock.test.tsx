@@ -39,7 +39,7 @@ describe('Biometric unlock UI flows', () => {
         resetBackgroundLogoutGuardForTest();
     });
 
-    it('SessionLockScreen unlocks with fingerprint and falls back to password when invalidated', async () => {
+    it('SessionLockScreen unlocks with biometrics and falls back to password when invalidated', async () => {
         const onUnlocked = vi.fn();
         const onLogout = vi.fn();
 
@@ -89,7 +89,7 @@ describe('Biometric unlock UI flows', () => {
         expect(screen.queryByTestId('session-lock-biometric-btn')).not.toBeInTheDocument();
     });
 
-    it('AuthModal renders fingerprint confirmation and password fallback link', () => {
+    it('AuthModal renders generic biometric unlock button and password fallback link', () => {
         const onConfirm = vi.fn();
         const onSwitchToPassword = vi.fn();
         render(
@@ -101,6 +101,9 @@ describe('Biometric unlock UI flows', () => {
                 onCancel={vi.fn()}
                 onSwitchToPassword={onSwitchToPassword}
             />
+        );
+        expect(screen.getByTestId('auth-modal-biometric-btn')).toHaveTextContent(
+            'auth.unlockWithBiometric'
         );
         fireEvent.click(screen.getByTestId('auth-modal-biometric-btn'));
         expect(onConfirm).toHaveBeenCalledWith('__biometric__');

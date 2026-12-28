@@ -30,11 +30,23 @@ vi.mock('../../../context/NavigationContext', () => ({
 const mockNotifyLogout = vi.fn();
 const mockLockSession = vi.fn();
 const mockProtectAction = vi.fn().mockResolvedValue(undefined);
-let mockSessionState = {
+let mockSessionState: {
+    isAuthenticated: boolean;
+    hasCachedSession: boolean;
+    sessionTimeoutSeconds: number | null;
+    profileName: string;
+    accessMode?: 'full' | 'dailyPay';
+    dailyAuthMethod?: 'none' | 'pin' | 'biometric';
+    notifyLogout: typeof mockNotifyLogout;
+    protectAction: typeof mockProtectAction;
+    lockSession: typeof mockLockSession;
+} = {
     isAuthenticated: true,
     hasCachedSession: true,
-    sessionTimeoutSeconds: 300 as number | null,
+    sessionTimeoutSeconds: 300,
     profileName: 'Alice',
+    accessMode: 'full',
+    dailyAuthMethod: 'none',
     notifyLogout: mockNotifyLogout,
     protectAction: mockProtectAction,
     lockSession: mockLockSession,
@@ -63,6 +75,8 @@ describe('Sidebar Component', () => {
             hasCachedSession: true,
             sessionTimeoutSeconds: 300,
             profileName: 'Alice',
+            accessMode: 'full',
+            dailyAuthMethod: 'none',
             notifyLogout: mockNotifyLogout,
             protectAction: mockProtectAction,
             lockSession: mockLockSession,
@@ -258,6 +272,35 @@ describe('Sidebar Component', () => {
         fireEvent.click(screen.getByTestId('sidebar-bug-report-button'));
         expect(mockNavigate).toHaveBeenCalledWith({ view: 'bug_report' });
         expect(mockSetSidebarOpen).toHaveBeenCalledTimes(2);
+    });
+
+    it('renders Option-A Everyday mode badge plus active Biometrics or PIN badge in dailyPay mode', () => {
+        mockSessionState = {
+            ...mockSessionState,
+            isAuthenticated: true,
+            accessMode: 'dailyPay',
+            dailyAuthMethod: 'biometric',
+            sessionTimeoutSeconds: 300,
+        };
+        const { rerender } = render(<Sidebar openClaimsCount={0} />);
+        expect(screen.getByTestId('sidebar-access-mode-badge')).toHaveTextContent(
+            'auth.everydayModeBadge'
+        );
+        expect(screen.getByTestId('sidebar-access-method-badge')).toHaveTextContent(
+            'auth.biometricBadge'
+        );
+
+        mockSessionState = {
+            ...mockSessionState,
+            dailyAuthMethod: 'pin',
+        };
+        rerender(<Sidebar openClaimsCount={0} />);
+        expect(screen.getByTestId('sidebar-access-mode-badge')).toHaveTextContent(
+            'auth.everydayModeBadge'
+        );
+        expect(screen.getByTestId('sidebar-access-method-badge')).toHaveTextContent(
+            'auth.pinBadge'
+        );
     });
 
     it('renders single-line middle-truncated DID in sidebar and UiModeToggle in footer', async () => {

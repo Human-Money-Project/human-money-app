@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ProfileInfo } from "../types";
 import { withBackgroundLogoutSuppressed } from "../utils/backgroundLogoutGuard";
+import { isBackendError } from "../utils/errorHelper";
 
 export type SessionAccessMode = 'full' | 'dailyPay';
 export type PinScope = 'dailyPay';
@@ -35,6 +36,33 @@ export interface ProfilePinStatusDto {
     failedAttempts: number;
     maxAttempts: number;
     remainingAttempts: number;
+    passwordCheckDue?: boolean;
+}
+
+/**
+ * Single source of truth for localized Android BiometricPrompt strings.
+ */
+export function buildBiometricPromptStrings(
+    t: (key: string) => string,
+): BiometricPromptStrings {
+    return {
+        promptTitle: t('auth.biometricPromptTitle'),
+        promptSubtitle: t('auth.biometricPromptSubtitle'),
+        promptNegative: t('common.cancel'),
+    };
+}
+
+/**
+ * Single source of truth for biometric errors that require switching back to
+ * the profile password (system change, strike lockout, or hardware unavailable).
+ */
+export function isBiometricFatalFallbackError(err: unknown): boolean {
+    if (!isBackendError(err)) return false;
+    return (
+        err.code === 'error.auth.biometricInvalidated' ||
+        err.code === 'error.auth.biometricWipedLockout' ||
+        err.code === 'error.auth.biometricUnavailable'
+    );
 }
 
 export interface LoginArgs {
