@@ -127,8 +127,6 @@ export const BugReportView: React.FC<BugReportViewProps> = ({ onBack }) => {
 
     return (
         <PageLayout
-            title={t('common.bugReportTitle')}
-            description={t('common.bugReportDescription')}
             onBack={onBack}
         >
             <div className="max-w-4xl mx-auto space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500 pb-10">

@@ -275,20 +275,16 @@ export function SettingsView({ onBack }: SettingsViewProps) {
 
     return (
         <PageLayout
-            title={t('settings.systemPreferencesTitle')}
-            description={t('settings.systemPreferencesDescription')}
             onBack={onBack}
-        >
-            <div className="max-w-4xl mx-auto space-y-6">
-                {error && <AlertBanner variant="error">{error}</AlertBanner>}
-                {devFeedback && <AlertBanner variant="success">{devFeedback}</AlertBanner>}
-
-                <div
-                    id="settings-view-section"
-                    className="px-4 py-3 rounded-2xl bg-white border border-theme-subtle shadow-sm"
-                >
+            actions={
+                <div id="settings-view-section">
                     <UiModeToggle variant="bar" />
                 </div>
+            }
+        >
+            <div className="max-w-4xl mx-auto space-y-5">
+                {error && <AlertBanner variant="error">{error}</AlertBanner>}
+                {devFeedback && <AlertBanner variant="success">{devFeedback}</AlertBanner>}
 
                 <div>
                     <SegmentedTabs<SettingsActiveTab>

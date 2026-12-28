@@ -44,6 +44,7 @@ vi.mock("../../../services/postService", () => ({
             errors: [],
         }),
         sendThreadReplyViaPost: vi.fn(),
+        startMessageThreadViaPost: vi.fn(),
         markMessageThreadRead: vi.fn().mockResolvedValue(undefined),
         dismissMessageThread: vi.fn().mockResolvedValue(undefined),
         dismissPendingPostItem: vi.fn().mockResolvedValue(undefined),
@@ -347,5 +348,108 @@ describe("MessagesView", () => {
             expect(postService.markMessageThreadRead).toHaveBeenCalledWith("thr_ad_1", undefined);
         });
         mockHasCachedSession = false;
+    });
+
+    it("opens contact picker from header new-message button and shows empty state linking to address book when no contacts exist", async () => {
+        vi.mocked(postService.getPostInboxSummary).mockResolvedValue(makeInbox([]));
+        vi.mocked(contactService.getContacts).mockResolvedValue([]);
+
+        render(<MessagesView />);
+        const newBtn = await screen.findByTestId("messages-new-btn");
+        expect(newBtn).toHaveAttribute("aria-label", "Neue Nachricht");
+        fireEvent.click(newBtn);
+
+        const emptyState = await screen.findByTestId("messages-contact-picker-empty");
+        expect(emptyState).toBeInTheDocument();
+        fireEvent.click(within(emptyState).getByRole("button"));
+        expect(mockNavigate).toHaveBeenCalledWith({ view: "address_book" });
+    });
+
+    it("disables contacts without eligible online postbox, expands existing direct thread, and opens ComposeMessageModal for a new contact thread", async () => {
+        const offlineContact = {
+            did: "did:key:z6MkOffline",
+            profile: { id: "did:key:z6MkOffline", firstName: "Otto", lastName: "Offline" },
+            tags: [],
+            addedAt: "2026-01-01T00:00:00.000Z",
+            syncs: [{ readUrl: "https://sync.example/r-off", writeUrl: "https://sync.example/w-off", dropPub: "pub_off", status: "revoked" as const }],
+        };
+        const existingContact = {
+            did: "did:key:z6MkBob",
+            profile: { id: "did:key:z6MkBob", firstName: "Bob", lastName: "Existing" },
+            tags: [],
+            addedAt: "2026-01-01T00:00:00.000Z",
+            syncs: [{ readUrl: "https://sync.example/r-bob", writeUrl: "https://sync.example/w-bob", dropPub: "pub_bob" }],
+        };
+        const newContact = {
+            did: "did:key:z6MkClara",
+            profile: { id: "did:key:z6MkClara", firstName: "Clara", lastName: "New" },
+            tags: [],
+            addedAt: "2026-01-01T00:00:00.000Z",
+            syncs: [{ readUrl: "https://sync.example/r-clara", writeUrl: "https://sync.example/w-clara", dropPub: "pub_clara" }],
+        };
+
+        vi.mocked(postService.getPostInboxSummary).mockResolvedValue(makeInbox([directThread]));
+        vi.mocked(contactService.getContacts).mockResolvedValue([
+            offlineContact,
+            existingContact,
+            newContact,
+        ]);
+        const createdThread: FrontendMessageThread = {
+            threadId: "thr_direct_clara",
+            counterpartyDid: newContact.did,
+            counterpartyName: "Clara New",
+            context: { kind: "direct" },
+            messages: [{ msgId: "m-clara-1", sender: "me", text: "Hallo Clara", createdAt: 3000 }],
+            createdAt: 3000,
+            updatedAt: 3000,
+            unread: false,
+            replySyncs: newContact.syncs,
+            isContact: true,
+        };
+        vi.mocked(postService.startMessageThreadViaPost).mockImplementation(async () => {
+            vi.mocked(postService.getPostInboxSummary).mockResolvedValue(
+                makeInbox([createdThread, directThread])
+            );
+            return createdThread;
+        });
+
+        render(<MessagesView />);
+        const newBtn = await screen.findByTestId("messages-new-btn");
+        fireEvent.click(newBtn);
+
+        const offlineBtn = await screen.findByTestId(`messages-picker-contact-${offlineContact.did}`);
+        expect(offlineBtn).toBeDisabled();
+        expect(offlineBtn).toHaveTextContent("Kein Online-Postfach hinterlegt");
+
+        // Selecting Bob jumps directly to the existing direct thread without calling startMessageThreadViaPost
+        fireEvent.click(screen.getByTestId(`messages-picker-contact-${existingContact.did}`));
+        await waitFor(() => {
+            expect(screen.queryByTestId("messages-contact-picker")).not.toBeInTheDocument();
+        });
+        expect(screen.getByTestId(`message-input-${directThread.threadId}`)).toBeInTheDocument();
+        expect(postService.startMessageThreadViaPost).not.toHaveBeenCalled();
+
+        // Selecting Clara opens ComposeMessageModal and sends a new direct thread
+        fireEvent.click(newBtn);
+        fireEvent.click(await screen.findByTestId(`messages-picker-contact-${newContact.did}`));
+        const dialog = await screen.findByRole("dialog");
+        const textarea = within(dialog).getByTestId("compose-message-input");
+        fireEvent.change(textarea, { target: { value: "Hallo Clara" } });
+        fireEvent.click(within(dialog).getByRole("button", { name: /Senden|Send/i }));
+
+        await waitFor(() => {
+            expect(postService.startMessageThreadViaPost).toHaveBeenCalledWith(
+                newContact.did,
+                { kind: "direct" },
+                "Hallo Clara",
+                newContact.syncs,
+                undefined
+            );
+        });
+        expect(screen.getByTestId(`message-thread-${createdThread.threadId}`)).toBeInTheDocument();
+        expect(screen.getByTestId("messages-async-banner")).toHaveAttribute(
+            "title",
+            expect.stringMatching(/Echtzeit-Chat|real-time|messages\.asyncBanner/i)
+        );
     });
 });

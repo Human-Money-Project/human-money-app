@@ -57,14 +57,15 @@ describe('UI Mode Primitives', () => {
         expect(screen.getByTestId('mode-reader')).toHaveTextContent('simple:false');
         expect(screen.getByTestId('ui-mode-bar-simple')).toHaveAttribute('aria-pressed', 'true');
         expect(screen.getByTestId('ui-mode-bar-expert')).toHaveAttribute('aria-pressed', 'false');
-        const simpleBarDesc = screen.getByTestId('ui-mode-bar-desc').textContent;
-        expect(simpleBarDesc).toMatch(/everyday essentials|das Wesentliche|common\.uiModeSimpleDesc/i);
+        expect(screen.queryByTestId('ui-mode-bar-desc')).not.toBeInTheDocument();
+        expect(screen.getByTestId('ui-mode-bar-simple').getAttribute('title')).toMatch(/.+:.+/);
+        expect(screen.getByTestId('ui-mode-bar-expert').getAttribute('title')).toMatch(/.+:.+/);
 
         fireEvent.click(screen.getByTestId('ui-mode-bar-expert'));
         expect(screen.getByTestId('mode-reader')).toHaveTextContent('expert:true');
         expect(screen.getByTestId('ui-mode-bar-expert')).toHaveAttribute('aria-pressed', 'true');
         expect(screen.getByTestId('ui-mode-bar-simple')).toHaveAttribute('aria-pressed', 'false');
-        expect(screen.getByTestId('ui-mode-bar-desc').textContent).toMatch(/technical details|alle technischen|common\.uiModeExpertDesc/i);
+        expect(screen.queryByTestId('ui-mode-bar-desc')).not.toBeInTheDocument();
         expect(localStorage.length).toBe(0);
     });
 

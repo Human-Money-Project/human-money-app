@@ -319,8 +319,8 @@ describe('MarketplaceView Component', () => {
       expect(invoke).toHaveBeenCalledWith('get_market_view', {});
     });
 
-    // Check header
-    expect(screen.getByRole('heading', { level: 1, name: /Marktplatz|Marketplace/i })).toBeInTheDocument();
+    // Check compact header omits duplicate heading
+    expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
 
     // Check segmented tabs
     expect(screen.getByRole('tab', { name: /Pinnwand|Board/i })).toBeInTheDocument();
@@ -545,7 +545,7 @@ describe('MarketplaceView Component', () => {
     render(<MarketplaceView onBack={handleBack} />);
 
     await waitFor(() => {
-      expect(screen.getByRole('heading', { level: 1, name: /Marktplatz|Marketplace/i })).toBeInTheDocument();
+      expect(screen.getByRole('tab', { name: /Pinnwand|Board/i })).toBeInTheDocument();
     });
 
     const backBtn = screen.getByRole('button', { name: /Back|Zurück/i });
@@ -559,7 +559,7 @@ describe('MarketplaceView Component', () => {
     render(<MarketplaceView />);
 
     await waitFor(() => {
-      expect(screen.getByRole('heading', { level: 1, name: /Marktplatz|Marketplace/i })).toBeInTheDocument();
+      expect(screen.getByRole('tab', { name: /Pinnwand|Board/i })).toBeInTheDocument();
     });
 
     const backBtn = screen.getByRole('button', { name: /Back|Zurück/i });
@@ -622,7 +622,7 @@ describe('MarketplaceView Component', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByRole('heading', { level: 1, name: /Marktplatz|Marketplace/i })).toBeInTheDocument();
+      expect(screen.getByRole('tab', { name: /Pinnwand|Board/i })).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByTestId('page-header-more-actions'));
@@ -695,7 +695,7 @@ describe('MarketplaceView Component', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByRole('heading', { level: 1, name: /Marktplatz|Marketplace/i })).toBeInTheDocument();
+      expect(screen.getByRole('tab', { name: /Pinnwand|Board/i })).toBeInTheDocument();
     });
 
     // Options panel is initially closed and secondary buttons stay inside the header more menu
@@ -1288,6 +1288,7 @@ describe('MarketplaceView Component', () => {
     fireEvent.click(bobAdCard);
     const bobAdDialog = screen.getByRole('dialog');
     fireEvent.click(within(bobAdDialog).getByTestId('ad-detail-owner-btn'));
+    fireEvent.click(await screen.findByTestId('page-header-more-actions'));
     const blockBtn = await screen.findByTestId('market-person-mute-btn');
     fireEvent.click(blockBtn);
 

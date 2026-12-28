@@ -209,7 +209,6 @@ export function ConflictListView({ onBack, onViewConflict }: ConflictListViewPro
 
     return (
         <PageLayout
-            title={t('conflict.title')}
             onBack={onBack}
             maxWidth="4xl"
             actions={

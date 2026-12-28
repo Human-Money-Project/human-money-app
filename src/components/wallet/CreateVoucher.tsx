@@ -240,9 +240,7 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
     }
 
     return (
-        <PageLayout 
-            title={t('voucher.create')} 
-            description={t('voucher.create.description')} 
+        <PageLayout
             onBack={onCancel}
         >
             <div className="max-w-5xl mx-auto space-y-8 pb-20">

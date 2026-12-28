@@ -120,9 +120,7 @@ export function SendView({
     const syncAlertSummary = evaluateWalletSyncAlert(flow.appConfig?.lifecycle, t);
 
     return (
-        <PageLayout 
-            title={t('transfer.title')} 
-            description={t('transfer.description')} 
+        <PageLayout
             onBack={flow.goBack}
         >
             <div className="max-w-xl mx-auto space-y-5 pb-16">

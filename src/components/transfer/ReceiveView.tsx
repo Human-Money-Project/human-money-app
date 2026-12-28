@@ -58,12 +58,6 @@ export function ReceiveView({ onBack, onReceiveSuccess, droppedFile, onFinishLau
 
     return (
         <PageLayout
-            title={t('transfer.receiveTitle')}
-            description={
-                activeTab === 'request'
-                    ? t('transfer.myCodeDesc')
-                    : t('transfer.receiveImportDesc')
-            }
             onBack={flow.handleBack}
         >
             <div className="max-w-3xl mx-auto space-y-6">

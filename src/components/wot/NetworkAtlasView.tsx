@@ -925,11 +925,6 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
 
     return (
         <PageLayout
-            title={t('wotAtlas.title', 'Netzwerk-Atlas')}
-            description={t(
-                'wotAtlas.description',
-                'Dein lokales Vertrauensnetz — ruhig erkunden, niemand Fremdes wird offengelegt.',
-            )}
             onBack={onBack}
             maxWidth="6xl"
             actions={

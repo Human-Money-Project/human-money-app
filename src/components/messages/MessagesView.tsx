@@ -1,7 +1,7 @@
 // src/components/messages/MessagesView.tsx
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Info, MessageSquare, RefreshCw, X } from "lucide-react";
+import { Info, MessageSquare, MessageSquarePlus, RefreshCw, X } from "lucide-react";
 import {
     Contact,
     FrontendMarketSnapshot,
@@ -20,11 +20,22 @@ import { translateError } from "../../utils/errorHelper";
 import { logger } from "../../utils/log";
 import { isExactSameUserId } from "../../utils/userIdHelper";
 import { buildPaymentRequestUri } from "../../utils/humocoUri";
+import { getEligibleContactPostSyncs, hasContactPostSync } from "../../utils/syncCapability";
 import ContactDialog from "../contacts/ContactDialog";
 import { Button } from "../ui/Button";
+import { ModalShell } from "../ui/ModalShell";
 import { PageLayout } from "../ui/PageLayout";
 import { PageEmptyState, PageLoadingState } from "../ui/PageState";
+import { ComposeMessageModal } from "./ComposeMessageModal";
 import { MessageThreadCard } from "./MessageThreadCard";
+
+function formatContactDisplayName(contact: Contact): string {
+    const fullName = [contact.profile?.firstName, contact.profile?.lastName]
+        .filter(Boolean)
+        .join(" ")
+        .trim();
+    return fullName || contact.profile?.organization || contact.did;
+}
 
 export type MessagesCategoryFilter = "all" | "marketplace" | "contacts";
 
@@ -70,6 +81,9 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
         pictureUrl?: string | null;
         replySyncs?: FrontendMessageThread["replySyncs"];
     } | null>(null);
+    const [isNewMessagePickerOpen, setIsNewMessagePickerOpen] = useState(false);
+    const [newMessageSearch, setNewMessageSearch] = useState("");
+    const [composeContact, setComposeContact] = useState<Contact | null>(null);
 
     const mountedRef = useRef(true);
     const loadSeqRef = useRef(0);
@@ -344,12 +358,66 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
         return myProfile?.ads?.find((a) => a.id === adIdFilter)?.title || null;
     }, [adIdFilter, allThreads, myProfile]);
 
+    const sortedPickerContacts = useMemo(() => {
+        const query = newMessageSearch.trim().toLowerCase();
+        return [...contacts]
+            .filter((contact) => {
+                if (!query) return true;
+                return (
+                    formatContactDisplayName(contact).toLowerCase().includes(query) ||
+                    contact.did.toLowerCase().includes(query)
+                );
+            })
+            .sort((a, b) => {
+                const aReach = hasContactPostSync(a) ? 0 : 1;
+                const bReach = hasContactPostSync(b) ? 0 : 1;
+                if (aReach !== bReach) return aReach - bReach;
+                return formatContactDisplayName(a).localeCompare(formatContactDisplayName(b));
+            });
+    }, [contacts, newMessageSearch]);
+
+    const handleSelectContactForMessage = useCallback(
+        (contact: Contact) => {
+            if (!hasContactPostSync(contact)) return;
+            setIsNewMessagePickerOpen(false);
+            setNewMessageSearch("");
+            const existing = allThreads.find(
+                (thread) =>
+                    thread.context.kind === "direct" &&
+                    (thread.counterpartyDid === contact.did ||
+                        isExactSameUserId(thread.counterpartyDid, contact.did))
+            );
+            if (existing) {
+                setCategoryFilter("all");
+                setAdIdFilter(null);
+                setExpandedThreadIds((prev) => {
+                    const next = new Set(prev);
+                    next.add(existing.threadId);
+                    return next;
+                });
+                if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+                    window.requestAnimationFrame(() => {
+                        const el = document.querySelector(`[data-testid="message-thread-${existing.threadId}"]`);
+                        if (el && typeof el.scrollIntoView === "function") {
+                            el.scrollIntoView({ behavior: "smooth", block: "center" });
+                        }
+                    });
+                }
+                return;
+            }
+            setComposeContact(contact);
+        },
+        [allThreads]
+    );
+
+    const asyncBannerText = t(
+        "messages.asyncBanner",
+        "Asynchrone Kurznachrichten über Online-Postfächer — Zustellung beim nächsten Abgleich, kein Echtzeit-Chat."
+    );
+
     if (isLoading) {
         return (
-            <PageLayout
-                title={t("messages.title", "Nachrichten")}
-                onBack={onBack || goBack}
-            >
+            <PageLayout onBack={onBack || goBack}>
                 <PageLoadingState message={t("common.loading", "Laden...")} />
             </PageLayout>
         );
@@ -357,35 +425,49 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
 
     return (
         <PageLayout
-            title={t("messages.title", "Nachrichten")}
             onBack={onBack || goBack}
             actions={
-                <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={handleSyncNow}
-                    disabled={isSyncing}
-                    data-testid="messages-sync-btn"
-                    className="gap-1.5"
-                >
-                    <RefreshCw size={14} className={isSyncing ? "animate-spin" : ""} />
-                    <span>{t("common.refreshBtn", "Aktualisieren")}</span>
-                </Button>
+                <div className="flex items-center gap-1.5 sm:gap-2">
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={handleSyncNow}
+                        disabled={isSyncing}
+                        data-testid="messages-sync-btn"
+                        title={t("common.refreshBtn", "Aktualisieren")}
+                        aria-label={t("common.refreshBtn", "Aktualisieren")}
+                        className="gap-1.5"
+                    >
+                        <RefreshCw size={14} className={isSyncing ? "animate-spin" : ""} />
+                        <span className="hidden sm:inline">{t("common.refreshBtn", "Aktualisieren")}</span>
+                    </Button>
+                    <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                            setNewMessageSearch("");
+                            setIsNewMessagePickerOpen(true);
+                        }}
+                        data-testid="messages-new-btn"
+                        title={t("messages.newMessageBtn", "Neue Nachricht")}
+                        aria-label={t("messages.newMessageBtn", "Neue Nachricht")}
+                        className="gap-1.5"
+                    >
+                        <MessageSquarePlus size={15} />
+                        <span className="hidden sm:inline">{t("messages.newMessageBtn", "Neue Nachricht")}</span>
+                    </Button>
+                </div>
             }
         >
-            <div className="space-y-4">
-                {/* Quiet 1-line async info banner */}
+            <div className="space-y-3">
+                {/* Quiet compact 1-line async info banner */}
                 <div
                     data-testid="messages-async-banner"
-                    className="px-3.5 py-2 rounded-xl bg-bg-app border border-theme-subtle text-xs text-theme-light flex items-center gap-2"
+                    title={asyncBannerText}
+                    className="px-2.5 py-1 rounded-lg bg-bg-app border border-theme-subtle text-[11px] leading-tight text-theme-light flex items-center gap-1.5"
                 >
-                    <Info size={14} className="text-theme-primary shrink-0" />
-                    <span>
-                        {t(
-                            "messages.asyncBanner",
-                            "Asynchrone Kurznachrichten über Online-Postfächer — Zustellung beim nächsten Abgleich, kein Echtzeit-Chat."
-                        )}
-                    </span>
+                    <Info size={12} className="text-theme-primary shrink-0" />
+                    <span className="truncate">{asyncBannerText}</span>
                 </div>
 
                 {error && (
@@ -663,6 +745,125 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                     />
                 );
             })()}
+
+            <ModalShell
+                isOpen={isNewMessagePickerOpen}
+                onClose={() => {
+                    setIsNewMessagePickerOpen(false);
+                    setNewMessageSearch("");
+                }}
+                title={t("messages.newMessageBtn", "Neue Nachricht")}
+                maxWidth="md"
+            >
+                <div className="space-y-3" data-testid="messages-contact-picker">
+                    {contacts.length > 8 && (
+                        <input
+                            type="search"
+                            value={newMessageSearch}
+                            onChange={(e) => setNewMessageSearch(e.target.value)}
+                            placeholder={t("contacts.searchPlaceholder", "Kontakt suchen…")}
+                            data-testid="messages-contact-picker-search"
+                            className="w-full px-3 py-2 rounded-xl border border-theme-subtle bg-bg-app text-xs text-theme-primary outline-none focus:border-theme-primary"
+                        />
+                    )}
+                    {contacts.length === 0 ? (
+                        <div className="text-center py-6 space-y-3" data-testid="messages-contact-picker-empty">
+                            <p className="text-xs text-theme-light">
+                                {t(
+                                    "messages.noContactsYet",
+                                    "Noch keine Kontakte vorhanden. Füge zuerst jemanden hinzu, um eine Nachricht zu schreiben."
+                                )}
+                            </p>
+                            <Button
+                                size="sm"
+                                variant="primary"
+                                onClick={() => {
+                                    setIsNewMessagePickerOpen(false);
+                                    navigate({ view: "address_book" });
+                                }}
+                            >
+                                {t("contacts.addressBook", "Kontakte & Vertrauen")}
+                            </Button>
+                        </div>
+                    ) : sortedPickerContacts.length === 0 ? (
+                        <p className="text-xs text-theme-light text-center py-4">
+                            {t("contacts.noSearchResults", "Keine passenden Kontakte gefunden.")}
+                        </p>
+                    ) : (
+                        <div className="space-y-1.5 max-h-72 overflow-y-auto">
+                            {sortedPickerContacts.map((contact) => {
+                                const reachable = hasContactPostSync(contact);
+                                const name = formatContactDisplayName(contact);
+                                return (
+                                    <button
+                                        key={contact.did}
+                                        type="button"
+                                        disabled={!reachable}
+                                        onClick={() => handleSelectContactForMessage(contact)}
+                                        data-testid={`messages-picker-contact-${contact.did}`}
+                                        className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-left transition-colors ${
+                                            reachable
+                                                ? "border-theme-subtle bg-white hover:border-theme-primary/40 hover:bg-theme-primary/5 cursor-pointer"
+                                                : "border-theme-subtle/60 bg-bg-app/60 text-theme-light opacity-70 cursor-not-allowed"
+                                        }`}
+                                    >
+                                        <span className="min-w-0">
+                                            <span className="block text-xs font-bold text-theme-secondary truncate">
+                                                {name}
+                                            </span>
+                                            {!reachable && (
+                                                <span className="block text-[11px] text-theme-light leading-tight mt-0.5">
+                                                    {t(
+                                                        "messages.contactNoPostboxHint",
+                                                        "Kein Online-Postfach hinterlegt"
+                                                    )}
+                                                </span>
+                                            )}
+                                        </span>
+                                        {reachable && (
+                                            <MessageSquare size={14} className="text-theme-primary shrink-0" />
+                                        )}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
+            </ModalShell>
+
+            {composeContact && (
+                <ComposeMessageModal
+                    isOpen={Boolean(composeContact)}
+                    onClose={() => setComposeContact(null)}
+                    recipientDid={composeContact.did}
+                    recipientName={formatContactDisplayName(composeContact)}
+                    recipientSyncs={getEligibleContactPostSyncs(composeContact.syncs)}
+                    context={{ kind: "direct" }}
+                    hasReachableSync={hasContactPostSync(composeContact)}
+                    onSent={(thread) => {
+                        setComposeContact(null);
+                        setCategoryFilter("all");
+                        setAdIdFilter(null);
+                        setInbox((prev) =>
+                            prev
+                                ? {
+                                      ...prev,
+                                      messageThreads: [
+                                          thread,
+                                          ...prev.messageThreads.filter((tItem) => tItem.threadId !== thread.threadId),
+                                      ],
+                                  }
+                                : prev
+                        );
+                        setExpandedThreadIds((prev) => {
+                            const next = new Set(prev);
+                            next.add(thread.threadId);
+                            return next;
+                        });
+                        void loadData(false);
+                    }}
+                />
+            )}
         </PageLayout>
     );
 };

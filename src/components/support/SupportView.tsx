@@ -30,8 +30,6 @@ export const SupportView: React.FC<SupportViewProps> = ({ onBack }) => {
 
     return (
         <PageLayout
-            title={t('common.supportTitle')}
-            description={t('common.supportMenu')}
             onBack={onBack}
         >
             <div className="max-w-3xl mx-auto flex flex-col items-center justify-center py-8">

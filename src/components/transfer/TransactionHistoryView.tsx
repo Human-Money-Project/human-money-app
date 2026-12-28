@@ -30,21 +30,21 @@ export function TransactionHistoryView({
 
     return (
         <PageLayout
-            title={t('history.transactionHistory')}
-            description={t('history.auditDescription')}
             onBack={state.goBack}
-            menuActions={
+            actions={
                 state.activeTab === 'payments' ? (
                     <Button
                         variant="secondary"
                         size="sm"
                         onClick={state.handleExportCsv}
-                        className="gap-1.5 text-xs justify-start"
+                        className="gap-1.5"
                         title={t('history.exportCsv')}
+                        aria-label={t('history.exportCsv')}
+                        data-testid="history-export-csv-btn"
                         disabled={state.filteredHistory.length === 0}
                     >
-                        <FileSpreadsheet size={14} />
-                        <span>{t('history.exportCsv')}</span>
+                        <FileSpreadsheet size={15} />
+                        <span className="hidden sm:inline">{t('history.exportCsv')}</span>
                     </Button>
                 ) : undefined
             }

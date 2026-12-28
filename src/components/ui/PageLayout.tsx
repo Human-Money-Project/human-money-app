@@ -58,11 +58,11 @@ export function PageLayout({
                 />
             )}
 
-            <div className={`flex-grow py-2 ${contentClassName}`.trim()}>
+            <div className={`flex-grow pt-1 pb-2 ${contentClassName}`.trim()}>
                 {maxWidthClass ? (
                     <div className={`${maxWidthClass} mx-auto w-full`}>
                         {optionsPanel && (
-                            <div className="mb-5 animate-in fade-in slide-in-from-top-2 duration-200">
+                            <div className="mb-3 animate-in fade-in slide-in-from-top-2 duration-200">
                                 {optionsPanel}
                             </div>
                         )}
@@ -71,7 +71,7 @@ export function PageLayout({
                 ) : (
                     <>
                         {optionsPanel && (
-                            <div className="mb-5 animate-in fade-in slide-in-from-top-2 duration-200">
+                            <div className="mb-3 animate-in fade-in slide-in-from-top-2 duration-200">
                                 {optionsPanel}
                             </div>
                         )}

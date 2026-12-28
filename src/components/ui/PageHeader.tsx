@@ -80,9 +80,11 @@ export function PageHeader({
         return null;
     }
 
+    const isCompactBar = !effectiveTitle && !description;
+
     return (
-        <header className={`flex-shrink-0 px-4 sm:px-6 py-2.5 mb-4 border-b border-theme-subtle/50 ${className}`.trim()}>
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+        <header className={`flex-shrink-0 px-4 sm:px-6 ${isCompactBar ? 'py-1.5 mb-2' : 'py-2 mb-3'} ${className}`.trim()}>
+            <div className={`flex items-center justify-between ${isCompactBar ? 'flex-nowrap gap-2' : 'flex-wrap gap-x-4 gap-y-2.5'}`}>
                 <div
                     className={`flex items-center gap-3 ${
                         effectiveTitle || description
@@ -110,7 +112,7 @@ export function PageHeader({
                 </div>
                 {(actions || menuActions) && (
                     <div
-                        className="flex flex-wrap items-center justify-end gap-2 max-w-full ml-auto"
+                        className={`flex items-center justify-end max-w-full ml-auto ${isCompactBar ? 'flex-nowrap gap-1.5 sm:gap-2 min-w-0' : 'flex-wrap gap-2'}`}
                         onClickCapture={(event) => {
                             if (
                                 isMoreOpen &&

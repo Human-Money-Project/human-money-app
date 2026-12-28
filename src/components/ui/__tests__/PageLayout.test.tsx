@@ -104,7 +104,7 @@ describe('PageLayout', () => {
     );
     const unboxedParent = screen.getByTestId('unboxed-child').parentElement;
     expect(unboxedParent?.className).not.toContain('max-w-');
-    expect(unboxedParent?.className).toContain('flex-grow py-2');
+    expect(unboxedParent?.className).toContain('flex-grow pt-1 pb-2');
   });
 
   it('applies custom className and contentClassName props', () => {
@@ -146,10 +146,10 @@ describe('PageLayout', () => {
     expect(titleColumn?.className).toContain('flex-[1_1_14rem]');
 
     const headerRow = titleColumn?.parentElement;
-    expect(headerRow?.className).toContain('flex flex-wrap items-center justify-between gap-x-4 gap-y-3');
+    expect(headerRow?.className).toContain('flex items-center justify-between flex-wrap gap-x-4 gap-y-2.5');
 
     const actionsContainer = screen.getByTestId('action-buttons').parentElement;
-    expect(actionsContainer?.className).toContain('flex flex-wrap items-center justify-end gap-2 max-w-full ml-auto');
+    expect(actionsContainer?.className).toContain('flex items-center justify-end max-w-full ml-auto flex-wrap gap-2');
   });
 
   it('forwards menuActions, menuBusy, and menuActive to PageHeader', () => {
@@ -299,12 +299,25 @@ describe('PageHeader', () => {
     expect(screen.getByTestId('action-btn')).toBeInTheDocument();
   });
 
-  it('applies custom className prop and renders non-sticky non-glass header', () => {
+  it('applies custom className prop and renders non-sticky non-glass header without bottom border', () => {
     const { container } = render(<PageHeader title="Custom Class" className="my-header-class" />);
     const header = container.querySelector('header');
     expect(header?.className).toContain('my-header-class');
     expect(header?.className).not.toContain('sticky');
     expect(header?.className).not.toContain('glass-panel');
+    expect(header?.className).not.toContain('border-b');
+  });
+
+  it('uses a compact single-row header layout when no title or description is rendered', () => {
+    const { container } = render(
+      <PageHeader onBack={vi.fn()} actions={<button type="button">Action</button>} />
+    );
+    const header = container.querySelector('header');
+    const row = header?.firstElementChild;
+    expect(header?.className).toContain('py-1.5 mb-2');
+    expect(header?.className).not.toContain('border-b');
+    expect(row?.className).toContain('flex-nowrap');
+    expect(row?.className).not.toContain('flex-wrap');
   });
 
   it('omits duplicate title heading when matching ShellTitleContext while keeping standalone title intact', () => {

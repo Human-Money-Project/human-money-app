@@ -108,8 +108,7 @@ describe('HelpCenterView Component', () => {
             mockIsAuthenticated = true;
             render(<HelpCenterView />);
 
-            expect(screen.getAllByText(en['helpCenter.title']).length).toBeGreaterThanOrEqual(1);
-            expect(screen.getAllByText(en['helpCenter.subtitle']).length).toBeGreaterThanOrEqual(1);
+            expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
 
             const checklistBtn = screen.getByTestId('help-center-checklist-btn');
             expect(checklistBtn).toBeInTheDocument();

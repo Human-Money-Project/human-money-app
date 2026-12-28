@@ -370,6 +370,7 @@ describe('MarketPersonView Component', () => {
       />
     );
 
+    fireEvent.click(screen.getByTestId('page-header-more-actions'));
     const disabledForwardBtn = screen.getByRole('button', { name: /Weiterempfehlen|Recommend|Forward/i });
     expect(disabledForwardBtn).toBeDisabled();
     expect(disabledForwardBtn).toHaveAttribute('title', expect.stringMatching(/Maximale Weiterempfehlungsstufen|Maximum recommendation/i));
@@ -383,7 +384,8 @@ describe('MarketPersonView Component', () => {
     expect(await screen.findByText('Hop limit reached')).toBeInTheDocument();
     expect(screen.queryByAltText(/HuMoCo Contact Card QR Code/i)).not.toBeInTheDocument();
 
-    fireEvent.click(forwardBtn);
+    fireEvent.click(screen.getByTestId('page-header-more-actions'));
+    fireEvent.click(screen.getByRole('button', { name: /Weiterempfehlen|Recommend|Forward/i }));
     await waitFor(() => {
       expect(marketService.exportForwardCard).toHaveBeenLastCalledWith(basePerson.did, 'mock-password');
       expect(screen.getByAltText(/HuMoCo Contact Card QR Code/i)).toBeInTheDocument();
@@ -609,6 +611,7 @@ describe('MarketPersonView Component', () => {
     );
 
     expect(document.querySelectorAll('a')).toHaveLength(0);
+    fireEvent.click(screen.getByTestId('page-header-more-actions'));
     expect(screen.getByTestId('market-person-mute-btn')).toHaveTextContent(
       /Als Spam blockieren|Block as spam/i
     );

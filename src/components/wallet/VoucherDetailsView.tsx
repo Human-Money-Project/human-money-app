@@ -203,7 +203,7 @@ export function VoucherDetailsView() {
 
     if (state.isLoading) {
         return (
-            <PageLayout title={t('voucher.detailsTitle')} onBack={state.goBack}>
+            <PageLayout onBack={state.goBack}>
                 <PageLoadingState message={t('common.loading')} />
             </PageLayout>
         );
@@ -211,7 +211,7 @@ export function VoucherDetailsView() {
 
     if (state.errorMsg || !state.details || !state.details.voucher) {
         return (
-            <PageLayout title={t('voucher.detailsTitle')} onBack={state.goBack}>
+            <PageLayout onBack={state.goBack}>
                 <PageErrorState message={state.errorMsg || t('voucher.notFound')} />
             </PageLayout>
         );
@@ -271,8 +271,7 @@ export function VoucherDetailsView() {
 
     return (
         <PageLayout
-            title={t('voucher.detailsTitle')}
-            description={details.displayStandardName}
+            title={details.displayStandardName}
             onBack={state.goBack}
             actions={
                 <VoucherHeaderActions

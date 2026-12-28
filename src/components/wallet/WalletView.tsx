@@ -164,12 +164,10 @@ export function WalletView() {
     );
 
     return (
-        <PageLayout 
-            title={t('wallet.title')} 
-            description={t('wallet.description')} 
+        <PageLayout
             onBack={goBack}
             actions={
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5 sm:gap-2">
                     <Button 
                         onClick={() => navigate({ view: 'send_vouchers' })} 
                         size="sm"

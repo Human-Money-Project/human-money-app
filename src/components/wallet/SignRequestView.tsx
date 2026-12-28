@@ -645,8 +645,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
 
     if (postSentSuccess) {
         return (
-            <PageLayout 
-                title={t('voucher.signRequest.title')} 
+            <PageLayout
                 onBack={onBack}
             >
                 <div className="max-w-xl mx-auto space-y-6 py-12 text-center animate-in fade-in">
@@ -673,8 +672,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
 
     if (savedSigFilePath) {
         return (
-            <PageLayout 
-                title={t('voucher.signRequest.title')} 
+            <PageLayout
                 onBack={onBack}
             >
                 <div className="max-w-xl mx-auto space-y-6 py-12 text-center">
@@ -718,9 +716,7 @@ export function SignRequestView({ voucherData, requestMsgId, senderDid, anchorMa
     }
 
     return (
-        <PageLayout 
-            title={t('voucher.signRequest.title')} 
-            description={t('voucher.signRequest.description')} 
+        <PageLayout
             onBack={onBack}
         >
             <div className="max-w-4xl mx-auto space-y-8 pb-10">

@@ -95,9 +95,7 @@ export function MarketplaceView({
     if (view.isLoading) {
         return (
             <PageLayout
-                title={t('marketplace.title', 'Marktplatz')}
                 onBack={view.handleBack}
-                description={t('marketplace.subtitle', 'Angebote & Gesuche im Netzwerk')}
             >
                 <PageLoadingState message={t('common.loading', 'Laden...')} />
             </PageLayout>
@@ -126,9 +124,7 @@ export function MarketplaceView({
 
     return (
         <PageLayout
-            title={t('marketplace.title', 'Marktplatz')}
             onBack={view.handleBack}
-            description={t('marketplace.subtitle', 'Angebote & Gesuche im Netzwerk')}
             optionsPanel={
                 view.isOptionsOpen ? (
                     <MarketplaceOptionsPanel
@@ -145,7 +141,7 @@ export function MarketplaceView({
                 ) : null
             }
             actions={
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5 sm:gap-2">
                     <WotNetworkPill
                         wotSummary={view.wotSummary}
                         contactsCount={view.wotSummary?.ratedContactsCount ?? 0}
@@ -161,9 +157,11 @@ export function MarketplaceView({
                             size="sm"
                             onClick={view.handleCreateAdClick}
                             className="gap-1.5"
+                            title={t('marketplace.createAdBtn', 'Inserat aufgeben')}
+                            aria-label={t('marketplace.createAdBtn', 'Inserat aufgeben')}
                         >
                             <Plus size={16} />
-                            <span>{t('marketplace.createAdBtn', 'Inserat aufgeben')}</span>
+                            <span className="hidden sm:inline">{t('marketplace.createAdBtn', 'Inserat aufgeben')}</span>
                         </Button>
                     )}
                 </div>

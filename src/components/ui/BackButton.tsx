@@ -33,9 +33,9 @@ export function BackButton({ onClick, label, title, className = '' }: BackButton
             onClick={onClick}
             title={resolvedTitle}
             aria-label={resolvedTitle}
-            className={`p-2.5 rounded-full bg-white/70 border border-theme-subtle hover:bg-theme-primary hover:text-white transition-all text-theme-light shadow-sm active:scale-95 shrink-0 cursor-pointer ${className}`.trim()}
+            className={`inline-flex items-center justify-center min-h-[36px] min-w-[36px] p-2 rounded-full bg-white/70 border border-theme-subtle hover:bg-theme-primary hover:text-white transition-all text-theme-light shadow-sm active:scale-95 shrink-0 cursor-pointer ${className}`.trim()}
         >
-            <ArrowLeft className="h-5 w-5" />
+            <ArrowLeft className="h-[18px] w-[18px]" />
         </button>
     );
 }

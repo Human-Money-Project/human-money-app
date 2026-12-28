@@ -117,7 +117,8 @@ describe('AddressBook Component', () => {
     render(<AddressBook onBack={mockOnBack} />);
 
     await waitFor(() => {
-      expect(screen.getByText(/Contacts & Trust|Kontakte & Vertrauen/i)).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Back|Zurück/i })).toBeInTheDocument();
     });
 
     await waitFor(() => {
@@ -131,7 +132,8 @@ describe('AddressBook Component', () => {
     render(<AddressBook onBack={mockOnBack} />);
 
     await waitFor(() => {
-      expect(screen.getByText(/Contacts & Trust|Kontakte & Vertrauen/i)).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Back|Zurück/i })).toBeInTheDocument();
     });
 
     const backButton = screen.getByRole('button', { name: /Back|Zurück/i });
@@ -146,7 +148,8 @@ describe('AddressBook Component', () => {
     render(<AddressBook />);
 
     await waitFor(() => {
-      expect(screen.getByText(/Contacts & Trust|Kontakte & Vertrauen/i)).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Back|Zurück/i })).toBeInTheDocument();
     });
 
     const backButton = screen.getByRole('button', { name: /Back|Zurück/i });

@@ -20,7 +20,6 @@ import {
     Tag,
     Briefcase,
     Calendar,
-    ArrowLeft,
     Share2,
     RefreshCw,
     Heart,
@@ -57,6 +56,7 @@ import { Card } from '../ui/Card';
 import { Button } from '../ui/Button';
 import { TechId } from '../ui/TechId';
 import { ExternalContactLink } from '../ui/ExternalContactLink';
+import { PageLayout } from '../ui/PageLayout';
 
 export interface MarketPersonViewProps {
     person: FrontendMarketPerson;
@@ -267,25 +267,31 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
     const hasStructuredAddress = !!(addressLine1 || addressLine2 || address?.country);
     const hasAddress = !!(address?.fullAddress || hasStructuredAddress);
 
-    return (
-        <div className="max-w-4xl mx-auto space-y-6">
-            {/* Header row with navigation & primary actions */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-                <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={onBack}
-                    className="gap-2 text-theme-light hover:text-theme-secondary"
-                >
-                    <ArrowLeft size={16} />
-                    <span>{t('common.back', 'Zurück')}</span>
-                </Button>
+    const contactActionLabel = existingContact
+        ? existingContact.trustLevel == null
+            ? t('marketplace.rateTrust', 'Vertrauen einstufen')
+            : t('marketplace.editContact', 'Kontakt bearbeiten')
+        : t('marketplace.addToContacts', 'Ins Adressbuch');
 
-                <div className="flex flex-wrap items-center gap-2">
+    const hasPersonOverflowActions =
+        currentPerson.canForward || hasCardSource || Boolean(onMutePerson);
+
+    return (
+        <PageLayout
+            onBack={onBack}
+            maxWidth="4xl"
+            actions={
+                <div className="flex items-center gap-1.5 sm:gap-2">
                     {/* Send Payment */}
-                    <Button onClick={handlePay} size="sm" className="gap-2 shadow-sm font-semibold">
+                    <Button
+                        onClick={handlePay}
+                        size="sm"
+                        className="gap-1.5 shadow-sm font-semibold"
+                        title={t('marketplace.pay', 'Bezahlen')}
+                        aria-label={t('marketplace.pay', 'Bezahlen')}
+                    >
                         <Send size={15} />
-                        <span>{t('marketplace.pay', 'Bezahlen')}</span>
+                        <span className="hidden sm:inline">{t('marketplace.pay', 'Bezahlen')}</span>
                     </Button>
 
                     {/* Contact Action */}
@@ -293,23 +299,16 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                         variant={existingContact ? 'secondary' : 'outline'}
                         size="sm"
                         onClick={() => setIsContactDialogOpen(true)}
-                        className="gap-2 shadow-sm"
+                        className="gap-1.5 shadow-sm"
+                        title={contactActionLabel}
+                        aria-label={contactActionLabel}
                     >
                         {existingContact ? (
-                            <>
-                                <UserCheck size={15} className="text-theme-success" />
-                                <span>
-                                    {existingContact.trustLevel == null
-                                        ? t('marketplace.rateTrust', 'Vertrauen einstufen')
-                                        : t('marketplace.editContact', 'Kontakt bearbeiten')}
-                                </span>
-                            </>
+                            <UserCheck size={15} className="text-theme-success" />
                         ) : (
-                            <>
-                                <UserPlus size={15} />
-                                <span>{t('marketplace.addToContacts', 'Ins Adressbuch')}</span>
-                            </>
+                            <UserPlus size={15} />
                         )}
+                        <span className="hidden sm:inline">{contactActionLabel}</span>
                     </Button>
 
                     {/* Direct Message Action */}
@@ -318,53 +317,60 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                             variant="outline"
                             size="sm"
                             onClick={openDirectMessage}
-                            className="gap-2 shadow-sm"
+                            className="gap-1.5 shadow-sm"
                             data-testid="market-person-message-btn"
+                            title={t('messages.writeMessageBtn', 'Nachricht senden')}
+                            aria-label={t('messages.writeMessageBtn', 'Nachricht senden')}
                         >
                             <MessageSquare size={15} />
-                            <span>{t('messages.writeMessageBtn', 'Nachricht senden')}</span>
-                        </Button>
-                    )}
-
-                    {/* Recommend / Forward Action */}
-                    {(currentPerson.canForward || hasCardSource) && (
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={!currentPerson.canForward || isForwarding}
-                            onClick={handleForwardCard}
-                            title={
-                                !currentPerson.canForward
-                                    ? t('marketplace.forwardMaxHopsReached', 'Maximale Weiterempfehlungsstufen erreicht')
-                                    : t('marketplace.forwardCardBtn', 'Weiterempfehlen')
-                            }
-                            className="gap-2 shadow-sm"
-                        >
-                            <Share2 size={15} />
-                            <span>{t('marketplace.forwardCardBtn', 'Weiterempfehlen')}</span>
-                        </Button>
-                    )}
-
-                    {/* Mute / Hide Person Action */}
-                    {onMutePerson && (
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => onMutePerson(currentPerson.did, displayName)}
-                            data-testid="market-person-mute-btn"
-                            title={t('marketplace.mutePersonBtn', 'Als Spam blockieren')}
-                            className="gap-2 shadow-sm text-theme-light hover:text-rose-700 hover:border-rose-300"
-                        >
-                            <ShieldBan size={15} />
-                            <span>{t('marketplace.mutePersonBtn', 'Als Spam blockieren')}</span>
+                            <span className="hidden sm:inline">{t('messages.writeMessageBtn', 'Nachricht senden')}</span>
                         </Button>
                     )}
                 </div>
-
+            }
+            menuActions={
+                hasPersonOverflowActions ? (
+                    <>
+                        {(currentPerson.canForward || hasCardSource) && (
+                            <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled={!currentPerson.canForward || isForwarding}
+                                onClick={handleForwardCard}
+                                title={
+                                    !currentPerson.canForward
+                                        ? t('marketplace.forwardMaxHopsReached', 'Maximale Weiterempfehlungsstufen erreicht')
+                                        : t('marketplace.forwardCardBtn', 'Weiterempfehlen')
+                                }
+                                className="gap-2 text-xs font-semibold"
+                            >
+                                <Share2 size={15} />
+                                <span>{t('marketplace.forwardCardBtn', 'Weiterempfehlen')}</span>
+                            </Button>
+                        )}
+                        {onMutePerson && (
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => onMutePerson(currentPerson.did, displayName)}
+                                data-testid="market-person-mute-btn"
+                                title={t('marketplace.mutePersonBtn', 'Als Spam blockieren')}
+                                className="gap-2 text-xs font-semibold text-theme-light hover:text-rose-700 hover:border-rose-300"
+                            >
+                                <ShieldBan size={15} />
+                                <span>{t('marketplace.mutePersonBtn', 'Als Spam blockieren')}</span>
+                            </Button>
+                        )}
+                    </>
+                ) : undefined
+            }
+            menuBusy={isForwarding}
+        >
+            <div className="space-y-5">
                 {hasCardSource && !currentPerson.canForward && (
                     <div
                         data-testid="market-person-forward-disabled-notice"
-                        className="w-full mt-3 flex items-start gap-2 text-xs text-theme-light leading-snug"
+                        className="w-full flex items-start gap-2 text-xs text-theme-light leading-snug"
                     >
                         <Info size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
                         <span>
@@ -399,7 +405,6 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                         </span>
                     </div>
                 )}
-            </div>
 
             {/* Forward Error Banner */}
             {forwardError && (
@@ -828,6 +833,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                     ]);
                 }}
             />
-        </div>
+            </div>
+        </PageLayout>
     );
 };

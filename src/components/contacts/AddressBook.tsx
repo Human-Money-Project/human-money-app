@@ -230,9 +230,7 @@ const AddressBook: React.FC<AddressBookProps> = ({
 
     return (
         <PageLayout
-            title={t('contacts.title')}
             onBack={onBack || state.navigation?.goBack}
-            description={t('contacts.description')}
             maxWidth="6xl"
             optionsPanel={
                 state.isNetworkOptionsOpen ? (
@@ -253,7 +251,7 @@ const AddressBook: React.FC<AddressBookProps> = ({
                 ) : null
             }
             actions={
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5 sm:gap-2">
                     <WotNetworkPill
                         wotSummary={state.wotSummary}
                         contactsCount={state.contacts.length}
@@ -269,9 +267,10 @@ const AddressBook: React.FC<AddressBookProps> = ({
                         onClick={state.openEmptyAddModal}
                         className="gap-1.5"
                         title={t('contacts.addContact')}
+                        aria-label={t('contacts.addContact')}
                     >
                         <UserPlus size={16} />
-                        <span>{t('contacts.addContact')}</span>
+                        <span className="hidden sm:inline">{t('contacts.addContact')}</span>
                     </Button>
                 </div>
             }

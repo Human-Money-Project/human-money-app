@@ -440,8 +440,6 @@ export const HelpCenterView: React.FC<HelpCenterViewProps> = ({ initialTopic, on
     if (isAuthenticated) {
         return (
             <PageLayout
-                title={t('helpCenter.title')}
-                description={t('helpCenter.subtitle')}
                 onBack={handleBack}
                 actions={
                     <div className="flex items-center gap-2">

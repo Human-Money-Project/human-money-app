@@ -187,7 +187,7 @@ describe('TransactionHistoryView', () => {
         expect(screen.queryByText('#bundle-a')).not.toBeInTheDocument();
         expect(screen.queryByTestId('history-filters-content')).not.toBeInTheDocument();
         expect(screen.getByTestId('history-filters-toggle')).toBeInTheDocument();
-        expect(screen.getByTestId('page-header-more-actions')).toBeInTheDocument();
+        expect(screen.getByTestId('history-export-csv-btn')).toBeInTheDocument();
     });
 
     it('renders short receipt numbers and open secondary filters in expert mode', async () => {
@@ -436,10 +436,9 @@ describe('TransactionHistoryView', () => {
         renderWithMode('simple');
 
         await waitFor(() => {
-            expect(screen.getByTestId('page-header-more-actions')).toBeInTheDocument();
+            expect(screen.getByTestId('history-export-csv-btn')).toBeInTheDocument();
         });
 
-        fireEvent.click(screen.getByTestId('page-header-more-actions'));
         expect(screen.getByText('history.exportCsv')).toBeInTheDocument();
         expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
         expect(screen.queryByTestId('history-tab-events')).not.toBeInTheDocument();
@@ -496,7 +495,7 @@ describe('TransactionHistoryView', () => {
         const eventsTab = await screen.findByTestId('history-tab-events');
         expect(screen.getByTestId('history-tab-payments')).toHaveAttribute('aria-selected', 'true');
         expect(screen.getByTestId('history-events-badge')).toHaveTextContent('1');
-        expect(screen.getByTestId('page-header-more-actions')).toBeInTheDocument();
+        expect(screen.getByTestId('history-export-csv-btn')).toBeInTheDocument();
         expect(screen.getByPlaceholderText('history.searchPlaceholder')).toBeInTheDocument();
 
         // Mini-log inside expanded payment row remains intact on Zahlungen tab
@@ -515,7 +514,7 @@ describe('TransactionHistoryView', () => {
         fireEvent.click(eventsTab);
         expect(await screen.findByTestId('history-event-log-panel')).toBeInTheDocument();
         expect(screen.queryByPlaceholderText('history.searchPlaceholder')).not.toBeInTheDocument();
-        expect(screen.queryByTestId('page-header-more-actions')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('history-export-csv-btn')).not.toBeInTheDocument();
 
         // Default view shows only lifecycle events (no duplicate transferReceived)
         const rowsDefault = screen.getAllByTestId('history-event-log-row');
@@ -554,8 +553,7 @@ describe('TransactionHistoryView', () => {
             expect(screen.getByText('Alice Wonder')).toBeInTheDocument();
         });
 
-        fireEvent.click(screen.getByTestId('page-header-more-actions'));
-        const exportBtn = await screen.findByText('history.exportCsv');
+        const exportBtn = screen.getByTestId('history-export-csv-btn');
         fireEvent.click(exportBtn);
 
         await waitFor(() => {
@@ -653,8 +651,7 @@ describe('TransactionHistoryView', () => {
         await waitFor(() => {
             expect(screen.getByText('Alice Wonder')).toBeInTheDocument();
         });
-        fireEvent.click(screen.getByTestId('page-header-more-actions'));
-        fireEvent.click(await screen.findByText('history.exportCsv'));
+        fireEvent.click(screen.getByTestId('history-export-csv-btn'));
 
         await waitFor(() => {
             expect(save).toHaveBeenCalledTimes(1);
