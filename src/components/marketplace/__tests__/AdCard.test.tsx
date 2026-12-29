@@ -874,4 +874,109 @@ describe('AdCard Component', () => {
       'data:image/webp;base64,extraok'
     );
   });
+
+  it('opens a single cover image in the lightbox and closes via Escape without closing the detail modal', async () => {
+    vi.spyOn(marketService, 'getAdImage').mockResolvedValue('data:image/webp;base64,singleCover');
+
+    render(
+      <AdCard
+        ad={{ ...mockAdOffer, imageToken: 'tok-single' }}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice"
+      />
+    );
+
+    fireEvent.click(screen.getByTestId(`ad-card-${mockAdOffer.id}`));
+    const coverBtn = await screen.findByTestId('ad-detail-image-btn');
+    fireEvent.click(coverBtn);
+
+    const lightbox = screen.getByTestId('image-lightbox');
+    expect(within(lightbox).getByTestId('image-lightbox-img')).toHaveAttribute(
+      'src',
+      'data:image/webp;base64,singleCover'
+    );
+    expect(within(lightbox).queryByTestId('image-lightbox-counter')).not.toBeInTheDocument();
+
+    // First Escape closes only the lightbox, leaving the ad detail dialog open
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('image-lightbox')).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('opens lightbox on clicked extra image, skips unavailable images, and pages without extra backend calls', async () => {
+    const getAdImageSpy = vi
+      .spyOn(marketService, 'getAdImage')
+      .mockImplementation(async (_did, token) => {
+        if (token === 'tok-cover') return 'data:image/webp;base64,cover';
+        if (token === 'tok-extra-ok') return 'data:image/webp;base64,extraok';
+        return null;
+      });
+
+    render(
+      <AdCard
+        ad={{
+          ...mockAdOffer,
+          imageToken: 'tok-cover',
+          extraImageTokens: ['tok-extra-missing', 'tok-extra-ok'],
+        }}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice"
+      />
+    );
+
+    fireEvent.click(screen.getByTestId(`ad-card-${mockAdOffer.id}`));
+    expect(await screen.findByTestId('ad-detail-image-btn')).toBeInTheDocument();
+    expect(await screen.findByTestId('ad-detail-extra-image-unavailable-0')).toBeInTheDocument();
+    const extraBtn = await screen.findByTestId('ad-detail-extra-image-btn-1');
+    const callsBeforeLightbox = getAdImageSpy.mock.calls.length;
+
+    // Clicking second extra image opens directly at slide 2 / 2 (skipping missing extra 0)
+    fireEvent.click(extraBtn);
+    const lightbox = screen.getByTestId('image-lightbox');
+    expect(within(lightbox).getByTestId('image-lightbox-counter')).toHaveTextContent('2 / 2');
+    expect(within(lightbox).getByTestId('image-lightbox-img')).toHaveAttribute(
+      'src',
+      'data:image/webp;base64,extraok'
+    );
+
+    // Paging back shows cover image without re-fetching any image
+    fireEvent.click(within(lightbox).getByTestId('image-lightbox-prev'));
+    expect(within(lightbox).getByTestId('image-lightbox-counter')).toHaveTextContent('1 / 2');
+    expect(within(lightbox).getByTestId('image-lightbox-img')).toHaveAttribute(
+      'src',
+      'data:image/webp;base64,cover'
+    );
+    expect(getAdImageSpy).toHaveBeenCalledTimes(callsBeforeLightbox);
+  });
+
+  it('marks extra image unavailable and closes lightbox cleanly if image decoding fails inside the lightbox', async () => {
+    vi.spyOn(marketService, 'getAdImage').mockImplementation(async (_did, token) => {
+      if (token === 'tok-cover') return 'data:image/webp;base64,cover';
+      if (token === 'tok-extra-bad-decode') return 'data:image/webp;base64,corrupt';
+      return null;
+    });
+
+    render(
+      <AdCard
+        ad={{
+          ...mockAdOffer,
+          imageToken: 'tok-cover',
+          extraImageTokens: ['tok-extra-bad-decode'],
+        }}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice"
+      />
+    );
+
+    fireEvent.click(screen.getByTestId(`ad-card-${mockAdOffer.id}`));
+    const extraBtn = await screen.findByTestId('ad-detail-extra-image-btn-0');
+    fireEvent.click(extraBtn);
+
+    const lightbox = screen.getByTestId('image-lightbox');
+    fireEvent.error(within(lightbox).getByTestId('image-lightbox-img'));
+
+    expect(screen.queryByTestId('image-lightbox')).not.toBeInTheDocument();
+    expect(screen.getByTestId('ad-detail-extra-image-unavailable-0')).toBeInTheDocument();
+    expect(screen.queryByTestId('ad-detail-extra-image-btn-0')).not.toBeInTheDocument();
+  });
 });

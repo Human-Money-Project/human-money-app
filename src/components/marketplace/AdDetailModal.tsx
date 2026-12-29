@@ -1,5 +1,5 @@
 // src/components/marketplace/AdDetailModal.tsx
-import React from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     ArrowRight,
@@ -14,6 +14,7 @@ import {
     MapPin,
     MessageSquare,
     Tag,
+    ZoomIn,
 } from 'lucide-react';
 import { AD_CATEGORY_LABEL_KEYS, Ad, VoucherTrustDto } from '../../types';
 import type { ResolvedCreatorBalance } from '../../hooks/useCreatorBalances';
@@ -27,6 +28,7 @@ import { Advanced } from '../ui/Advanced';
 import { Button } from '../ui/Button';
 import { CopyButton } from '../ui/CopyButton';
 import { ModalShell } from '../ui/ModalShell';
+import { ImageLightbox, LightboxImageItem } from '../ui/ImageLightbox';
 import { TrustBadge } from '../ui/TrustBadge';
 import { UserAvatar } from '../ui/UserAvatar';
 import { useAdImage } from './useAdImage';
@@ -41,6 +43,9 @@ interface ExtraAdImageTileProps {
     mediaAutoLoadMaxHops: number;
     wifiOnly: boolean;
     forceLoad: boolean;
+    externalFailed?: boolean;
+    onUriChange?: (token: string, uri: string | null) => void;
+    onOpen?: (token: string) => void;
 }
 
 const ExtraAdImageTile: React.FC<ExtraAdImageTileProps> = ({
@@ -53,6 +58,9 @@ const ExtraAdImageTile: React.FC<ExtraAdImageTileProps> = ({
     mediaAutoLoadMaxHops,
     wifiOnly,
     forceLoad,
+    externalFailed = false,
+    onUriChange,
+    onOpen,
 }) => {
     const { t } = useTranslation();
     const {
@@ -73,22 +81,43 @@ const ExtraAdImageTile: React.FC<ExtraAdImageTileProps> = ({
         forceLoad,
     });
 
-    if (imageUri && !imageFailed) {
+    const isUnavailable = imageFailed || externalFailed;
+    const resolvedUri = imageUri && !isUnavailable ? imageUri : null;
+
+    useEffect(() => {
+        onUriChange?.(token, resolvedUri);
+    }, [token, resolvedUri, onUriChange]);
+
+    if (resolvedUri) {
         return (
-            <img
-                src={imageUri}
-                alt={alt}
-                data-testid={`ad-detail-extra-image-${index}`}
-                className="w-full h-40 object-cover rounded-xl bg-bg-app border border-theme-subtle/50"
-                onError={markImageFailed}
-            />
+            <button
+                type="button"
+                onClick={() => onOpen?.(token)}
+                aria-label={t('marketplace.enlargeImage', 'Bild vergrößern')}
+                data-testid={`ad-detail-extra-image-btn-${index}`}
+                className="relative group w-full h-32 sm:h-36 rounded-xl overflow-hidden bg-bg-app border border-theme-subtle/50 cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-primary/50"
+            >
+                <img
+                    src={resolvedUri}
+                    alt={alt}
+                    data-testid={`ad-detail-extra-image-${index}`}
+                    className="w-full h-full object-cover"
+                    onError={markImageFailed}
+                />
+                <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute bottom-1.5 right-1.5 p-1.5 rounded-lg bg-black/55 text-white shadow-xs"
+                >
+                    <ZoomIn size={13} />
+                </span>
+            </button>
         );
     }
-    if (imageFailed) {
+    if (isUnavailable) {
         return (
             <div
                 data-testid={`ad-detail-extra-image-unavailable-${index}`}
-                className="w-full h-40 rounded-xl bg-bg-app border border-theme-subtle/60 text-theme-light flex flex-col items-center justify-center gap-1.5 text-xs"
+                className="w-full h-32 sm:h-36 rounded-xl bg-bg-app border border-theme-subtle/60 text-theme-light flex flex-col items-center justify-center gap-1.5 text-xs"
             >
                 <ImageOff size={16} className="text-theme-light/70" />
                 <span>{t('marketplace.imageUnavailable', 'Bild nicht mehr verfügbar')}</span>
@@ -101,7 +130,7 @@ const ExtraAdImageTile: React.FC<ExtraAdImageTileProps> = ({
                 type="button"
                 onClick={requestManualLoad}
                 data-testid={`ad-detail-extra-image-load-${index}`}
-                className="w-full h-40 rounded-xl bg-bg-app border border-theme-subtle text-theme-primary flex flex-col items-center justify-center gap-1.5 text-xs font-semibold hover:bg-theme-primary/5 transition-colors"
+                className="w-full h-32 sm:h-36 rounded-xl bg-bg-app border border-theme-subtle text-theme-primary flex flex-col items-center justify-center gap-1.5 text-xs font-semibold hover:bg-theme-primary/5 transition-colors"
             >
                 <ImageIcon size={16} />
                 <span>{t('marketplace.loadImageBtn')}</span>
@@ -111,7 +140,7 @@ const ExtraAdImageTile: React.FC<ExtraAdImageTileProps> = ({
     if (isImageLoading) {
         return (
             <div
-                className="w-full h-40 rounded-xl bg-bg-app animate-pulse border border-theme-subtle/50"
+                className="w-full h-32 sm:h-36 rounded-xl bg-bg-app animate-pulse border border-theme-subtle/50"
                 aria-hidden="true"
             />
         );
@@ -189,6 +218,80 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
     onOwnerClick,
 }) => {
     const { t, i18n } = useTranslation();
+    const [extraImageUris, setExtraImageUris] = useState<Record<string, string>>({});
+    const [failedExtraTokens, setFailedExtraTokens] = useState<Record<string, true>>({});
+    const [lightboxToken, setLightboxToken] = useState<string | null>(null);
+
+    useEffect(() => {
+        setExtraImageUris({});
+        setFailedExtraTokens({});
+        setLightboxToken(null);
+    }, [ownerDid, ad.id]);
+
+    useEffect(() => {
+        if (!isOpen) setLightboxToken(null);
+    }, [isOpen]);
+
+    const handleExtraUriChange = useCallback((token: string, uri: string | null) => {
+        setExtraImageUris((prev) => {
+            if (uri) {
+                if (prev[token] === uri) return prev;
+                return { ...prev, [token]: uri };
+            }
+            if (!(token in prev)) return prev;
+            const next = { ...prev };
+            delete next[token];
+            return next;
+        });
+    }, []);
+
+    const lightboxImages = useMemo<LightboxImageItem[]>(() => {
+        const items: LightboxImageItem[] = [];
+        if (ad.imageToken && imageUri && !imageFailed) {
+            items.push({
+                id: ad.imageToken,
+                src: imageUri,
+                alt: ad.title,
+            });
+        }
+        (ad.extraImageTokens ?? []).forEach((tok, idx) => {
+            if (tok === ad.imageToken) return;
+            const uri = extraImageUris[tok];
+            if (uri) {
+                items.push({
+                    id: tok,
+                    src: uri,
+                    alt: `${ad.title} (${idx + 2})`,
+                });
+            }
+        });
+        return items;
+    }, [ad.imageToken, ad.extraImageTokens, ad.title, imageUri, imageFailed, extraImageUris]);
+
+    useEffect(() => {
+        if (lightboxToken !== null && !lightboxImages.some((img) => img.id === lightboxToken)) {
+            setLightboxToken(null);
+        }
+    }, [lightboxToken, lightboxImages]);
+
+    const handleCloseLightbox = useCallback(() => setLightboxToken(null), []);
+
+    const handleLightboxImageError = useCallback(
+        (id: string) => {
+            if (id === ad.imageToken) {
+                onImageError();
+            } else {
+                setFailedExtraTokens((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+                setExtraImageUris((prev) => {
+                    if (!(id in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[id];
+                    return next;
+                });
+            }
+        },
+        [ad.imageToken, onImageError],
+    );
 
     const inquiriesDisabled = !isOwn && !(ad.allowInquiries ?? allowInquiries ?? true);
     const showInquireBtn = Boolean(!isOwn && !inquiriesDisabled && onInquire);
@@ -237,6 +340,7 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
     );
 
     return (
+        <>
         <ModalShell
             isOpen={isOpen}
             onClose={onClose}
@@ -401,13 +505,27 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                 )}
                 {ad.imageToken && (
                     imageUri && !imageFailed ? (
-                        <img
-                            src={imageUri}
-                            alt={ad.title}
-                            data-testid="ad-detail-image"
-                            className="w-full max-h-[50vh] object-contain rounded-2xl bg-bg-app border border-theme-subtle/50"
-                            onError={onImageError}
-                        />
+                        <button
+                            type="button"
+                            onClick={() => setLightboxToken(ad.imageToken!)}
+                            aria-label={t('marketplace.enlargeImage', 'Bild vergrößern')}
+                            data-testid="ad-detail-image-btn"
+                            className="relative group w-full rounded-2xl overflow-hidden bg-bg-app border border-theme-subtle/50 cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-primary/50"
+                        >
+                            <img
+                                src={imageUri}
+                                alt={ad.title}
+                                data-testid="ad-detail-image"
+                                className="w-full max-h-[50vh] object-contain"
+                                onError={onImageError}
+                            />
+                            <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute bottom-2 right-2 p-1.5 rounded-lg bg-black/55 text-white shadow-xs"
+                            >
+                                <ZoomIn size={14} />
+                            </span>
+                        </button>
                     ) : imageFailed ? (
                         <div
                             data-testid="ad-detail-image-unavailable"
@@ -454,7 +572,7 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                 {ad.extraImageTokens && ad.extraImageTokens.length > 0 && (
                     <div
                         data-testid="ad-detail-extra-images"
-                        className="grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+                        className={`grid ${ad.extraImageTokens.length === 1 ? 'grid-cols-1' : 'grid-cols-2'} gap-2.5`}
                     >
                         {ad.extraImageTokens.map((tok, idx) => (
                             <ExtraAdImageTile
@@ -468,6 +586,9 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                                 mediaAutoLoadMaxHops={mediaAutoLoadMaxHops}
                                 wifiOnly={wifiOnly}
                                 forceLoad={manualLoadRequested}
+                                externalFailed={Boolean(failedExtraTokens[tok])}
+                                onUriChange={handleExtraUriChange}
+                                onOpen={setLightboxToken}
                             />
                         ))}
                     </div>
@@ -549,5 +670,14 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                 </div>
             </div>
         </ModalShell>
+        <ImageLightbox
+            images={lightboxImages}
+            activeId={lightboxToken}
+            onActiveIdChange={setLightboxToken}
+            onClose={handleCloseLightbox}
+            onImageError={handleLightboxImageError}
+            ariaLabel={ad.title}
+        />
+        </>
     );
 };
