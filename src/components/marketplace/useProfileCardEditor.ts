@@ -29,6 +29,11 @@ import { ReachHops, normalizeReachHops } from '../settings/ReachChainSelector';
 export type CardPresetId = 'private' | 'local' | 'business';
 export type CoordNotice = 'autoSwitchedToDirect' | 'presetResetToCoarse';
 
+export const MAX_SKILLS_PER_CARD = 8;
+export const MAX_SKILL_TITLE_CHARS = 60;
+export const MAX_SKILL_TEXT_CHARS = 400;
+export const MAX_SKILL_PRICING_CHARS = 40;
+
 export const CARD_VISIBILITY_PRESETS: Record<CardPresetId, CardFieldVisibility> = {
     private: {
         name: 'everyone',
@@ -430,7 +435,7 @@ export function useProfileCardEditor({
     };
 
     const handleAddSkill = () => {
-        if (skills.length >= 8) return;
+        if (skills.length >= MAX_SKILLS_PER_CARD) return;
         setSkills([...skills, { title: '', text: '', pricing: '', isRemote: false }]);
     };
 
@@ -461,16 +466,16 @@ export function useProfileCardEditor({
                 setError(t('marketplace.errorSkillTitleRequired', 'Jede Fähigkeit benötigt einen Titel'));
                 return;
             }
-            if (s.title.trim().length > 60) {
+            if (s.title.trim().length > MAX_SKILL_TITLE_CHARS) {
                 setError(t('marketplace.errorSkillTitleTooLong', 'Titel einer Fähigkeit darf maximal 60 Zeichen lang sein'));
                 return;
             }
-            if (s.text && s.text.trim().length > 160) {
-                setError(t('marketplace.errorSkillTextTooLong', 'Beschreibung einer Fähigkeit darf maximal 160 Zeichen lang sein'));
+            if (s.text && s.text.trim().length > MAX_SKILL_TEXT_CHARS) {
+                setError(t('marketplace.errorSkillTextTooLong', 'Beschreibung darf maximal 400 Zeichen lang sein'));
                 return;
             }
-            if (s.pricing && s.pricing.trim().length > 40) {
-                setError(t('marketplace.errorPricingTooLong', 'Maximal {{max}} Zeichen erlaubt', { max: 40 }));
+            if (s.pricing && s.pricing.trim().length > MAX_SKILL_PRICING_CHARS) {
+                setError(t('marketplace.errorPricingTooLong', 'Maximal {{max}} Zeichen erlaubt', { max: MAX_SKILL_PRICING_CHARS }));
                 return;
             }
         }

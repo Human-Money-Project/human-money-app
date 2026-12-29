@@ -112,7 +112,7 @@ export const ProfileCardPreview: React.FC<ProfileCardPreviewProps> = ({
     })();
 
     return (
-        <div className="lg:col-span-5 sticky top-2 space-y-4">
+        <div className="space-y-4">
             <div className="p-4 rounded-2xl bg-bg-app border border-theme-subtle space-y-3">
                 <div className="flex items-center justify-between gap-2">
                     <h4 className="text-xs font-black uppercase tracking-wider text-theme-secondary flex items-center gap-1.5">
@@ -146,6 +146,7 @@ export const ProfileCardPreview: React.FC<ProfileCardPreviewProps> = ({
                 {showPerspectiveTabs && (
                     <SegmentedTabs<'contact' | 'forwarded'>
                         fullWidth
+                        className="!bg-bg-card-alternate !border-theme-light-border/40"
                         activeTab={effectivePerspective}
                         onChange={onPerspectiveChange}
                         tabs={[
@@ -258,7 +259,7 @@ export const ProfileCardPreview: React.FC<ProfileCardPreviewProps> = ({
                                             </span>
                                         )}
                                     </div>
-                                    {s.text && <p className="text-[11px] text-theme-light mt-0.5 line-clamp-2">{s.text}</p>}
+                                    {s.text && <p className="text-[11px] text-theme-light mt-0.5 leading-relaxed whitespace-pre-line break-words">{s.text}</p>}
                                 </div>
                             ))}
                         </div>

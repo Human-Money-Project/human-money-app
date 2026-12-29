@@ -309,11 +309,11 @@ fn test_word_boundary_truncation_rules() {
     let text_70_words = format!("{} extra words", "b".repeat(50));
     // 80 chars single word without spaces
     let text_80_single_word = "c".repeat(80);
-    // Exactly 160 chars single word vs 161 chars (tests MAX_SKILL_TEXT_CHARS boundary)
-    let text_160_exact = "x".repeat(160);
-    let text_161_over = "x".repeat(161);
-    // 250+ chars with spaces
-    let text_250 = format!("{} end of offer", "d ".repeat(100));
+    // Exactly 400 chars single word vs 401 chars (tests MAX_SKILL_TEXT_CHARS boundary)
+    let text_400_exact = "x".repeat(400);
+    let text_401_over = "x".repeat(401);
+    // 450+ chars with spaces
+    let text_450 = format!("{} end of offer", "d ".repeat(220));
 
     let v1 = make_test_voucher(
         &did,
@@ -375,54 +375,54 @@ fn test_word_boundary_truncation_rules() {
     assert_eq!(p3[0].skills[0].title, format!("{}…", "c".repeat(59)));
     assert_eq!(p3[0].skills[0].text, Some(text_80_single_word));
 
-    // Exact 160-char boundary stays intact; 161 chars truncates to 159 + '…'
-    let v_exact_160 = make_test_voucher(
+    // Exact 400-char boundary stays intact; 401 chars truncates to 399 + '…'
+    let v_exact_400 = make_test_voucher(
         &did,
         "2026-01-01T10:00:00Z",
-        Some(&text_160_exact),
+        Some(&text_400_exact),
         None,
         "M",
         "1",
         false,
     );
-    let p_160 = build_market_view(
-        &[v_exact_160],
+    let p_400 = build_market_view(
+        &[v_exact_400],
         &[],
         "did:key:other",
         &|_| TrustTier::Trusted,
         1700000000,
     );
     assert_eq!(
-        p_160[0].skills[0].text.as_deref(),
-        Some(text_160_exact.as_str())
+        p_400[0].skills[0].text.as_deref(),
+        Some(text_400_exact.as_str())
     );
 
-    let v_over_161 = make_test_voucher(
+    let v_over_401 = make_test_voucher(
         &did,
         "2026-01-01T10:00:00Z",
-        Some(&text_161_over),
+        Some(&text_401_over),
         None,
         "M",
         "1",
         false,
     );
-    let p_161 = build_market_view(
-        &[v_over_161],
+    let p_401 = build_market_view(
+        &[v_over_401],
         &[],
         "did:key:other",
         &|_| TrustTier::Trusted,
         1700000000,
     );
     assert_eq!(
-        p_161[0].skills[0].text.as_deref(),
-        Some(format!("{}…", "x".repeat(159)).as_str())
+        p_401[0].skills[0].text.as_deref(),
+        Some(format!("{}…", "x".repeat(399)).as_str())
     );
 
-    // 250+ chars -> exact word-boundary cuts for both title (<= 60) and text (<= 160)
+    // 450+ chars -> exact word-boundary cuts for both title (<= 60) and text (<= 400)
     let v4 = make_test_voucher(
         &did,
         "2026-01-01T10:00:00Z",
-        Some(&text_250),
+        Some(&text_450),
         None,
         "M",
         "1",
@@ -441,7 +441,7 @@ fn test_word_boundary_truncation_rules() {
     );
     assert_eq!(
         p4[0].skills[0].text.as_deref(),
-        Some(format!("{}…", "d ".repeat(79).trim_end()).as_str())
+        Some(format!("{}…", "d ".repeat(199).trim_end()).as_str())
     );
 }
 

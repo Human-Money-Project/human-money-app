@@ -1610,7 +1610,7 @@
   "marketplace.errorEventDateTooFar": "La fecha del evento no puede superar los 180 días en el futuro.",
   "marketplace.errorEventLocationTooLong": "Máximo {{max}} caracteres permitidos",
   "marketplace.errorPricingTooLong": "Máximo {{max}} caracteres permitidos",
-  "marketplace.errorSkillTextTooLong": "La descripción no puede superar los 160 caracteres",
+  "marketplace.errorSkillTextTooLong": "La descripción no puede superar los 400 caracteres",
   "marketplace.errorSkillTitleRequired": "Se requiere el título de la habilidad",
   "marketplace.errorSkillTitleTooLong": "El título no puede superar los 60 caracteres",
   "marketplace.errorTextTooLong": "Máximo {{max}} caracteres permitidos",

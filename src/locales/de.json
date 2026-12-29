@@ -1610,7 +1610,7 @@
   "marketplace.errorEventDateTooFar": "Der Termin darf maximal 180 Tage in der Zukunft liegen.",
   "marketplace.errorEventLocationTooLong": "Maximal {{max}} Zeichen erlaubt",
   "marketplace.errorPricingTooLong": "Maximal {{max}} Zeichen erlaubt",
-  "marketplace.errorSkillTextTooLong": "Beschreibung darf maximal 160 Zeichen lang sein",
+  "marketplace.errorSkillTextTooLong": "Beschreibung darf maximal 400 Zeichen lang sein",
   "marketplace.errorSkillTitleRequired": "Titel der Fähigkeit ist erforderlich",
   "marketplace.errorSkillTitleTooLong": "Titel darf maximal 60 Zeichen lang sein",
   "marketplace.errorTextTooLong": "Maximal {{max}} Zeichen erlaubt",

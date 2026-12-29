@@ -10,7 +10,7 @@ pub const AVATAR_IMAGE_DIM: u16 = 96;
 
 pub const MAX_SKILLS_PER_CARD: usize = 8;
 pub const MAX_SKILL_TITLE_CHARS: usize = 60;
-pub const MAX_SKILL_TEXT_CHARS: usize = 160;
+pub const MAX_SKILL_TEXT_CHARS: usize = 400;
 pub const MAX_ADS_PER_CARD: usize = 10;
 pub const MAX_IMAGES_PER_AD: usize = 3;
 pub const MAX_EXTRA_IMAGES_PER_AD: usize = MAX_IMAGES_PER_AD - 1;

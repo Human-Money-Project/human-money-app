@@ -683,7 +683,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                                     </div>
 
                                     {skill.text && (
-                                        <p className="text-xs text-theme-light leading-relaxed">{skill.text}</p>
+                                        <p className="text-xs text-theme-light leading-relaxed whitespace-pre-line break-words">{skill.text}</p>
                                     )}
 
                                     {skill.pricing && (

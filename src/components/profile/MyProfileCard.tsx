@@ -1,14 +1,17 @@
 // src/components/profile/MyProfileCard.tsx
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { AlertCircle, Edit3, RefreshCw, Share2, Tag } from "lucide-react";
+import { AlertCircle, Edit3, Eye, RefreshCw, Share2, Tag } from "lucide-react";
 import { FrontendMyMarketProfile } from "../../types";
 import { marketService } from "../../services/marketService";
 import { useSession, SessionContextType } from "../../context/SessionContext";
 import { MY_PROFILE_UPDATED_EVENT, openOwnProfileEditor } from "../../utils/syncEvents";
 import { Button } from "../ui/Button";
+import { ModalShell } from "../ui/ModalShell";
 import { UserAvatar } from "../ui/UserAvatar";
+import { ProfileCardPreview } from "../marketplace/ProfileCardPreview";
 import { hasPublicCardContent } from "../marketplace/useProfileCardEditor";
+import { normalizeReachHops } from "../settings/ReachChainSelector";
 import { formatReachStepLabel } from "../settings/CardVisibilityStatusRow";
 import { normalizeGeoList } from "../../utils/geoUtils";
 import { formatGeoChipLabel } from "../../utils/offlineGeoMap";
@@ -44,6 +47,8 @@ export const MyProfileCard: React.FC<MyProfileCardProps> = ({
     const [isRetrying, setIsRetrying] = useState(false);
     const [isTogglingPublish, setIsTogglingPublish] = useState(false);
     const [publishError, setPublishError] = useState<string | null>(null);
+    const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+    const [previewPerspective, setPreviewPerspective] = useState<'contact' | 'forwarded'>('contact');
     const mountedRef = useRef(true);
     const loadSeqRef = useRef(0);
 
@@ -301,6 +306,23 @@ export const MyProfileCard: React.FC<MyProfileCardProps> = ({
                         <span className="min-w-0">{t("marketplace.publishedToggle", "Veröffentlicht")}</span>
                     </label>
 
+                    {cardHasContent && (
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            data-testid="my-card-preview-btn"
+                            onClick={() => {
+                                setPreviewPerspective('contact');
+                                setIsPreviewOpen(true);
+                            }}
+                            className="flex items-center gap-1.5"
+                        >
+                            <Eye size={14} />
+                            <span>{t("common.preview", "Vorschau")}</span>
+                        </Button>
+                    )}
+
                     <Button
                         type="button"
                         size="sm"
@@ -359,6 +381,51 @@ export const MyProfileCard: React.FC<MyProfileCardProps> = ({
                     ))}
                 </div>
             )}
+
+            <ModalShell
+                isOpen={isPreviewOpen}
+                onClose={() => setIsPreviewOpen(false)}
+                maxWidth="md"
+                title={t("common.preview", "Vorschau")}
+                footer={
+                    <div className="flex flex-wrap items-center justify-end gap-2.5">
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => setIsPreviewOpen(false)}
+                        >
+                            {t("common.close", "Schließen")}
+                        </Button>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="primary"
+                            data-testid="preview-modal-edit-btn"
+                            onClick={() => {
+                                setIsPreviewOpen(false);
+                                handleEditClick();
+                            }}
+                            className="flex items-center gap-1.5"
+                        >
+                            <Edit3 size={14} />
+                            <span>{t("marketplace.editCardBtn", "Bearbeiten")}</span>
+                        </Button>
+                    </div>
+                }
+            >
+                <div data-testid="my-card-preview-modal-body">
+                    <ProfileCardPreview
+                        profile={effectiveProfile.profile}
+                        visibility={effectiveProfile.visibility}
+                        skills={effectiveProfile.skills}
+                        published={effectiveProfile.published}
+                        maxHops={normalizeReachHops(effectiveProfile.maxHops)}
+                        previewPerspective={previewPerspective}
+                        onPerspectiveChange={setPreviewPerspective}
+                    />
+                </div>
+            </ModalShell>
         </div>
     );
 };

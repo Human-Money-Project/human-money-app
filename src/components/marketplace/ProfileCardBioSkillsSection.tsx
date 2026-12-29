@@ -5,6 +5,12 @@ import { Briefcase, ChevronDown, ChevronUp, Plus, Trash2 } from 'lucide-react';
 import { Skill } from '../../types';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
+import {
+    MAX_SKILLS_PER_CARD,
+    MAX_SKILL_PRICING_CHARS,
+    MAX_SKILL_TEXT_CHARS,
+    MAX_SKILL_TITLE_CHARS,
+} from './useProfileCardEditor';
 
 export interface ProfileCardBioSkillsSectionProps {
     skills: Skill[];
@@ -44,7 +50,7 @@ export const ProfileCardBioSkillsSection: React.FC<ProfileCardBioSkillsSectionPr
                     variant="outline"
                     data-testid="add-skill-button"
                     onClick={onAddSkill}
-                    disabled={skills.length >= 8}
+                    disabled={skills.length >= MAX_SKILLS_PER_CARD}
                     className="flex items-center gap-1 self-start sm:self-auto shrink-0"
                 >
                     <Plus size={14} className="shrink-0" />
@@ -97,27 +103,45 @@ export const ProfileCardBioSkillsSection: React.FC<ProfileCardBioSkillsSectionPr
                                 </div>
                             </div>
 
-                            <Input
-                                placeholder={t('marketplace.skillTitlePlaceholder', 'Titel, z. B. Fahrradreparatur (max 60)')}
-                                value={skill.title}
-                                data-testid={`skill-title-${index}`}
-                                onChange={(e) => onSkillChange(index, 'title', e.target.value)}
-                                maxLength={60}
-                                required
-                            />
-                            <Input
-                                placeholder={t('marketplace.skillTextPlaceholder', 'Kurzbeschreibung (optional, max 160)')}
-                                value={skill.text || ''}
-                                data-testid={`skill-text-${index}`}
-                                onChange={(e) => onSkillChange(index, 'text', e.target.value)}
-                                maxLength={160}
-                            />
+                            <div className="space-y-1">
+                                <div className="flex justify-end">
+                                    <span className={`text-[10px] tabular-nums ${skill.title.trim().length > MAX_SKILL_TITLE_CHARS ? 'text-rose-600 font-bold' : 'text-theme-light'}`}>
+                                        {skill.title.trim().length} / {MAX_SKILL_TITLE_CHARS}
+                                    </span>
+                                </div>
+                                <Input
+                                    placeholder={t('marketplace.skillTitlePlaceholder', 'Titel, z. B. Fahrradreparatur (max 60)')}
+                                    value={skill.title}
+                                    data-testid={`skill-title-${index}`}
+                                    onChange={(e) => onSkillChange(index, 'title', e.target.value)}
+                                    maxLength={MAX_SKILL_TITLE_CHARS}
+                                    required
+                                />
+                            </div>
+                            <div className="space-y-1">
+                                <div className="flex justify-end">
+                                    <span
+                                        data-testid={`skill-text-counter-${index}`}
+                                        className={`text-[10px] tabular-nums ${(skill.text || '').trim().length > MAX_SKILL_TEXT_CHARS ? 'text-rose-600 font-bold' : 'text-theme-light'}`}
+                                    >
+                                        {(skill.text || '').trim().length} / {MAX_SKILL_TEXT_CHARS}
+                                    </span>
+                                </div>
+                                <textarea
+                                    placeholder={t('marketplace.skillTextPlaceholder', 'Kurze Beschreibung der Fähigkeit oder des Angebots...')}
+                                    value={skill.text || ''}
+                                    data-testid={`skill-text-${index}`}
+                                    onChange={(e) => onSkillChange(index, 'text', e.target.value)}
+                                    maxLength={MAX_SKILL_TEXT_CHARS}
+                                    className="w-full bg-white border border-theme-subtle rounded-xl px-4 py-3 text-base sm:text-sm text-theme-secondary shadow-inner-soft transition-all duration-300 focus:outline-none focus:ring-2 focus:ring-theme-primary/20 focus:border-theme-primary placeholder-theme-placeholder/50 min-h-[96px] resize-y leading-relaxed"
+                                />
+                            </div>
                             <Input
                                 placeholder={t('marketplace.skillPricingPlaceholder', 'Preis / Richtwert, z. B. 1 Std. Hilfe (optional, max 40)')}
                                 value={skill.pricing || ''}
                                 data-testid={`skill-pricing-${index}`}
                                 onChange={(e) => onSkillChange(index, 'pricing', e.target.value)}
-                                maxLength={40}
+                                maxLength={MAX_SKILL_PRICING_CHARS}
                             />
                             <label className="flex items-center gap-2 pt-1 cursor-pointer">
                                 <input

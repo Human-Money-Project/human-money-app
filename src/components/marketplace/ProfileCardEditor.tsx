@@ -1,7 +1,7 @@
 // src/components/marketplace/ProfileCardEditor.tsx
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { User } from 'lucide-react';
+import { Edit3, Eye, User } from 'lucide-react';
 import {
     FrontendMyMarketProfile,
     FrontendSaveMyMarketProfileRequest,
@@ -160,30 +160,34 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
                     onApplyPreset={handleApplyPresetWithPreview}
                 />
 
-                <div className="flex lg:hidden bg-bg-app p-1 rounded-xl border border-theme-subtle">
+                <div className="flex lg:hidden bg-bg-card-alternate p-1.5 rounded-2xl border border-theme-light-border/40 gap-1.5 shadow-inner-soft">
                     <button
                         type="button"
                         data-testid="mobile-editor-tab"
+                        aria-pressed={!showMobilePreview}
                         onClick={() => setShowMobilePreview(false)}
-                        className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                        className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
                             !showMobilePreview
-                                ? 'bg-white text-theme-secondary shadow-xs'
-                                : 'text-theme-light hover:text-theme-secondary'
+                                ? 'bg-theme-primary text-white border-theme-primary shadow-sm'
+                                : 'bg-white text-theme-secondary border-theme-light-border/40 hover:border-theme-primary/50 hover:text-theme-primary'
                         }`}
                     >
-                        {t('marketplace.editCardBtn', 'Bearbeiten')}
+                        <Edit3 size={14} className="shrink-0" />
+                        <span>{t('marketplace.editCardBtn', 'Bearbeiten')}</span>
                     </button>
                     <button
                         type="button"
                         data-testid="mobile-preview-toggle"
+                        aria-pressed={showMobilePreview}
                         onClick={() => setShowMobilePreview(true)}
-                        className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                        className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
                             showMobilePreview
-                                ? 'bg-white text-theme-secondary shadow-xs'
-                                : 'text-theme-light hover:text-theme-secondary'
+                                ? 'bg-theme-primary text-white border-theme-primary shadow-sm'
+                                : 'bg-white text-theme-secondary border-theme-light-border/40 hover:border-theme-primary/50 hover:text-theme-primary'
                         }`}
                     >
-                        {t('marketplace.mobilePreviewTab', 'Vorschau')}
+                        <Eye size={14} className="shrink-0" />
+                        <span>{t('marketplace.mobilePreviewTab', 'Vorschau')}</span>
                     </button>
                 </div>
 

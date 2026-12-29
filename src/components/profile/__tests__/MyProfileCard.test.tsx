@@ -139,4 +139,46 @@ describe('MyProfileCard Component', () => {
       spy.mockRestore();
     }
   });
+
+  it('hides preview button on empty card, opens standalone preview modal on non-empty card, and closes preview before opening editor', () => {
+    const onEdit = vi.fn();
+    const emptyCardProfile: FrontendMyMarketProfile = {
+      profile: { id: 'did:key:z6MkEmpty' },
+      visibility: baseVisibility,
+      skills: [],
+      maxHops: 2,
+      validityYears: 2,
+      allowInquiries: true,
+      published: false,
+      qrIsPartial: false,
+      ads: [],
+    };
+
+    const { rerender } = render(
+      <MyProfileCard myProfile={emptyCardProfile} onEdit={onEdit} />
+    );
+    expect(screen.queryByTestId('my-card-preview-btn')).not.toBeInTheDocument();
+
+    const filledProfile: FrontendMyMarketProfile = {
+      ...emptyCardProfile,
+      profile: { id: 'did:key:z6MkAlice', firstName: 'Alice', lastName: 'Muster' },
+      skills: [{ title: 'Reparatur', text: 'Erste Zeile\nZweite Zeile' }],
+      published: true,
+    };
+
+    rerender(<MyProfileCard myProfile={filledProfile} onEdit={onEdit} />);
+    const previewBtn = screen.getByTestId('my-card-preview-btn');
+    fireEvent.click(previewBtn);
+
+    const previewBody = screen.getByTestId('my-card-preview-modal-body');
+    expect(previewBody).toBeInTheDocument();
+    expect(previewBody).toHaveTextContent('Alice Muster');
+    expect(previewBody).toHaveTextContent('Reparatur');
+    expect(previewBody).toHaveTextContent('Erste Zeile');
+    expect(previewBody).toHaveTextContent('Zweite Zeile');
+
+    fireEvent.click(screen.getByTestId('preview-modal-edit-btn'));
+    expect(screen.queryByTestId('my-card-preview-modal-body')).not.toBeInTheDocument();
+    expect(onEdit).toHaveBeenCalledTimes(1);
+  });
 });

@@ -548,9 +548,14 @@ describe('ProfileCardEditor Component', () => {
     expect(screen.getByText(/maximal 60 Zeichen|not exceed 60 characters/i)).toBeInTheDocument();
 
     fireEvent.change(titleInput, { target: { value: 'Gültig' } });
-    fireEvent.change(textInput, { target: { value: 'D'.repeat(161) } });
+    fireEvent.change(textInput, { target: { value: 'D'.repeat(401) } });
     fireEvent.submit(form);
-    expect(screen.getByText(/maximal 160 Zeichen|not exceed 160 characters/i)).toBeInTheDocument();
+    expect(screen.getByText(/maximal 400 Zeichen|not exceed 400 characters/i)).toBeInTheDocument();
+
+    fireEvent.change(textInput, { target: { value: 'Zeile 1\nZeile 2' } });
+    expect(screen.getByTestId('skill-text-counter-0')).toHaveTextContent('15 / 400');
+    expect(textInput.tagName).toBe('TEXTAREA');
+    expect(textInput).toHaveAttribute('maxLength', '400');
 
     fireEvent.change(textInput, { target: { value: 'Kurze Beschreibung' } });
     fireEvent.change(pricingInput, { target: { value: 'P'.repeat(41) } });
