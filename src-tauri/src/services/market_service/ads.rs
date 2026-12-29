@@ -87,50 +87,169 @@ fn validate_ad_input(ad_input: &FrontendAdInput) -> Result<(), FrontendError> {
             )));
         }
     }
+    if let Some(ref extras) = ad_input.extra_images {
+        if extras.len() > humoco_market::MAX_EXTRA_IMAGES_PER_AD {
+            return Err(FrontendError::from(format!(
+                "Extra ad images count {} exceeds maximum {}",
+                extras.len(),
+                humoco_market::MAX_EXTRA_IMAGES_PER_AD
+            )));
+        }
+    }
     Ok(())
 }
 
-fn prepare_ad_media_token(
+fn ensure_active_media_limit<'a>(
+    stored: &StoredOwnMarketProfile,
+    exclude_ad_id: Option<&str>,
+    candidate_tokens: impl IntoIterator<Item = &'a str>,
+    now: u64,
+) -> Result<(), FrontendError> {
+    let mut unique: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for entry in &stored.ads {
+        if Some(entry.ad.id.as_str()) != exclude_ad_id && entry.is_published_active(now) {
+            for tok in entry.ad.all_image_tokens() {
+                unique.insert(tok);
+            }
+        }
+    }
+    for tok in candidate_tokens {
+        unique.insert(tok);
+    }
+    if unique.len() > humoco_market::MAX_AD_IMAGES_TOTAL {
+        return Err(FrontendError::with_code(
+            "error.market.mediaLimitReached",
+            "Maximum number of active ad images reached.",
+        ));
+    }
+    Ok(())
+}
+
+fn queue_unused_media_deletes(
+    batch: &mut crate::state::ProfileBatchCommit,
+    stored: &StoredOwnMarketProfile,
+    removed_tokens: Vec<String>,
+) {
+    let mut seen = std::collections::HashSet::new();
+    for old_t in removed_tokens {
+        if !seen.insert(old_t.clone()) {
+            continue;
+        }
+        let is_used = stored
+            .ads
+            .iter()
+            .any(|a| a.ad.all_image_tokens().any(|t| t == old_t.as_str()));
+        if !is_used {
+            batch.delete_sealed_blob(crate::state::own_media_storage_key(&old_t));
+        }
+    }
+}
+
+fn seal_ad_image_data_uri(
+    service: &mut AppService,
+    uri_trimmed: &str,
+) -> Result<(String, Vec<u8>), FrontendError> {
+    if uri_trimmed.len() > 140_000 || uri_trimmed.chars().any(char::is_control) {
+        return Err(FrontendError::from(
+            "Ad image data URI exceeds maximum length or contains control characters".to_string(),
+        ));
+    }
+    if !humoco_market::is_supported_media_data_uri(uri_trimmed) {
+        return Err(FrontendError::from(format!(
+            "Ad image data URI must start with '{}', '{}', or '{}'",
+            humoco_market::MEDIA_DATA_URI_PREFIX,
+            humoco_market::JPEG_DATA_URI_PREFIX,
+            humoco_market::PNG_DATA_URI_PREFIX
+        )));
+    }
+    let media_bytes = humoco_market::extract_media_bytes(uri_trimmed)
+        .map_err(|e| FrontendError::from(e.to_string()))?;
+
+    let raw_id = service
+        .with_wallet(|w| w.get_user_id().to_string())
+        .map_err(FrontendError::from)?;
+    let validated_raw = human_money_core::ValidatedUserId::parse(&raw_id)
+        .map_err(|e| FrontendError::from(format!("Failed to parse wallet DID: {}", e)))?;
+
+    let (token, _blob_id, _ciphertext) =
+        humoco_market::seal_media_blob(validated_raw.as_str(), &media_bytes)
+            .map_err(|e| FrontendError::from(e.to_string()))?;
+
+    Ok((token, media_bytes))
+}
+
+fn prepare_ad_media_tokens(
     service: &mut AppService,
     image_webp_data_uri: &Option<Option<String>>,
-    existing_token: Option<String>,
-) -> Result<Option<(String, Vec<u8>)>, FrontendError> {
-    match image_webp_data_uri {
-        Some(None) => Ok(None),
-        Some(Some(ref uri)) if uri.trim().is_empty() => Ok(None),
-        Some(Some(ref uri)) => {
-            let uri_trimmed = uri.trim();
-            if uri_trimmed.len() > 140_000 || uri_trimmed.chars().any(char::is_control) {
-                return Err(FrontendError::from(
-                    "Ad image data URI exceeds maximum length or contains control characters"
-                        .to_string(),
-                ));
-            }
-            if !humoco_market::is_supported_media_data_uri(uri_trimmed) {
-                return Err(FrontendError::from(format!(
-                    "Ad image data URI must start with '{}', '{}', or '{}'",
-                    humoco_market::MEDIA_DATA_URI_PREFIX,
-                    humoco_market::JPEG_DATA_URI_PREFIX,
-                    humoco_market::PNG_DATA_URI_PREFIX
-                )));
-            }
-            let media_bytes = humoco_market::extract_media_bytes(uri_trimmed)
-                .map_err(|e| FrontendError::from(e.to_string()))?;
-
-            let raw_id = service
-                .with_wallet(|w| w.get_user_id().to_string())
-                .map_err(FrontendError::from)?;
-            let validated_raw = human_money_core::ValidatedUserId::parse(&raw_id)
-                .map_err(|e| FrontendError::from(format!("Failed to parse wallet DID: {}", e)))?;
-
-            let (token, _blob_id, _ciphertext) =
-                humoco_market::seal_media_blob(validated_raw.as_str(), &media_bytes)
-                    .map_err(|e| FrontendError::from(e.to_string()))?;
-
-            Ok(Some((token, media_bytes)))
-        }
-        None => Ok(existing_token.map(|t| (t, Vec::new()))),
+    extra_images: &Option<Vec<String>>,
+    existing_cover: Option<String>,
+    existing_extras: &[String],
+) -> Result<(Option<String>, Vec<String>, Vec<(String, Vec<u8>)>), FrontendError> {
+    let mut allowed_existing: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    if let Some(ref c) = existing_cover {
+        allowed_existing.insert(c.as_str());
     }
+    for e in existing_extras {
+        allowed_existing.insert(e.as_str());
+    }
+
+    let mut pending_blobs: Vec<(String, Vec<u8>)> = Vec::new();
+    let cover_opt = match image_webp_data_uri {
+        Some(None) => None,
+        Some(Some(ref uri)) if uri.trim().is_empty() => None,
+        Some(Some(ref uri)) => {
+            let (tok, bytes) = seal_ad_image_data_uri(service, uri.trim())?;
+            pending_blobs.push((crate::state::own_media_storage_key(&tok), bytes));
+            Some(tok)
+        }
+        None => existing_cover.clone(),
+    };
+
+    let raw_extras: Vec<String> = match extra_images {
+        None => existing_extras.to_vec(),
+        Some(items) => {
+            let mut resolved = Vec::with_capacity(items.len());
+            for item in items {
+                let trimmed = item.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if humoco_market::is_valid_image_token(trimmed) {
+                    if !allowed_existing.contains(trimmed) {
+                        return Err(FrontendError::from(
+                            "Cannot retain an image token not already attached to this ad."
+                                .to_string(),
+                        ));
+                    }
+                    resolved.push(trimmed.to_string());
+                } else {
+                    let (tok, bytes) = seal_ad_image_data_uri(service, trimmed)?;
+                    pending_blobs.push((crate::state::own_media_storage_key(&tok), bytes));
+                    resolved.push(tok);
+                }
+            }
+            resolved
+        }
+    };
+
+    // Preserve cover-first ordering, promote the first extra image if the cover was removed,
+    // and deduplicate within the same ad.
+    let mut ordered: Vec<String> = Vec::new();
+    if let Some(c) = cover_opt {
+        ordered.push(c);
+    }
+    for tok in raw_extras {
+        if !ordered.contains(&tok) && ordered.len() < humoco_market::MAX_IMAGES_PER_AD {
+            ordered.push(tok);
+        }
+    }
+
+    let final_cover = if ordered.is_empty() {
+        None
+    } else {
+        Some(ordered.remove(0))
+    };
+    Ok((final_cover, ordered, pending_blobs))
 }
 
 fn resolve_ad_event_expiry(
@@ -239,8 +358,9 @@ fn apply_existing_ad_update(
     event_location: Option<String>,
     event_coordinates: Option<String>,
     new_image_token: Option<String>,
+    new_extra_image_tokens: Vec<String>,
     now: u64,
-) -> Result<(bool, Option<String>), FrontendError> {
+) -> Result<(bool, Vec<String>), FrontendError> {
     let was_expired = stored.ads[idx].ad.expires_at <= now;
     let was_published_active = stored.ads[idx].is_published_active(now);
     let existing_id = stored.ads[idx].ad.id.clone();
@@ -250,18 +370,25 @@ fn apply_existing_ad_update(
         Some(exp) => exp > now,
         None => !was_expired || stored.ads[idx].ad.kind == humoco_market::AdKind::Event,
     };
-    if target_published && will_be_active && !was_published_active {
-        let other_active = stored
-            .ads
-            .iter()
-            .filter(|a| a.ad.id != existing_id && a.is_published_active(now))
-            .count();
-        if other_active >= humoco_market::MAX_ADS_PER_CARD {
-            return Err(FrontendError::with_code(
-                "error.market.adLimitReached",
-                "Maximum number of active ads reached.",
-            ));
+    if target_published && will_be_active {
+        if !was_published_active {
+            let other_active = stored
+                .ads
+                .iter()
+                .filter(|a| a.ad.id != existing_id && a.is_published_active(now))
+                .count();
+            if other_active >= humoco_market::MAX_ADS_PER_CARD {
+                return Err(FrontendError::with_code(
+                    "error.market.adLimitReached",
+                    "Maximum number of active ads reached.",
+                ));
+            }
         }
+        let candidate = new_image_token
+            .as_deref()
+            .into_iter()
+            .chain(new_extra_image_tokens.iter().map(String::as_str));
+        ensure_active_media_limit(stored, Some(&existing_id), candidate, now)?;
     }
     let draft_count = stored.ads.iter().filter(|a| !a.published).count();
     if !target_published && !was_draft && draft_count >= MAX_LOCAL_DRAFT_ADS {
@@ -278,7 +405,10 @@ fn apply_existing_ad_update(
     entry.published = target_published;
     let existing = &mut entry.ad;
     let old_kind = existing.kind;
-    let old_token = existing.image_token.clone();
+    let old_tokens: Vec<String> = existing
+        .all_image_tokens()
+        .map(str::to_string)
+        .collect();
     existing.kind = ad_input.kind;
     existing.category = ad_input.category;
     existing.title = title_trimmed;
@@ -287,6 +417,7 @@ fn apply_existing_ad_update(
     existing.allow_inquiries = ad_input.allow_inquiries;
     existing.is_remote = ad_input.is_remote;
     existing.image_token = new_image_token.clone();
+    existing.extra_image_tokens = new_extra_image_tokens;
 
     if let Some(new_event_expiry) = computed_event_expiry {
         existing.event_at = ad_input.event_at;
@@ -310,8 +441,11 @@ fn apply_existing_ad_update(
 
     let now_published_active = entry.is_published_active(now);
     let needs_card_rebuild = was_published_active || now_published_active;
-    let old_token_to_clean = old_token.filter(|old_t| Some(old_t) != new_image_token.as_ref());
-    Ok((needs_card_rebuild, old_token_to_clean))
+    let removed_tokens: Vec<String> = old_tokens
+        .into_iter()
+        .filter(|old_t| !entry.ad.all_image_tokens().any(|t| t == old_t.as_str()))
+        .collect();
+    Ok((needs_card_rebuild, removed_tokens))
 }
 
 fn insert_new_ad_entry(
@@ -321,6 +455,7 @@ fn insert_new_ad_entry(
     event_location: Option<String>,
     event_coordinates: Option<String>,
     new_image_token: Option<String>,
+    new_extra_image_tokens: Vec<String>,
     now: u64,
 ) -> Result<bool, FrontendError> {
     let publish = ad_input.published.unwrap_or(false);
@@ -336,6 +471,11 @@ fn insert_new_ad_entry(
                 "Maximum number of active ads reached.",
             ));
         }
+        let candidate = new_image_token
+            .as_deref()
+            .into_iter()
+            .chain(new_extra_image_tokens.iter().map(String::as_str));
+        ensure_active_media_limit(stored, None, candidate, now)?;
     } else if stored.ads.iter().filter(|a| !a.published).count() >= MAX_LOCAL_DRAFT_ADS {
         return Err(FrontendError::from(format!(
             "Maximum number of {} local draft ads reached.",
@@ -364,6 +504,7 @@ fn insert_new_ad_entry(
             allow_inquiries: ad_input.allow_inquiries,
             is_remote: ad_input.is_remote,
             image_token: new_image_token,
+            extra_image_tokens: new_extra_image_tokens,
             event_at: ad_input.event_at,
             event_all_day: ad_input.event_all_day,
             event_location,
@@ -396,15 +537,19 @@ pub fn upsert_ad_impl(
         resolve_ad_event_expiry(&ad_input, existing_idx.map(|idx| &stored.ads[idx].ad), now)?;
     let (event_location, event_coordinates) = resolve_event_place_fields(&ad_input)?;
 
-    let existing_token = existing_idx.and_then(|idx| stored.ads[idx].ad.image_token.clone());
-    let new_media =
-        prepare_ad_media_token(&mut service, &ad_input.image_webp_data_uri, existing_token)?;
-    let new_image_token = new_media.as_ref().map(|(t, _)| t.clone());
-    let pending_media_blob: Option<(String, Vec<u8>)> = new_media
-        .filter(|(_, bytes)| !bytes.is_empty())
-        .map(|(t, bytes)| (crate::state::own_media_storage_key(&t), bytes));
+    let existing_cover = existing_idx.and_then(|idx| stored.ads[idx].ad.image_token.clone());
+    let existing_extras: Vec<String> = existing_idx
+        .map(|idx| stored.ads[idx].ad.extra_image_tokens.clone())
+        .unwrap_or_default();
+    let (new_image_token, new_extra_image_tokens, pending_media_blobs) = prepare_ad_media_tokens(
+        &mut service,
+        &ad_input.image_webp_data_uri,
+        &ad_input.extra_images,
+        existing_cover,
+        &existing_extras,
+    )?;
 
-    let (needs_card_rebuild, old_token_to_clean) = if let Some(idx) = existing_idx {
+    let (needs_card_rebuild, removed_tokens) = if let Some(idx) = existing_idx {
         apply_existing_ad_update(
             &mut stored,
             idx,
@@ -413,6 +558,7 @@ pub fn upsert_ad_impl(
             event_location,
             event_coordinates,
             new_image_token,
+            new_extra_image_tokens,
             now,
         )?
     } else {
@@ -423,9 +569,10 @@ pub fn upsert_ad_impl(
             event_location,
             event_coordinates,
             new_image_token,
+            new_extra_image_tokens,
             now,
         )?;
-        (rebuild, None)
+        (rebuild, Vec::new())
     };
 
     let was_card_published = stored.published;
@@ -442,18 +589,10 @@ pub fn upsert_ad_impl(
     }
 
     let mut batch = crate::state::ProfileBatchCommit::new();
-    if let Some((media_key, media_bytes)) = pending_media_blob {
+    for (media_key, media_bytes) in pending_media_blobs {
         batch.own_media_blob(media_key, media_bytes);
     }
-    if let Some(ref old_t) = old_token_to_clean {
-        let is_used = stored
-            .ads
-            .iter()
-            .any(|a| a.ad.image_token.as_deref() == Some(old_t.as_str()));
-        if !is_used {
-            batch.delete_sealed_blob(crate::state::own_media_storage_key(old_t));
-        }
-    }
+    queue_unused_media_deletes(&mut batch, &stored, removed_tokens);
     batch.own_market_profile(stored.clone());
     batch
         .commit(state, &mut service, pw)
@@ -501,6 +640,17 @@ pub fn set_ad_published_impl(
                     "Maximum number of active ads reached.",
                 ));
             }
+            let ad_tokens: Vec<String> = stored.ads[ad_idx]
+                .ad
+                .all_image_tokens()
+                .map(str::to_string)
+                .collect();
+            ensure_active_media_limit(
+                &stored,
+                Some(&id),
+                ad_tokens.iter().map(String::as_str),
+                now,
+            )?;
         }
 
         let entry = &mut stored.ads[ad_idx];
@@ -616,6 +766,17 @@ pub fn renew_ad_impl(
                 "Maximum number of active ads reached.",
             ));
         }
+        let ad_tokens: Vec<String> = stored.ads[ad_idx]
+            .ad
+            .all_image_tokens()
+            .map(str::to_string)
+            .collect();
+        ensure_active_media_limit(
+            &stored,
+            Some(&id),
+            ad_tokens.iter().map(String::as_str),
+            now,
+        )?;
     }
 
     let target_expires_at = now.saturating_add(duration_days.saturating_mul(86_400));
@@ -658,7 +819,11 @@ pub fn delete_ad_impl(
         .ok_or_else(|| FrontendError::from("Ad not found".to_string()))?;
     let was_published_active = stored.ads[ad_idx].is_published_active(now);
     let was_card_published = stored.published;
-    let old_token_opt = stored.ads[ad_idx].ad.image_token.clone();
+    let old_tokens: Vec<String> = stored.ads[ad_idx]
+        .ad
+        .all_image_tokens()
+        .map(str::to_string)
+        .collect();
     stored.ads.remove(ad_idx);
 
     if stored.published && was_published_active {
@@ -675,15 +840,7 @@ pub fn delete_ad_impl(
 
     let mut batch = crate::state::ProfileBatchCommit::new();
     batch.own_market_profile(stored.clone());
-    if let Some(ref old_t) = old_token_opt {
-        let is_used = stored
-            .ads
-            .iter()
-            .any(|a| a.ad.image_token.as_deref() == Some(old_t.as_str()));
-        if !is_used {
-            batch.delete_sealed_blob(crate::state::own_media_storage_key(old_t));
-        }
-    }
+    queue_unused_media_deletes(&mut batch, &stored, old_tokens);
     batch
         .commit(state, &mut service, pw)
         .map_err(FrontendError::from)?;

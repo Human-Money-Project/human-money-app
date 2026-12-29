@@ -29,6 +29,95 @@ import { CopyButton } from '../ui/CopyButton';
 import { ModalShell } from '../ui/ModalShell';
 import { TrustBadge } from '../ui/TrustBadge';
 import { UserAvatar } from '../ui/UserAvatar';
+import { useAdImage } from './useAdImage';
+
+interface ExtraAdImageTileProps {
+    ownerDid: string;
+    token: string;
+    alt: string;
+    index: number;
+    isOwn?: boolean;
+    authorHops?: number;
+    mediaAutoLoadMaxHops: number;
+    wifiOnly: boolean;
+    forceLoad: boolean;
+}
+
+const ExtraAdImageTile: React.FC<ExtraAdImageTileProps> = ({
+    ownerDid,
+    token,
+    alt,
+    index,
+    isOwn,
+    authorHops,
+    mediaAutoLoadMaxHops,
+    wifiOnly,
+    forceLoad,
+}) => {
+    const { t } = useTranslation();
+    const {
+        imageUri,
+        imageFailed,
+        isImageLoading,
+        shouldAutoLoad,
+        manualLoadRequested,
+        requestManualLoad,
+        markImageFailed,
+    } = useAdImage({
+        ownerDid,
+        imageToken: token,
+        isOwn,
+        authorHops,
+        mediaAutoLoadMaxHops,
+        wifiOnly,
+        forceLoad,
+    });
+
+    if (imageUri && !imageFailed) {
+        return (
+            <img
+                src={imageUri}
+                alt={alt}
+                data-testid={`ad-detail-extra-image-${index}`}
+                className="w-full h-40 object-cover rounded-xl bg-bg-app border border-theme-subtle/50"
+                onError={markImageFailed}
+            />
+        );
+    }
+    if (imageFailed) {
+        return (
+            <div
+                data-testid={`ad-detail-extra-image-unavailable-${index}`}
+                className="w-full h-40 rounded-xl bg-bg-app border border-theme-subtle/60 text-theme-light flex flex-col items-center justify-center gap-1.5 text-xs"
+            >
+                <ImageOff size={16} className="text-theme-light/70" />
+                <span>{t('marketplace.imageUnavailable', 'Bild nicht mehr verfügbar')}</span>
+            </div>
+        );
+    }
+    if (!shouldAutoLoad && !manualLoadRequested) {
+        return (
+            <button
+                type="button"
+                onClick={requestManualLoad}
+                data-testid={`ad-detail-extra-image-load-${index}`}
+                className="w-full h-40 rounded-xl bg-bg-app border border-theme-subtle text-theme-primary flex flex-col items-center justify-center gap-1.5 text-xs font-semibold hover:bg-theme-primary/5 transition-colors"
+            >
+                <ImageIcon size={16} />
+                <span>{t('marketplace.loadImageBtn')}</span>
+            </button>
+        );
+    }
+    if (isImageLoading) {
+        return (
+            <div
+                className="w-full h-40 rounded-xl bg-bg-app animate-pulse border border-theme-subtle/50"
+                aria-hidden="true"
+            />
+        );
+    }
+    return null;
+};
 
 export interface AdTrustDto {
     score: number;
@@ -66,6 +155,9 @@ export interface AdDetailModalProps {
     manualLoadRequested: boolean;
     onRequestManualLoad: () => void;
     onImageError: () => void;
+    authorHops?: number;
+    mediaAutoLoadMaxHops?: number;
+    wifiOnly?: boolean;
     onEditOwnAd?: (ad: Ad) => void;
     onInquire?: (ad: Ad, ownerDid: string, ownerName: string) => void;
     onPay?: (ownerDid: string) => void;
@@ -98,6 +190,9 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
     manualLoadRequested,
     onRequestManualLoad,
     onImageError,
+    authorHops,
+    mediaAutoLoadMaxHops = 2,
+    wifiOnly = false,
     onEditOwnAd,
     onInquire,
     onPay,
@@ -364,6 +459,28 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                             aria-hidden="true"
                         />
                     ) : null
+                )}
+
+                {ad.extraImageTokens && ad.extraImageTokens.length > 0 && (
+                    <div
+                        data-testid="ad-detail-extra-images"
+                        className="grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+                    >
+                        {ad.extraImageTokens.map((tok, idx) => (
+                            <ExtraAdImageTile
+                                key={tok}
+                                ownerDid={ownerDid}
+                                token={tok}
+                                alt={`${ad.title} (${idx + 2})`}
+                                index={idx}
+                                isOwn={isOwn}
+                                authorHops={authorHops}
+                                mediaAutoLoadMaxHops={mediaAutoLoadMaxHops}
+                                wifiOnly={wifiOnly}
+                                forceLoad={manualLoadRequested}
+                            />
+                        ))}
+                    </div>
                 )}
 
                 {ad.text && (

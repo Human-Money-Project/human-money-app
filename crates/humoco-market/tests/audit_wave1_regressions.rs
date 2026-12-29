@@ -202,6 +202,7 @@ fn test_h21_card_store_future_bounds_and_inquiry_message_validation() {
         allow_inquiries: false,
         is_remote: false,
         image_token: None,
+        extra_image_tokens: Vec::new(),
         event_at: None,
         event_all_day: false,
         event_location: None,

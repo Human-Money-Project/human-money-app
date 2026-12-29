@@ -7,6 +7,7 @@ import type {
     FrontendMyMarketProfile,
     FrontendSaveMyMarketProfileRequest,
 } from '../../types';
+import { MAX_ADS_PER_CARD } from '../../utils/adEventFormat';
 import { openOwnProfileEditor } from '../../utils/syncEvents';
 import { ConfirmationModal } from '../ui/ConfirmationModal';
 import { QuickContactModal } from '../profile/QuickContactModal';
@@ -74,7 +75,7 @@ export function MarketplaceModals({
                 onSave={onSaveAd}
                 editingAd={editingAd}
                 activeAdsCount={activePublishedMyAdsCount}
-                maxAds={currentProfile?.mediaMaxCount ?? 10}
+                maxAds={MAX_ADS_PER_CARD}
                 cardPublished={currentProfile.published}
                 onOpenProfileEditor={() => {
                     onCloseAdEditor();

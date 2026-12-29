@@ -214,7 +214,7 @@ pub(crate) fn prune_media_cache_with_limits(
     let mut referenced_keys = std::collections::HashSet::new();
     for sc in card_store.cards.values() {
         for ad in humoco_market::active_ads(&sc.card, 0) {
-            if let Some(ref token) = ad.image_token {
+            for token in ad.all_image_tokens() {
                 if let Ok(blob_id) = humoco_market::derive_media_blob_id(token) {
                     referenced_keys.insert(crate::state::cached_media_storage_key(&blob_id));
                 }

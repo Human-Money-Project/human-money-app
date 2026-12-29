@@ -15,10 +15,10 @@ use sha2::{Digest, Sha256};
 use crate::error::MarketError;
 use crate::model::{
     is_false, Ad, AdKind, CardPayloadInput, DropDescriptor, Skill, WireFilter,
-    AD_MAX_DURATION_SECS, CARD_SD_PADDED_LEN, MAX_ADS_PER_CARD, MAX_AD_TEXT_CHARS,
-    MAX_AD_TITLE_CHARS, MAX_CARD_DROPS, MAX_CARD_WIRE_BYTES, MAX_EVENT_COORDINATES_CHARS,
-    MAX_EVENT_LOCATION_CHARS, MAX_PRICING_CHARS,
-    MAX_SKILLS_PER_CARD, MAX_SKILL_TEXT_CHARS, MAX_SKILL_TITLE_CHARS,
+    AD_MAX_DURATION_SECS, CARD_SD_PADDED_LEN, MAX_ADS_PER_CARD, MAX_AD_IMAGES_TOTAL,
+    MAX_AD_TEXT_CHARS, MAX_AD_TITLE_CHARS, MAX_CARD_DROPS, MAX_CARD_WIRE_BYTES,
+    MAX_EVENT_COORDINATES_CHARS, MAX_EVENT_LOCATION_CHARS, MAX_EXTRA_IMAGES_PER_AD,
+    MAX_PRICING_CHARS, MAX_SKILLS_PER_CARD, MAX_SKILL_TEXT_CHARS, MAX_SKILL_TITLE_CHARS,
 };
 
 pub const SD_CARD_TYP: &str = "humoco-card+sd-jwt";
@@ -573,6 +573,36 @@ fn validate_card_item_fields(item: &CardItem, valid_until: u64) -> Result<(), Ma
                     )));
                 }
             }
+            if ad.extra_image_tokens.len() > MAX_EXTRA_IMAGES_PER_AD {
+                return Err(MarketError::Validation(format!(
+                    "Ad extra_image_tokens count {} exceeds MAX_EXTRA_IMAGES_PER_AD {}",
+                    ad.extra_image_tokens.len(),
+                    MAX_EXTRA_IMAGES_PER_AD
+                )));
+            }
+            if ad.image_token.is_none() && !ad.extra_image_tokens.is_empty() {
+                return Err(MarketError::Validation(
+                    "Ad cannot specify extra_image_tokens without a cover image_token".to_string(),
+                ));
+            }
+            let mut seen_ad_tokens: HashSet<&str> = HashSet::new();
+            if let Some(ref token) = ad.image_token {
+                seen_ad_tokens.insert(token.as_str());
+            }
+            for token in &ad.extra_image_tokens {
+                if !crate::media::is_valid_image_token(token) {
+                    return Err(MarketError::Validation(format!(
+                        "Invalid ad extra image_token '{}': expected 32 lowercase hex chars",
+                        token
+                    )));
+                }
+                if !seen_ad_tokens.insert(token.as_str()) {
+                    return Err(MarketError::Validation(format!(
+                        "Duplicate image_token '{}' in ad",
+                        token
+                    )));
+                }
+            }
             match ad.kind {
                 AdKind::Event => {
                     let Some(event_at) = ad.event_at else {
@@ -784,6 +814,7 @@ pub fn validate_sd_card(card: &SdCard, wire_len: usize) -> Result<(), MarketErro
     let mut skill_count = 0;
     let mut ad_count = 0;
     let mut seen_ad_ids = HashSet::new();
+    let mut seen_image_tokens: HashSet<String> = HashSet::new();
 
     for (digest, raw_b64) in &card.disclosures {
         if !seen_sd.contains(digest) {
@@ -855,6 +886,16 @@ pub fn validate_sd_card(card: &SdCard, wire_len: usize) -> Result<(), MarketErro
                         return Err(MarketError::Validation(format!(
                             "Duplicate Ad id on card: {}",
                             ad.id
+                        )));
+                    }
+                    for tok in ad.all_image_tokens() {
+                        seen_image_tokens.insert(tok.to_string());
+                    }
+                    if seen_image_tokens.len() > MAX_AD_IMAGES_TOTAL {
+                        return Err(MarketError::Validation(format!(
+                            "Unique ad image count {} exceeds MAX_AD_IMAGES_TOTAL {}",
+                            seen_image_tokens.len(),
+                            MAX_AD_IMAGES_TOTAL
                         )));
                     }
                 }

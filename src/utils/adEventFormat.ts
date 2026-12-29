@@ -6,6 +6,7 @@ export const MAX_AD_TEXT_CHARS = 1000;
 export const MAX_EVENT_LOCATION_CHARS = 100;
 export const MAX_EVENT_COORDINATES_CHARS = 60;
 export const MAX_ADS_PER_CARD = 10;
+export const MAX_IMAGES_PER_AD = 3;
 
 export interface ResolvedAdPlace {
     label: string;

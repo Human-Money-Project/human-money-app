@@ -19,6 +19,7 @@ import {
     MAX_ADS_PER_CARD,
     MAX_AD_TEXT_CHARS,
     MAX_EVENT_LOCATION_CHARS,
+    MAX_IMAGES_PER_AD,
     offsetDaysDateInputValue,
     parseEventInputsToTimestamp,
     toEventDateInputValue,
@@ -135,8 +136,15 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
     const [isCompressingImage, setIsCompressingImage] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
-    const [imagePreviewUri, setImagePreviewUri] = useState<string | null>(null);
-    const [imageWebpDataUri, setImageWebpDataUri] = useState<string | null | undefined>(undefined);
+    type ImageSlot = {
+        id: string;
+        previewUri: string | null;
+        existingToken?: string;
+        newDataUri?: string;
+    };
+    const [imageSlots, setImageSlots] = useState<ImageSlot[]>([]);
+    const [imagesDirty, setImagesDirty] = useState(false);
+    const slotIdSeqRef = useRef(0);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const errorBannerRef = useRef<HTMLDivElement | null>(null);
     const sessionSeqRef = useRef(0);
@@ -164,8 +172,9 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
         setIsSaving(false);
         setIsCompressingImage(false);
         setError(null);
-        setImageWebpDataUri(undefined);
-        setImagePreviewUri(null);
+        setImagesDirty(false);
+        setImageSlots([]);
+        void opSeq;
 
         if (isOpen && targetAd) {
             const parsed = parsePricingPreset(targetAd.pricing, availablePriceStandards);
@@ -193,19 +202,34 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
             }
             setIsRemote(targetAd.isRemote ?? false);
 
-            if (targetAd.imageToken) {
-                marketService
-                    .getAdImage(ownerDid || '', targetAd.imageToken)
-                    .then((uri) => {
-                        if (imageOpSeqRef.current === opSeq) {
-                            setImagePreviewUri(uri);
-                        }
-                    })
-                    .catch(() => {
-                        if (imageOpSeqRef.current === opSeq) {
-                            setImagePreviewUri(null);
-                        }
-                    });
+            const existingTokens = [
+                ...(targetAd.imageToken ? [targetAd.imageToken] : []),
+                ...(targetAd.extraImageTokens ?? []),
+            ].slice(0, MAX_IMAGES_PER_AD);
+            if (existingTokens.length > 0) {
+                const loadSession = sessionSeqRef.current;
+                const initialSlots: ImageSlot[] = existingTokens.map((tok) => ({
+                    id: `slot-${++slotIdSeqRef.current}`,
+                    previewUri: null,
+                    existingToken: tok,
+                }));
+                setImageSlots(initialSlots);
+                existingTokens.forEach((tok) => {
+                    marketService
+                        .getAdImage(ownerDid || '', tok)
+                        .then((uri) => {
+                            if (sessionSeqRef.current !== loadSession) return;
+                            setImageSlots((prev) =>
+                                prev.map((s) => (s.existingToken === tok ? { ...s, previewUri: uri } : s)),
+                            );
+                        })
+                        .catch(() => {
+                            if (sessionSeqRef.current !== loadSession) return;
+                            setImageSlots((prev) =>
+                                prev.map((s) => (s.existingToken === tok ? { ...s, previewUri: null } : s)),
+                            );
+                        });
+                });
             }
         } else {
             setKind('offer');
@@ -246,16 +270,30 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
     }, [isOpen, targetAd, priceMode, availablePriceStandards]);
 
     const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
+        const files = Array.from(e.target.files ?? []);
+        if (files.length === 0) return;
+        const remaining = MAX_IMAGES_PER_AD - imageSlots.length;
+        if (remaining <= 0) {
+            e.target.value = '';
+            return;
+        }
         const opSeq = ++imageOpSeqRef.current;
         setIsCompressingImage(true);
         try {
             const maxBytes = mediaMaxBytes || 102400;
-            const webpDataUri = await compressAdImageToWebpDataUri(file, maxBytes);
-            if (imageOpSeqRef.current !== opSeq) return;
-            setImagePreviewUri(webpDataUri);
-            setImageWebpDataUri(webpDataUri);
+            const toProcess = files.slice(0, remaining);
+            const addedSlots: ImageSlot[] = [];
+            for (const file of toProcess) {
+                const webpDataUri = await compressAdImageToWebpDataUri(file, maxBytes);
+                if (imageOpSeqRef.current !== opSeq) return;
+                addedSlots.push({
+                    id: `slot-${++slotIdSeqRef.current}`,
+                    previewUri: webpDataUri,
+                    newDataUri: webpDataUri,
+                });
+            }
+            setImageSlots((prev) => [...prev, ...addedSlots].slice(0, MAX_IMAGES_PER_AD));
+            setImagesDirty(true);
         } catch (err) {
             if (imageOpSeqRef.current !== opSeq) return;
             setError(err instanceof Error ? err.message : String(err));
@@ -267,11 +305,11 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
         }
     };
 
-    const handleRemoveImage = () => {
+    const handleRemoveImageAt = (index: number) => {
         imageOpSeqRef.current += 1;
         setIsCompressingImage(false);
-        setImagePreviewUri(null);
-        setImageWebpDataUri(null);
+        setImageSlots((prev) => prev.filter((_, i) => i !== index));
+        setImagesDirty(true);
         if (fileInputRef.current) {
             fileInputRef.current.value = '';
         }
@@ -380,6 +418,34 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
             }
         }
 
+        const mediaPayload: Pick<FrontendAdInput, 'imageWebpDataUri' | 'extraImages'> = {};
+        if (imagesDirty) {
+            const serializeSlot = (slot: ImageSlot): string | null =>
+                slot.newDataUri ?? slot.existingToken ?? null;
+            if (imageSlots.length === 0) {
+                mediaPayload.imageWebpDataUri = null;
+                mediaPayload.extraImages = [];
+            } else {
+                const first = imageSlots[0];
+                const rest = imageSlots
+                    .slice(1)
+                    .map(serializeSlot)
+                    .filter((v): v is string => v !== null);
+                if (first.newDataUri) {
+                    mediaPayload.imageWebpDataUri = first.newDataUri;
+                    mediaPayload.extraImages = rest;
+                } else if (first.existingToken && first.existingToken === targetAd?.imageToken) {
+                    mediaPayload.extraImages = rest;
+                } else {
+                    // Cover was removed and an existing extra image is promoted to cover by the backend.
+                    mediaPayload.imageWebpDataUri = null;
+                    mediaPayload.extraImages = imageSlots
+                        .map(serializeSlot)
+                        .filter((v): v is string => v !== null);
+                }
+            }
+        }
+
         const submitSession = sessionSeqRef.current;
         const shouldPublishOnCreate = !isEditMode && publishNow && cardPublished && !isLimitReached;
         setIsSaving(true);
@@ -396,7 +462,7 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                 isRemote,
                 ...(!isEditMode ? { published: shouldPublishOnCreate } : {}),
                 ...(eventFields ?? {}),
-                ...(imageWebpDataUri !== undefined ? { imageWebpDataUri } : {}),
+                ...mediaPayload,
             });
             return sessionSeqRef.current === submitSession;
         } catch (err) {
@@ -922,25 +988,25 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                 {/* 6. More details (Image Upload + Is Remote) */}
                 <AdvancedDisclosure
                     title={t('marketplace.adMoreDetailsTitle', 'Weitere Angaben (Bild & Online)')}
-                    isCustom={Boolean(imagePreviewUri || targetAd?.imageToken || isRemote)}
+                    isCustom={Boolean(imageSlots.length > 0 || targetAd?.imageToken || isRemote)}
                     toggleTestId="ad-more-details-toggle"
                     contentTestId="ad-more-details-content"
                 >
                     <div className="space-y-4">
-                        {/* Image upload section (optional) */}
+                        {/* Image upload section (optional, up to 3 images per ad) */}
                         <div className="space-y-1.5">
                             <div className="flex items-center justify-between">
                                 <label className="text-[11px] font-black text-theme-light uppercase tracking-wider block">
-                                    {t('marketplace.adImageLabel', 'Inseratsbild (optional)')}
+                                    {t('marketplace.adImagesLabel', 'Bilder (optional, max. {{max}})', { max: MAX_IMAGES_PER_AD })}
                                 </label>
                                 <span className="text-[10px] font-semibold text-theme-light" data-testid="media-quota-badge">
                                     {(() => {
-                                        const hadSavedImage = Boolean(targetAd?.imageToken);
+                                        const savedCount =
+                                            (targetAd?.imageToken ? 1 : 0) +
+                                            (targetAd?.extraImageTokens?.length ?? 0);
                                         const effectiveUsed = Math.max(
                                             0,
-                                            (mediaUsedCount ?? 0) +
-                                                (!hadSavedImage && typeof imageWebpDataUri === 'string' ? 1 : 0) -
-                                                (hadSavedImage && imageWebpDataUri === null ? 1 : 0),
+                                            (mediaUsedCount ?? 0) + (imagesDirty ? imageSlots.length - savedCount : 0),
                                         );
                                         return t('marketplace.mediaQuotaStatus', '{{used}} von {{max}} Bildern belegt', {
                                             used: effectiveUsed,
@@ -955,45 +1021,48 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                                     ref={fileInputRef}
                                     type="file"
                                     accept="image/*"
+                                    multiple
                                     data-testid="ad-image-file-input"
                                     onChange={handleImageFileChange}
                                     className="hidden"
                                 />
 
-                                {imagePreviewUri ? (
-                                    <div className="space-y-2">
-                                        <div className="rounded-xl overflow-hidden border border-theme-subtle max-h-48 bg-white flex items-center justify-center">
-                                            <img
-                                                src={imagePreviewUri}
-                                                alt="Ad preview"
-                                                className="w-full max-h-48 object-cover rounded-xl"
-                                            />
-                                        </div>
-                                        <div className="flex items-center gap-2">
-                                            <Button
-                                                type="button"
-                                                size="xs"
-                                                variant="outline"
-                                                onClick={() => fileInputRef.current?.click()}
-                                                className="flex items-center gap-1.5"
+                                {imageSlots.length > 0 && (
+                                    <div className="grid grid-cols-3 gap-2">
+                                        {imageSlots.map((slot, idx) => (
+                                            <div
+                                                key={slot.id}
+                                                className="relative rounded-xl overflow-hidden border border-theme-subtle bg-white aspect-square flex items-center justify-center"
                                             >
-                                                <Upload size={13} />
-                                                <span>{t('marketplace.adImageUpload', 'Bild auswählen')}</span>
-                                            </Button>
-                                            <Button
-                                                type="button"
-                                                size="xs"
-                                                variant="secondary"
-                                                data-testid="ad-image-remove-btn"
-                                                onClick={handleRemoveImage}
-                                                className="flex items-center gap-1.5"
-                                            >
-                                                <Trash2 size={13} />
-                                                <span>{t('marketplace.adImageRemove', 'Bild entfernen')}</span>
-                                            </Button>
-                                        </div>
+                                                {slot.previewUri ? (
+                                                    <img
+                                                        src={slot.previewUri}
+                                                        alt={idx === 0 ? 'Ad preview' : `Ad preview ${idx + 1}`}
+                                                        className="w-full h-full object-cover"
+                                                    />
+                                                ) : (
+                                                    <div className="w-full h-full bg-bg-app animate-pulse" aria-hidden="true" />
+                                                )}
+                                                {idx === 0 && (
+                                                    <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/60 text-white text-[9px] font-bold">
+                                                        {t('marketplace.adCoverImageBadge', 'Titelbild')}
+                                                    </span>
+                                                )}
+                                                <button
+                                                    type="button"
+                                                    data-testid={idx === 0 ? 'ad-image-remove-btn' : `ad-image-remove-btn-${idx}`}
+                                                    onClick={() => handleRemoveImageAt(idx)}
+                                                    aria-label={t('marketplace.adImageRemove', 'Bild entfernen')}
+                                                    className="absolute top-1 right-1 p-1 rounded-full bg-black/65 text-white hover:bg-black/85 transition-colors"
+                                                >
+                                                    <Trash2 size={12} />
+                                                </button>
+                                            </div>
+                                        ))}
                                     </div>
-                                ) : (
+                                )}
+
+                                {imageSlots.length < MAX_IMAGES_PER_AD && (
                                     <div className="flex items-center gap-3">
                                         <Button
                                             type="button"
@@ -1003,7 +1072,11 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                                             className="flex items-center gap-1.5"
                                         >
                                             <Upload size={13} />
-                                            <span>{t('marketplace.adImageUpload', 'Bild auswählen')}</span>
+                                            <span>
+                                                {imageSlots.length === 0
+                                                    ? t('marketplace.adImageUpload', 'Bild auswählen')
+                                                    : t('marketplace.adImageAddMore', 'Weiteres Bild')}
+                                            </span>
                                         </Button>
                                         <span className="text-[10px] text-theme-light leading-snug">
                                             {t('marketplace.adImageHint', 'Max. 800×800 Pixel, WebP komprimiert (max. 100 KB).')}

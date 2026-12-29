@@ -8,7 +8,10 @@ use crate::session::SessionToken;
 use crate::state::{load_blob_opt, own_media_storage_key, AppState, StorageTier, StoredSyncState};
 use crate::sync_client::{self, PutSlotOutcome};
 
-/// Encrypts active published ad media attachments into sealed blobs keyed by `blob_id`.
+/// Encrypts active published ad media attachments into unique sealed blobs keyed by `blob_id`.
+///
+/// Ordered cover-first (newest ads first), then extra images (newest ads first), so constrained
+/// servers that enforce a lower `max_user_count` receive the highest-priority images first.
 pub(crate) fn seal_active_ad_media_blobs(
     service: &mut AppService,
     active_own_card: Option<&humoco_market::SdCard>,
@@ -23,14 +26,32 @@ pub(crate) fn seal_active_ad_media_blobs(
         return Ok(Vec::new());
     }
 
-    let mut blobs = Vec::new();
-    for entry in &prof.ads {
-        if !entry.is_published_active(now_secs) {
-            continue;
+    let mut active_ads: Vec<_> = prof
+        .ads
+        .iter()
+        .filter(|entry| entry.is_published_active(now_secs))
+        .collect();
+    active_ads.sort_by(|a, b| {
+        let ts_a = a.ad.renewed_at.unwrap_or(a.ad.published_at);
+        let ts_b = b.ad.renewed_at.unwrap_or(b.ad.published_at);
+        ts_b.cmp(&ts_a).then_with(|| a.ad.id.cmp(&b.ad.id))
+    });
+
+    let mut prioritized_tokens: Vec<&str> = Vec::new();
+    for entry in &active_ads {
+        if let Some(ref token) = entry.ad.image_token {
+            prioritized_tokens.push(token.as_str());
         }
-        let Some(ref token) = entry.ad.image_token else {
-            continue;
-        };
+    }
+    for entry in &active_ads {
+        for token in &entry.ad.extra_image_tokens {
+            prioritized_tokens.push(token.as_str());
+        }
+    }
+
+    let mut seen_blob_ids = HashSet::new();
+    let mut blobs = Vec::new();
+    for token in prioritized_tokens {
         let storage_key = own_media_storage_key(token);
         if let Some(webp_bytes) =
             load_blob_opt(service, StorageTier::Sealed, &storage_key, password)
@@ -39,8 +60,10 @@ pub(crate) fn seal_active_ad_media_blobs(
             if let Ok((tok, blob_id, ciphertext)) =
                 humoco_market::seal_media_blob(&own_card.payload.did, &webp_bytes)
             {
-                if tok == *token {
-                    blobs.push((blob_id, ciphertext));
+                if tok == token {
+                    if seen_blob_ids.insert(blob_id.clone()) {
+                        blobs.push((blob_id, ciphertext));
+                    }
                 } else {
                     log::warn!(
                         "Skipping ad media blob whose derived token {} mismatches ad.image_token {}",
@@ -69,11 +92,92 @@ pub(crate) async fn upload_media_blobs_to_target(
     errors: &mut super::SyncErrorTracker,
 ) {
     let norm_write_url = normalize_sync_url(&drop_desc.write_url);
-    if norm_write_url.is_empty() {
+    if norm_write_url.is_empty() || active_media_blobs.is_empty() {
         return;
     }
 
-    for (blob_id, ciphertext) in active_media_blobs {
+    let needs_upload = force_upload
+        || active_media_blobs.iter().any(|(blob_id, _)| {
+            !sync_state
+                .uploaded_media_blobs
+                .contains(&format!("{}::{}", norm_write_url, blob_id))
+        });
+    if !needs_upload {
+        return;
+    }
+
+    if !state.is_generation_current(session.generation) {
+        errors.push("Active wallet session changed before media upload completed".to_string());
+        return;
+    }
+    if state.is_origin_cooling_down(&drop_desc.write_url, std::time::Instant::now()) {
+        errors.push(format!(
+            "Media upload to {} skipped: origin cooling down after HTTP 429",
+            drop_desc.write_url
+        ));
+        return;
+    }
+    if state.is_origin_channel_write_unauthorized(
+        &drop_desc.write_url,
+        "media",
+        std::time::Instant::now(),
+    ) {
+        log::debug!(
+            "Media upload to {} skipped: media channel recently returned HTTP 403",
+            drop_desc.write_url
+        );
+        return;
+    }
+
+    // Respect per-server media capacity (X-Media-Max-Count) to avoid silently evicting
+    // higher-priority cover images inside the server's Priority-3 ring buffer.
+    let upload_slice = if let Ok(slot_pk) =
+        DropChannelSigner::from_identity(id_ctx, drop_desc).derive_slot_pubkey()
+    {
+        match sync_client::head_slot_capability(client, &drop_desc.write_url, &slot_pk, "media")
+            .await
+        {
+            Ok(cap) => match cap.media_max_count {
+                Some(0) => {
+                    log::info!(
+                        "Media upload to {} skipped: server reports X-Media-Max-Count: 0",
+                        drop_desc.write_url
+                    );
+                    return;
+                }
+                Some(max_count) if max_count < active_media_blobs.len() => {
+                    log::info!(
+                        "Capping media upload to {} at {} of {} active images (X-Media-Max-Count)",
+                        drop_desc.write_url,
+                        max_count,
+                        active_media_blobs.len()
+                    );
+                    &active_media_blobs[..max_count]
+                }
+                _ => active_media_blobs,
+            },
+            Err(e) if e.is_rate_limited() || e.http_status() == Some(403) => {
+                let msg = format!(
+                    "Media capability check on {} error: {}",
+                    drop_desc.write_url, e
+                );
+                log::warn!("{}", msg);
+                state.record_origin_cooldown_for_channel_error(
+                    &drop_desc.write_url,
+                    "media",
+                    &e,
+                );
+                errors.record_retry_after(e.retry_after_secs());
+                errors.push(msg);
+                return;
+            }
+            Err(_) => active_media_blobs,
+        }
+    } else {
+        active_media_blobs
+    };
+
+    for (blob_id, ciphertext) in upload_slice {
         if !state.is_generation_current(session.generation) {
             errors.push("Active wallet session changed before media upload completed".to_string());
             break;

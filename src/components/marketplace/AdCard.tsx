@@ -1,5 +1,5 @@
 // src/components/marketplace/AdCard.tsx
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     Calendar,
@@ -14,155 +14,20 @@ import {
 import { UserAvatar } from '../ui/UserAvatar';
 import { AD_CATEGORY_LABEL_KEYS, Ad, FrontendEntrySource, FrontendTrustTier } from '../../types';
 import { TrustBadge } from '../ui/TrustBadge';
-import { isMeteredOrCellularConnection } from '../../utils/networkStatus';
 import { formatEventDateTime, getAdKindBadgeClass, resolveAdPlace } from '../../utils/adEventFormat';
 import { formatAdPricing } from '../../utils/adPricing';
-import { marketService } from '../../services/marketService';
 import type { ResolvedCreatorBalance } from '../../hooks/useCreatorBalances';
 import { CreatorBalanceBadge } from '../common/CreatorBalanceBadge';
 import { AdDetailModal, type AdTrustDto } from './AdDetailModal';
+import { clearAdImageCache, useAdImage } from './useAdImage';
 
-const MAX_AD_IMAGE_CACHE_ENTRIES = 128;
-const adImageCache = new Map<string, string | null>();
-
-export function clearAdImageCache(): void {
-    adImageCache.clear();
-}
-
-function setAdImageCacheEntry(key: string, value: string | null): void {
-    if (adImageCache.has(key)) {
-        adImageCache.delete(key);
-    } else if (adImageCache.size >= MAX_AD_IMAGE_CACHE_ENTRIES) {
-        const oldestKey = adImageCache.keys().next().value;
-        if (oldestKey !== undefined) {
-            adImageCache.delete(oldestKey);
-        }
-    }
-    adImageCache.set(key, value);
-}
+export { clearAdImageCache };
 
 export function resolveAuthorHops(sources?: FrontendEntrySource[]): number {
     if (!sources || sources.length === 0) return 99;
     return Math.min(
         ...sources.map((s) => (s.kind === 'card' ? s.hops : 1))
     );
-}
-
-interface UseAdImageParams {
-    ownerDid: string;
-    imageToken?: string | null;
-    isOwn?: boolean;
-    authorHops?: number;
-    mediaAutoLoadMaxHops: number;
-    wifiOnly: boolean;
-}
-
-function useAdImage({
-    ownerDid,
-    imageToken,
-    isOwn,
-    authorHops,
-    mediaAutoLoadMaxHops,
-    wifiOnly,
-}: UseAdImageParams) {
-    const effectiveAuthorHops = isOwn ? 0 : (authorHops ?? 1);
-    const isWifiBlocked = Boolean(!isOwn && wifiOnly && isMeteredOrCellularConnection());
-    const shouldAutoLoad = Boolean(
-        isOwn || (!isWifiBlocked && effectiveAuthorHops <= mediaAutoLoadMaxHops)
-    );
-    const imageCacheKey = imageToken ? `${ownerDid}:${imageToken}` : null;
-    const [manualLoadedKey, setManualLoadedKey] = useState<string | null>(null);
-    const manualLoadRequested = Boolean(imageCacheKey && manualLoadedKey === imageCacheKey);
-
-    const [imageUri, setImageUri] = useState<string | null>(() => {
-        if (!imageToken) return null;
-        return adImageCache.get(`${ownerDid}:${imageToken}`) ?? null;
-    });
-    const [imageFailed, setImageFailed] = useState<boolean>(() => {
-        if (!imageToken) return false;
-        const cached = adImageCache.get(`${ownerDid}:${imageToken}`);
-        return cached === null && adImageCache.has(`${ownerDid}:${imageToken}`);
-    });
-    const [isImageLoading, setIsImageLoading] = useState<boolean>(false);
-
-    useEffect(() => {
-        if (!imageToken) {
-            setImageUri(null);
-            setImageFailed(false);
-            setIsImageLoading(false);
-            return;
-        }
-
-        const cacheKey = `${ownerDid}:${imageToken}`;
-        if (adImageCache.has(cacheKey)) {
-            const cached = adImageCache.get(cacheKey);
-            if (cached) {
-                setImageUri(cached);
-                setImageFailed(false);
-                setIsImageLoading(false);
-                return;
-            }
-        }
-
-        if (!shouldAutoLoad && !manualLoadRequested) {
-            setImageUri(null);
-            setImageFailed(false);
-            setIsImageLoading(false);
-            return;
-        }
-
-        let isMounted = true;
-        setImageUri(null);
-        setImageFailed(false);
-        setIsImageLoading(true);
-        marketService
-            .getAdImage(ownerDid, imageToken)
-            .then((res) => {
-                if (res) {
-                    setAdImageCacheEntry(cacheKey, res);
-                }
-                if (!isMounted) return;
-                setIsImageLoading(false);
-                if (res) {
-                    setImageUri(res);
-                    setImageFailed(false);
-                } else {
-                    setImageUri(null);
-                    setImageFailed(true);
-                }
-            })
-            .catch(() => {
-                if (!isMounted) return;
-                setIsImageLoading(false);
-                setImageUri(null);
-                setImageFailed(true);
-            });
-
-        return () => {
-            isMounted = false;
-        };
-    }, [ownerDid, imageToken, shouldAutoLoad, manualLoadRequested]);
-
-    const requestManualLoad = useCallback(() => {
-        if (imageCacheKey) {
-            setManualLoadedKey(imageCacheKey);
-        }
-    }, [imageCacheKey]);
-
-    const markImageFailed = useCallback(() => {
-        setImageFailed(true);
-    }, []);
-
-    return {
-        imageUri,
-        imageFailed,
-        isImageLoading,
-        shouldAutoLoad,
-        isWifiBlocked,
-        manualLoadRequested,
-        requestManualLoad,
-        markImageFailed,
-    };
 }
 
 export interface AdCardProps {
@@ -408,46 +273,56 @@ export const AdCard: React.FC<AdCardProps> = ({
                         </div>
 
                         {imageToken && (
-                            imageUri && !imageFailed ? (
-                                <img
-                                    src={imageUri}
-                                    alt={ad.title}
-                                    data-testid="ad-card-image"
-                                    className="w-16 h-16 sm:w-[72px] sm:h-[72px] object-cover rounded-xl border border-theme-subtle/50 shrink-0"
-                                    onError={markImageFailed}
-                                />
-                            ) : imageFailed ? (
-                                <div
-                                    data-testid="ad-card-image-unavailable"
-                                    title={t('marketplace.imageUnavailable', 'Bild nicht mehr verfügbar')}
-                                    aria-label={t('marketplace.imageUnavailable', 'Bild nicht mehr verfügbar')}
-                                    className="w-16 h-16 sm:w-[72px] sm:h-[72px] rounded-xl bg-bg-app border border-theme-subtle/60 text-theme-light/70 flex items-center justify-center shrink-0"
-                                >
-                                    <ImageOff size={18} />
-                                </div>
-                            ) : !shouldAutoLoad && !manualLoadRequested ? (
-                                <div
-                                    data-testid="ad-card-image-placeholder"
-                                    title={
-                                        isWifiBlocked
-                                            ? t('marketplace.imageWifiOnlyHint')
-                                            : t('marketplace.imageDeferredHint')
-                                    }
-                                    aria-label={
-                                        isWifiBlocked
-                                            ? t('marketplace.imageWifiOnlyHint')
-                                            : t('marketplace.imageDeferredHint')
-                                    }
-                                    className="w-16 h-16 sm:w-[72px] sm:h-[72px] rounded-xl bg-bg-app border border-theme-subtle text-theme-primary/70 flex items-center justify-center shrink-0"
-                                >
-                                    <ImageIcon size={18} />
-                                </div>
-                            ) : isImageLoading ? (
-                                <div
-                                    className="w-16 h-16 sm:w-[72px] sm:h-[72px] rounded-xl bg-bg-app border border-theme-subtle/50 animate-pulse shrink-0"
-                                    aria-hidden="true"
-                                />
-                            ) : null
+                            <div className="relative shrink-0">
+                                {imageUri && !imageFailed ? (
+                                    <img
+                                        src={imageUri}
+                                        alt={ad.title}
+                                        data-testid="ad-card-image"
+                                        className="w-16 h-16 sm:w-[72px] sm:h-[72px] object-cover rounded-xl border border-theme-subtle/50"
+                                        onError={markImageFailed}
+                                    />
+                                ) : imageFailed ? (
+                                    <div
+                                        data-testid="ad-card-image-unavailable"
+                                        title={t('marketplace.imageUnavailable', 'Bild nicht mehr verfügbar')}
+                                        aria-label={t('marketplace.imageUnavailable', 'Bild nicht mehr verfügbar')}
+                                        className="w-16 h-16 sm:w-[72px] sm:h-[72px] rounded-xl bg-bg-app border border-theme-subtle/60 text-theme-light/70 flex items-center justify-center"
+                                    >
+                                        <ImageOff size={18} />
+                                    </div>
+                                ) : !shouldAutoLoad && !manualLoadRequested ? (
+                                    <div
+                                        data-testid="ad-card-image-placeholder"
+                                        title={
+                                            isWifiBlocked
+                                                ? t('marketplace.imageWifiOnlyHint')
+                                                : t('marketplace.imageDeferredHint')
+                                        }
+                                        aria-label={
+                                            isWifiBlocked
+                                                ? t('marketplace.imageWifiOnlyHint')
+                                                : t('marketplace.imageDeferredHint')
+                                        }
+                                        className="w-16 h-16 sm:w-[72px] sm:h-[72px] rounded-xl bg-bg-app border border-theme-subtle text-theme-primary/70 flex items-center justify-center"
+                                    >
+                                        <ImageIcon size={18} />
+                                    </div>
+                                ) : isImageLoading ? (
+                                    <div
+                                        className="w-16 h-16 sm:w-[72px] sm:h-[72px] rounded-xl bg-bg-app border border-theme-subtle/50 animate-pulse"
+                                        aria-hidden="true"
+                                    />
+                                ) : null}
+                                {ad.extraImageTokens && ad.extraImageTokens.length > 0 && (
+                                    <span
+                                        data-testid="ad-card-extra-images-badge"
+                                        className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-md bg-black/65 text-white text-[10px] font-bold leading-none"
+                                    >
+                                        +{ad.extraImageTokens.length}
+                                    </span>
+                                )}
+                            </div>
                         )}
                     </div>
                 </div>
@@ -497,6 +372,9 @@ export const AdCard: React.FC<AdCardProps> = ({
                     manualLoadRequested={manualLoadRequested}
                     onRequestManualLoad={requestManualLoad}
                     onImageError={markImageFailed}
+                    authorHops={authorHops}
+                    mediaAutoLoadMaxHops={mediaAutoLoadMaxHops}
+                    wifiOnly={wifiOnly}
                     onEditOwnAd={onEditOwnAd}
                     onInquire={onInquire}
                     onPay={onPay}

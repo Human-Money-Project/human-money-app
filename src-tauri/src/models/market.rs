@@ -171,6 +171,8 @@ pub struct FrontendMyAd {
     pub days_left: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_image_tokens: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_at: Option<u64>,
     #[serde(default)]
@@ -208,6 +210,7 @@ impl FrontendMyAd {
             status,
             days_left,
             image_token: ad.image_token.clone(),
+            extra_image_tokens: ad.extra_image_tokens.clone(),
             event_at: ad.event_at,
             event_all_day: ad.event_all_day,
             event_location: ad.event_location.clone(),
@@ -222,7 +225,7 @@ fn default_media_max_bytes() -> usize {
 }
 
 fn default_media_max_count() -> usize {
-    humoco_market::MAX_ADS_PER_CARD
+    humoco_market::MAX_AD_IMAGES_TOTAL
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -296,6 +299,12 @@ pub struct FrontendAdInput {
         deserialize_with = "deserialize_double_option"
     )]
     pub image_webp_data_uri: Option<Option<String>>,
+    /// Optional replacement list of extra images (up to 2).
+    /// - `None`: preserve existing extra images unchanged.
+    /// - `Some(items)`: each item is either a `data:` URI (new upload) or an existing 32-hex
+    ///   `image_token` already attached to this ad (retained).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_images: Option<Vec<String>>,
     #[serde(default)]
     pub event_at: Option<u64>,
     #[serde(default)]

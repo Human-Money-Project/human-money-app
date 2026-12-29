@@ -12,6 +12,9 @@ pub const MAX_SKILLS_PER_CARD: usize = 8;
 pub const MAX_SKILL_TITLE_CHARS: usize = 60;
 pub const MAX_SKILL_TEXT_CHARS: usize = 160;
 pub const MAX_ADS_PER_CARD: usize = 10;
+pub const MAX_IMAGES_PER_AD: usize = 3;
+pub const MAX_EXTRA_IMAGES_PER_AD: usize = MAX_IMAGES_PER_AD - 1;
+pub const MAX_AD_IMAGES_TOTAL: usize = 10;
 pub const MAX_AD_TITLE_CHARS: usize = 80;
 pub const MAX_AD_TEXT_CHARS: usize = 1000;
 pub const MAX_PRICING_CHARS: usize = 40;
@@ -102,6 +105,8 @@ pub struct Ad {
     pub is_remote: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_image_tokens: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_at: Option<u64>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -110,6 +115,20 @@ pub struct Ad {
     pub event_location: Option<String>, // ..=MAX_EVENT_LOCATION_CHARS (Event & non-remote only)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_coordinates: Option<String>, // ..=MAX_EVENT_COORDINATES_CHARS (Event & non-remote only)
+}
+
+impl Ad {
+    /// Iterates over the cover image token (if present) followed by any extra image tokens.
+    pub fn all_image_tokens(&self) -> impl Iterator<Item = &str> {
+        self.image_token
+            .as_deref()
+            .into_iter()
+            .chain(self.extra_image_tokens.iter().map(String::as_str))
+    }
+
+    pub fn image_count(&self) -> usize {
+        usize::from(self.image_token.is_some()) + self.extra_image_tokens.len()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -18,11 +18,17 @@ pub(super) fn build_my_market_profile_dto(
         })
         .map_err(FrontendError::from)?;
 
-    let media_used_count = stored
-        .ads
-        .iter()
-        .filter(|a| a.is_published_active(now) && a.ad.image_token.is_some())
-        .count();
+    let media_used_count = {
+        let mut unique_tokens = std::collections::HashSet::new();
+        for entry in &stored.ads {
+            if entry.is_published_active(now) {
+                for tok in entry.ad.all_image_tokens() {
+                    unique_tokens.insert(tok);
+                }
+            }
+        }
+        unique_tokens.len()
+    };
 
     let ads = stored
         .ads
@@ -62,7 +68,7 @@ pub(super) fn build_my_market_profile_dto(
         qr_svg,
         qr_is_partial,
         media_max_bytes: humoco_market::MAX_AD_MEDIA_BYTES,
-        media_max_count: humoco_market::MAX_ADS_PER_CARD,
+        media_max_count: humoco_market::MAX_AD_IMAGES_TOTAL,
         media_used_count,
     })
 }

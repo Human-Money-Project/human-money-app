@@ -711,6 +711,7 @@ fn test_resigning_card_preserves_image_token_and_decryptability() {
         allow_inquiries: true,
         is_remote: false,
         image_token: Some(token.clone()),
+        extra_image_tokens: Vec::new(),
         event_at: None,
         event_all_day: false,
         event_location: None,
@@ -789,6 +790,7 @@ fn test_fit_bytes_wire_filter_excludes_picture_and_ad() {
         allow_inquiries: false,
         is_remote: false,
         image_token: None,
+        extra_image_tokens: Vec::new(),
         event_at: None,
         event_all_day: false,
         event_location: None,
@@ -941,4 +943,204 @@ proptest::proptest! {
             proptest::prop_assert!(w > 0 && h > 0);
         }
     }
+}
+
+fn make_token_hex(seed: u8) -> String {
+    format!("{:032x}", seed)
+}
+
+fn make_sample_ad(id: &str, cover: Option<String>, extras: Vec<String>) -> Ad {
+    Ad {
+        id: id.to_string(),
+        kind: AdKind::Offer,
+        category: Default::default(),
+        title: format!("Offer {id}"),
+        text: None,
+        pricing: None,
+        published_at: 1_700_000_000,
+        renewed_at: None,
+        expires_at: 1_700_000_000 + 30 * 86_400,
+        allow_inquiries: true,
+        is_remote: false,
+        image_token: cover,
+        extra_image_tokens: extras,
+        event_at: None,
+        event_all_day: false,
+        event_location: None,
+        event_coordinates: None,
+    }
+}
+
+#[test]
+fn ad_extra_image_tokens_round_trip_and_omit_when_empty() {
+    let sk = make_key(21);
+    let did = create_user_id(&sk.verifying_key()).unwrap();
+    let t1 = make_token_hex(1);
+    let t2 = make_token_hex(2);
+    let t3 = make_token_hex(3);
+
+    let ad_single = make_sample_ad("0000000000000001", Some(t1.clone()), Vec::new());
+    let json_single = serde_json::to_string(&ad_single).unwrap();
+    assert!(
+        !json_single.contains("extraImageTokens"),
+        "empty extra_image_tokens must be omitted for backwards compatibility: {json_single}"
+    );
+    assert_eq!(ad_single.image_count(), 1);
+    assert_eq!(ad_single.all_image_tokens().collect::<Vec<_>>(), vec![t1.as_str()]);
+
+    let ad_three = make_sample_ad("0000000000000002", Some(t1.clone()), vec![t2.clone(), t3.clone()]);
+    assert_eq!(ad_three.image_count(), 3);
+    assert_eq!(
+        ad_three.all_image_tokens().collect::<Vec<_>>(),
+        vec![t1.as_str(), t2.as_str(), t3.as_str()]
+    );
+
+    let payload = CardPayloadInput {
+        did,
+        v: 1,
+        valid_until: 1_750_000_000,
+        max_hops: 2,
+        ad_count: 1,
+        allow_inquiries: true,
+        drops: vec![],
+    };
+    let card = sign_sd_card(payload, vec![(CardItem::Ad(ad_three), 2)], &sk).unwrap();
+    let wire = render_wire(&card, 1, WireFilter::Full).unwrap();
+    let verified = verify_sd_card(&wire).unwrap();
+    let items = decoded_items(&verified);
+    let decoded = match &items[0].0 {
+        CardItem::Ad(a) => a,
+        other => panic!("expected Ad, got {other:?}"),
+    };
+    assert_eq!(decoded.image_token.as_deref(), Some(t1.as_str()));
+    assert_eq!(decoded.extra_image_tokens, vec![t2, t3]);
+}
+
+#[test]
+fn ad_extra_image_tokens_validation_enforces_cover_count_format_and_uniqueness() {
+    let sk = make_key(22);
+    let did = create_user_id(&sk.verifying_key()).unwrap();
+    let payload = |ad_count: u8| CardPayloadInput {
+        did: did.clone(),
+        v: 1,
+        valid_until: 1_750_000_000,
+        max_hops: 2,
+        ad_count,
+        allow_inquiries: true,
+        drops: vec![],
+    };
+
+    // 1. Extra image without cover rejected
+    let no_cover = make_sample_ad("0000000000000010", None, vec![make_token_hex(1)]);
+    let err = sign_sd_card(payload(1), vec![(CardItem::Ad(no_cover), 2)], &sk).unwrap_err();
+    assert!(
+        matches!(&err, MarketError::Validation(msg) if msg.contains("without a cover")),
+        "expected cover error, got {err:?}"
+    );
+
+    // 2. More than 2 extras (4 images total) rejected
+    let too_many = make_sample_ad(
+        "0000000000000011",
+        Some(make_token_hex(1)),
+        vec![make_token_hex(2), make_token_hex(3), make_token_hex(4)],
+    );
+    let err = sign_sd_card(payload(1), vec![(CardItem::Ad(too_many), 2)], &sk).unwrap_err();
+    assert!(
+        matches!(&err, MarketError::Validation(msg) if msg.contains("MAX_EXTRA_IMAGES_PER_AD")),
+        "expected MAX_EXTRA_IMAGES_PER_AD error, got {err:?}"
+    );
+
+    // 3. Invalid extra token format rejected
+    let bad_tok = make_sample_ad(
+        "0000000000000012",
+        Some(make_token_hex(1)),
+        vec!["NOT-HEX".to_string()],
+    );
+    let err = sign_sd_card(payload(1), vec![(CardItem::Ad(bad_tok), 2)], &sk).unwrap_err();
+    assert!(
+        matches!(&err, MarketError::Validation(msg) if msg.contains("Invalid ad extra image_token")),
+        "expected invalid extra token error, got {err:?}"
+    );
+
+    // 4. Duplicate token inside same ad (matches cover) rejected
+    let dup_cover = make_sample_ad(
+        "0000000000000013",
+        Some(make_token_hex(1)),
+        vec![make_token_hex(1)],
+    );
+    let err = sign_sd_card(payload(1), vec![(CardItem::Ad(dup_cover), 2)], &sk).unwrap_err();
+    assert!(
+        matches!(&err, MarketError::Validation(msg) if msg.contains("Duplicate image_token")),
+        "expected duplicate token error, got {err:?}"
+    );
+}
+
+#[test]
+fn card_validation_enforces_ten_unique_images_total_across_ads() {
+    let sk = make_key(23);
+    let did = create_user_id(&sk.verifying_key()).unwrap();
+    let payload = |ad_count: u8| CardPayloadInput {
+        did: did.clone(),
+        v: 1,
+        valid_until: 1_750_000_000,
+        max_hops: 2,
+        ad_count,
+        allow_inquiries: true,
+        drops: vec![],
+    };
+
+    // 4 ads totaling exactly 10 unique images (3 + 3 + 3 + 1), plus 1 shared token reused across ads -> OK
+    let ads_ok = vec![
+        (
+            CardItem::Ad(make_sample_ad(
+                "0000000000000101",
+                Some(make_token_hex(1)),
+                vec![make_token_hex(2), make_token_hex(3)],
+            )),
+            2,
+        ),
+        (
+            CardItem::Ad(make_sample_ad(
+                "0000000000000102",
+                Some(make_token_hex(4)),
+                vec![make_token_hex(5), make_token_hex(6)],
+            )),
+            2,
+        ),
+        (
+            CardItem::Ad(make_sample_ad(
+                "0000000000000103",
+                Some(make_token_hex(7)),
+                vec![make_token_hex(8), make_token_hex(9)],
+            )),
+            2,
+        ),
+        (
+            CardItem::Ad(make_sample_ad(
+                "0000000000000104",
+                Some(make_token_hex(10)),
+                vec![make_token_hex(1)], // shared with ad 1 -> still 10 unique
+            )),
+            2,
+        ),
+    ];
+    let card_ok = sign_sd_card(payload(4), ads_ok.clone(), &sk).unwrap();
+    let wire_ok = render_wire(&card_ok, 1, WireFilter::Full).unwrap();
+    verify_sd_card(&wire_ok).unwrap();
+
+    // Adding an 11th unique token fails validation
+    let mut ads_over = ads_ok;
+    ads_over.push((
+        CardItem::Ad(make_sample_ad(
+            "0000000000000105",
+            Some(make_token_hex(11)),
+            Vec::new(),
+        )),
+        2,
+    ));
+    let err = sign_sd_card(payload(5), ads_over, &sk).unwrap_err();
+    assert!(
+        matches!(&err, MarketError::Validation(msg) if msg.contains("MAX_AD_IMAGES_TOTAL")),
+        "expected MAX_AD_IMAGES_TOTAL error, got {err:?}"
+    );
 }

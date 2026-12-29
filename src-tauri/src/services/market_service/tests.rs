@@ -82,6 +82,7 @@ fn offer_ad_input(title: &str, duration_days: u64, published: Option<bool>) -> F
         allow_inquiries: true,
         is_remote: false,
         image_webp_data_uri: None,
+        extra_images: None,
         event_at: None,
         event_all_day: false,
         event_location: None,
@@ -220,6 +221,7 @@ fn test_ad_limit_enforced_and_edit_preserves_timestamps() {
         allow_inquiries: false,
         is_remote: false,
         image_webp_data_uri: None,
+        extra_images: None,
         event_at: None,
         event_all_day: false,
         event_location: None,
@@ -278,6 +280,7 @@ fn test_event_ad_lifecycle_and_validation() {
         allow_inquiries: true,
         is_remote: false,
         image_webp_data_uri: None,
+        extra_images: None,
         event_at: None,
         event_all_day: false,
         event_location: None,
@@ -301,6 +304,7 @@ fn test_event_ad_lifecycle_and_validation() {
         allow_inquiries: true,
         is_remote: false,
         image_webp_data_uri: None,
+        extra_images: None,
         event_at: Some(now + 86_400),
         event_all_day: false,
         event_location: None,
@@ -324,6 +328,7 @@ fn test_event_ad_lifecycle_and_validation() {
         allow_inquiries: true,
         is_remote: false,
         image_webp_data_uri: None,
+        extra_images: None,
         event_at: Some(now + 185 * 86_400),
         event_all_day: false,
         event_location: None,
@@ -348,6 +353,7 @@ fn test_event_ad_lifecycle_and_validation() {
         allow_inquiries: true,
         is_remote: false,
         image_webp_data_uri: None,
+        extra_images: None,
         event_at: Some(ev_ts),
         event_all_day: false,
         event_location: None,
@@ -381,6 +387,7 @@ fn test_event_ad_lifecycle_and_validation() {
         allow_inquiries: true,
         is_remote: false,
         image_webp_data_uri: None,
+        extra_images: None,
         event_at: Some(new_ev_ts),
         event_all_day: true,
         event_location: None,
@@ -418,6 +425,7 @@ async fn test_event_location_and_coordinates_persistence_and_clearing() {
         allow_inquiries: true,
         is_remote: false,
         image_webp_data_uri: None,
+        extra_images: None,
         event_at: Some(ev_ts),
         event_all_day: false,
         event_location: Some("  Bürgerhaus, Marktplatz 3  ".to_string()),
@@ -447,6 +455,7 @@ async fn test_event_location_and_coordinates_persistence_and_clearing() {
         allow_inquiries: true,
         is_remote: false,
         image_webp_data_uri: None,
+        extra_images: None,
         event_at: Some(ev_ts),
         event_all_day: false,
         event_location: None,
@@ -468,6 +477,7 @@ async fn test_event_location_and_coordinates_persistence_and_clearing() {
         allow_inquiries: true,
         is_remote: true,
         image_webp_data_uri: None,
+        extra_images: None,
         event_at: Some(ev_ts),
         event_all_day: false,
         event_location: Some("Should Be Cleared".to_string()),
@@ -491,6 +501,7 @@ async fn test_event_location_and_coordinates_persistence_and_clearing() {
         allow_inquiries: true,
         is_remote: false,
         image_webp_data_uri: None,
+        extra_images: None,
         event_at: None,
         event_all_day: false,
         event_location: None,
@@ -1054,6 +1065,7 @@ async fn test_full_marketplace_flow_import_forward_and_board() {
         allow_inquiries: true,
         is_remote: false,
         image_webp_data_uri: None,
+        extra_images: None,
         event_at: None,
         event_all_day: false,
         event_location: None,
@@ -1529,6 +1541,7 @@ fn test_save_profile_p8_privacy_guardrails_and_inquiry_sync() {
         allow_inquiries: true,
         is_remote: false,
         image_webp_data_uri: None,
+        extra_images: None,
         event_at: None,
         event_all_day: false,
         event_location: None,
@@ -1691,6 +1704,7 @@ async fn test_k1_k2_market_cache_error_propagation_and_access_mode_guards() {
             allow_inquiries: true,
             is_remote: false,
             image_webp_data_uri: None,
+            extra_images: None,
             event_at: None,
             event_all_day: false,
             event_location: None,
@@ -1764,6 +1778,7 @@ async fn test_k1_k2_market_cache_error_propagation_and_access_mode_guards() {
             allow_inquiries: true,
             is_remote: false,
             image_webp_data_uri: None,
+            extra_images: None,
             event_at: None,
             event_all_day: false,
             event_location: None,
@@ -2938,6 +2953,7 @@ async fn s11_q2_timeout_zero_marketplace_view_and_ad_image_from_caches() {
                 allow_inquiries: true,
                 is_remote: false,
                 image_token: Some(image_token.clone()),
+                extra_image_tokens: Vec::new(),
                 event_at: None,
                 event_all_day: false,
                 event_location: None,
@@ -3234,6 +3250,7 @@ fn wave4_market_view_enriches_address_book_and_get_known_card_names() {
         allow_inquiries: true,
         is_remote: false,
         image_token: None,
+        extra_image_tokens: Vec::new(),
         event_at: None,
         event_all_day: false,
         event_location: None,
@@ -3408,6 +3425,7 @@ fn wave5_market_view_preserves_card_organization_on_nickname() {
                     allow_inquiries: true,
                     is_remote: false,
                     image_token: None,
+                    extra_image_tokens: Vec::new(),
                     event_at: None,
                     event_all_day: false,
                     event_location: None,
@@ -3495,6 +3513,7 @@ async fn wave5_upsert_ad_last_item_auto_unpublishes_cleanly() {
             allow_inquiries: true,
             is_remote: false,
             image_webp_data_uri: None,
+            extra_images: None,
             event_at: None,
             event_all_day: false,
             event_location: None,
@@ -3525,6 +3544,7 @@ async fn wave5_upsert_ad_last_item_auto_unpublishes_cleanly() {
             allow_inquiries: true,
             is_remote: false,
             image_webp_data_uri: None,
+            extra_images: None,
             event_at: None,
             event_all_day: false,
             event_location: None,
@@ -3594,6 +3614,7 @@ fn seed_media_cache_fixture(tag: &str) -> MediaCachePruneFixture {
             allow_inquiries: true,
             is_remote: false,
             image_token: Some(token),
+            extra_image_tokens: Vec::new(),
             event_at: None,
             event_all_day: false,
             event_location: None,
@@ -3894,6 +3915,7 @@ fn muted_person_is_hidden_with_resolved_name_and_unmute_restores_offline() {
                     allow_inquiries: true,
                     is_remote: false,
                     image_token: None,
+                    extra_image_tokens: Vec::new(),
                     event_at: None,
                     event_all_day: false,
                     event_location: None,
@@ -4296,4 +4318,112 @@ fn build_share_artifacts_emits_direct_c_uri_and_qr_for_medium_card() {
         "medium card ({} B wire) must produce a QR SVG instead of silently dropping to None",
         fitted.len()
     );
+}
+
+#[test]
+fn multi_image_ad_crud_cover_promotion_refcount_and_total_cap() {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+
+    let dir = temp_test_dir("multi_image_ad_crud");
+    let pw = "test-pw-multi-img";
+    let alice_svc = setup_test_app(dir.path(), "Alice", ALICE_PHRASE, pw);
+    let state = create_test_state(alice_svc);
+
+    let uri = |n: u16| {
+        format!(
+            "{}{}",
+            humoco_market::MEDIA_DATA_URI_PREFIX,
+            STANDARD.encode(make_test_vp8_webp(100 + n, 100 + n))
+        )
+    };
+
+    // 1. Create ad with 1 cover + 2 extra images -> 3 images used
+    let mut ad1 = offer_ad_input("Bike", 30, Some(true));
+    ad1.image_webp_data_uri = Some(Some(uri(1)));
+    ad1.extra_images = Some(vec![uri(2), uri(3)]);
+    let p1 = upsert_ad_impl(ad1, Some(pw.to_string()), &state).unwrap();
+    assert_eq!(p1.media_max_count, humoco_market::MAX_AD_IMAGES_TOTAL);
+    assert_eq!(p1.media_used_count, 3);
+    let t1 = p1.ads[0].image_token.clone().unwrap();
+    let t2 = p1.ads[0].extra_image_tokens[0].clone();
+    let t3 = p1.ads[0].extra_image_tokens[1].clone();
+
+    // 2. Remove cover while keeping extras -> first extra (t2) promoted to cover, t1 blob deleted
+    let mut ad1_edit = offer_ad_input("Bike", 30, Some(true));
+    ad1_edit.id = Some(p1.ads[0].id.clone());
+    ad1_edit.image_webp_data_uri = Some(None);
+    ad1_edit.extra_images = Some(vec![t2.clone(), t3.clone()]);
+    let p2 = upsert_ad_impl(ad1_edit, Some(pw.to_string()), &state).unwrap();
+    assert_eq!(p2.media_used_count, 2);
+    assert_eq!(p2.ads[0].image_token.as_deref(), Some(t2.as_str()));
+    assert_eq!(p2.ads[0].extra_image_tokens, vec![t3.clone()]);
+
+    // 3. Reject retaining a foreign token not already attached to this ad
+    let mut bad_retain = offer_ad_input("Smuggle", 30, Some(true));
+    bad_retain.extra_images = Some(vec![t2.clone()]);
+    assert_frontend_err_msg(
+        upsert_ad_impl(bad_retain, Some(pw.to_string()), &state),
+        "not already attached",
+    );
+
+    // 4. Add 8 more unique images across 3 ads -> total 10 (exact boundary)
+    let mut ad2 = offer_ad_input("Table", 30, Some(true));
+    ad2.image_webp_data_uri = Some(Some(uri(4)));
+    ad2.extra_images = Some(vec![uri(5), uri(6)]);
+    upsert_ad_impl(ad2, Some(pw.to_string()), &state).unwrap();
+
+    let mut ad3 = offer_ad_input("Chair", 30, Some(true));
+    ad3.image_webp_data_uri = Some(Some(uri(7)));
+    ad3.extra_images = Some(vec![uri(8), uri(9)]);
+    upsert_ad_impl(ad3, Some(pw.to_string()), &state).unwrap();
+
+    let mut ad4 = offer_ad_input("Lamp", 30, Some(true));
+    ad4.image_webp_data_uri = Some(Some(uri(10)));
+    ad4.extra_images = Some(vec![uri(11)]);
+    let p10 = upsert_ad_impl(ad4, Some(pw.to_string()), &state).unwrap();
+    assert_eq!(p10.media_used_count, 10);
+
+    // 5. Adding an 11th unique image to an active published ad fails with error.market.mediaLimitReached
+    let mut ad5 = offer_ad_input("Over Limit", 30, Some(true));
+    ad5.image_webp_data_uri = Some(Some(uri(12)));
+    let err = upsert_ad_impl(ad5, Some(pw.to_string()), &state).unwrap_err();
+    assert_eq!(err.code, "error.market.mediaLimitReached");
+
+    // 6. Reusing an already active image token (t2) on a new ad stays at 10 unique images
+    let mut ad_shared = offer_ad_input("Shared Bike", 30, Some(true));
+    ad_shared.image_webp_data_uri = Some(Some(uri(2)));
+    let p_shared = upsert_ad_impl(ad_shared, Some(pw.to_string()), &state).unwrap();
+    assert_eq!(p_shared.media_used_count, 10);
+
+    // 7. Deleting original ad1 keeps t2 alive because ad_shared references it, while t1 & t3 are deleted
+    let bike_id = p_shared
+        .ads
+        .iter()
+        .find(|a| a.title == "Bike")
+        .unwrap()
+        .id
+        .clone();
+    let p_after_del = delete_ad_impl(bike_id, Some(pw.to_string()), &state).unwrap();
+    assert_eq!(p_after_del.media_used_count, 9);
+    let mut s = state.service.lock().unwrap();
+    assert!(s
+        .load_blob(
+            crate::state::StorageTier::Sealed,
+            &crate::state::own_media_storage_key(&t2),
+            Some(pw),
+        )
+        .is_ok());
+    for gone in [&t1, &t3] {
+        assert!(matches!(
+            s.load_blob(
+                crate::state::StorageTier::Sealed,
+                &crate::state::own_media_storage_key(gone),
+                Some(pw),
+            ),
+            Err(human_money_core::app_service::AppFacadeError::Storage(
+                human_money_core::StorageError::NotFound
+            ))
+        ));
+    }
 }

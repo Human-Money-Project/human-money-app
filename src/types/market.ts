@@ -72,6 +72,7 @@ export interface Ad {
     allowInquiries: boolean;
     isRemote?: boolean;
     imageToken?: string | null;
+    extraImageTokens?: string[];
     eventAt?: number | null;
     eventAllDay?: boolean;
     eventLocation?: string | null;
@@ -123,6 +124,7 @@ export interface FrontendAdInput {
     allowInquiries: boolean;
     isRemote?: boolean;
     imageWebpDataUri?: string | null;
+    extraImages?: string[];
     eventAt?: number | null;
     eventAllDay?: boolean;
     eventLocation?: string | null;

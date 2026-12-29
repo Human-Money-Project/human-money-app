@@ -788,4 +788,42 @@ describe('AdCard Component', () => {
     expect(screen.getByTestId('ad-remote-badge')).toBeInTheDocument();
     expect(screen.queryByTestId('ad-location-badge')).not.toBeInTheDocument();
   });
+
+  it('shows +N badge on cover and loads extra images independently in detail modal when one fails', async () => {
+    vi.spyOn(marketService, 'getAdImage').mockImplementation(async (_did, token) => {
+      if (token === 'tok-cover') return 'data:image/webp;base64,cover';
+      if (token === 'tok-extra-ok') return 'data:image/webp;base64,extraok';
+      return null;
+    });
+
+    render(
+      <AdCard
+        ad={{
+          ...mockAdOffer,
+          imageToken: 'tok-cover',
+          extraImageTokens: ['tok-extra-missing', 'tok-extra-ok'],
+        }}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice"
+      />
+    );
+
+    expect(screen.getByTestId('ad-card-extra-images-badge')).toHaveTextContent('+2');
+    expect(await screen.findByTestId('ad-card-image')).toHaveAttribute(
+      'src',
+      'data:image/webp;base64,cover'
+    );
+
+    fireEvent.click(screen.getByTestId(`ad-card-${mockAdOffer.id}`));
+
+    expect(await screen.findByTestId('ad-detail-image')).toHaveAttribute(
+      'src',
+      'data:image/webp;base64,cover'
+    );
+    expect(await screen.findByTestId('ad-detail-extra-image-unavailable-0')).toBeInTheDocument();
+    expect(await screen.findByTestId('ad-detail-extra-image-1')).toHaveAttribute(
+      'src',
+      'data:image/webp;base64,extraok'
+    );
+  });
 });

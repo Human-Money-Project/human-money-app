@@ -438,6 +438,9 @@ describe('AdEditorModal Component', () => {
       </UiModeProvider>
     );
 
+    // Remove the existing pending image and replace it with a fresh upload
+    fireEvent.click(screen.getByTestId('ad-image-remove-btn'));
+
     const file = new File(['img'], 'fresh.png', { type: 'image/png' });
     fireEvent.change(screen.getByTestId('ad-image-file-input'), { target: { files: [file] } });
 
@@ -450,6 +453,7 @@ describe('AdEditorModal Component', () => {
     await Promise.resolve();
 
     expect(screen.getByAltText('Ad preview')).toHaveAttribute('src', 'data:image/webp;base64,FRESH_UPLOAD');
+    expect(screen.queryByAltText('Ad preview 2')).not.toBeInTheDocument();
   });
 
   it('updates media quota badge immediately in create mode upon upload and removal', async () => {
