@@ -163,6 +163,29 @@ describe('Header Component', () => {
         expect(screen.queryByTestId('header-share-onboarding-hint')).not.toBeInTheDocument();
         expect(screen.getByTestId('mock-quick-contact-modal')).toBeInTheDocument();
         third.unmount();
+
+        // Opening share modal via global event (e.g. FirstStepsChecklist) also persists dismissal for that profile
+        mockFolderName = 'profile-carol';
+        mockProfileName = 'Carol';
+        const fourth = render(<Header />);
+        expect(screen.getByTestId('header-share-onboarding-hint')).toBeInTheDocument();
+        act(() => {
+            openQuickContactModal('share');
+        });
+        expect(localStorage.getItem('humoco_header_first_contact_hint_dismissed_profile-carol')).toBe('true');
+        fourth.unmount();
+    });
+
+    it('suppresses onboarding hint when profile scope is unavailable so no shared default key is written', () => {
+        mockView = 'logged_in';
+        mockFolderName = '';
+        mockProfileName = '';
+        mockContactsState = { contacts: [], isLoading: false, hasLoaded: true };
+
+        render(<Header />);
+        expect(screen.queryByTestId('header-share-onboarding-hint')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('header-paste-link-btn'));
+        expect(localStorage.getItem('humoco_header_first_contact_hint_dismissed_default')).toBeNull();
     });
 
     it('suppresses onboarding hint outside dashboard and when contact fetch has not succeeded', () => {

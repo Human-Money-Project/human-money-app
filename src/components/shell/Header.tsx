@@ -1,5 +1,5 @@
 // src/components/Header.tsx
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { QrCode } from "lucide-react";
 import logo from "../../assets/logo.png";
@@ -25,9 +25,10 @@ const AuthenticatedHeader: React.FC = () => {
     const [isQuickModalOpen, setIsQuickModalOpen] = useState(false);
     const [quickModalMode, setQuickModalMode] = useState<"share" | "receive">("share");
 
-    const profileScope = folderName || profileName || "default";
-    const hintStorageKey = `${HEADER_FIRST_CONTACT_HINT_PREFIX}${profileScope}`;
+    const profileScope = folderName || profileName;
+    const hintStorageKey = profileScope ? `${HEADER_FIRST_CONTACT_HINT_PREFIX}${profileScope}` : null;
     const [isHintDismissed, setIsHintDismissed] = useState<boolean>(() => {
+        if (!hintStorageKey) return true;
         try {
             return localStorage.getItem(hintStorageKey) === "true";
         } catch {
@@ -36,6 +37,10 @@ const AuthenticatedHeader: React.FC = () => {
     });
 
     useEffect(() => {
+        if (!hintStorageKey) {
+            setIsHintDismissed(true);
+            return;
+        }
         try {
             setIsHintDismissed(localStorage.getItem(hintStorageKey) === "true");
         } catch {
@@ -43,26 +48,31 @@ const AuthenticatedHeader: React.FC = () => {
         }
     }, [hintStorageKey]);
 
-    const dismissHint = () => {
+    const dismissHint = useCallback(() => {
         setIsHintDismissed(true);
+        if (!hintStorageKey) return;
         try {
             localStorage.setItem(hintStorageKey, "true");
         } catch {
             // ignore best-effort storage
         }
-    };
+    }, [hintStorageKey]);
 
     useEffect(() => {
         const handleOpenQuick = (e: Event) => {
             const custom = e as CustomEvent<{ mode?: "share" | "receive" } | undefined>;
-            setQuickModalMode(custom.detail?.mode === "receive" ? "receive" : "share");
+            const mode = custom.detail?.mode === "receive" ? "receive" : "share";
+            if (mode === "share") {
+                dismissHint();
+            }
+            setQuickModalMode(mode);
             setIsQuickModalOpen(true);
         };
         window.addEventListener(OPEN_QUICK_CONTACT_EVENT, handleOpenQuick);
         return () => {
             window.removeEventListener(OPEN_QUICK_CONTACT_EVENT, handleOpenQuick);
         };
-    }, []);
+    }, [dismissHint]);
 
     const titleKey = resolveHeaderTitleKey(appState);
     const needsFirstContact = contactsLoaded && !contactsLoading && contacts.length === 0;
@@ -118,6 +128,7 @@ const AuthenticatedHeader: React.FC = () => {
                         data-testid="header-share-onboarding-hint"
                         className="absolute right-0 top-full mt-2 z-40 w-64 sm:w-72 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-theme-primary/25 bg-white p-3 shadow-lg flex items-start gap-2.5"
                     >
+                        <QrCode size={15} className="shrink-0 text-theme-primary mt-0.5" aria-hidden="true" />
                         <p className="text-xs leading-snug text-theme-secondary flex-1">
                             {t(
                                 "contacts.headerFirstContactHint",
