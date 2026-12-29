@@ -539,6 +539,8 @@ fn s02_f7_sd_card_validates_profile_url_and_raw_field_lengths() {
                 image_token: None,
                 event_at: None,
                 event_all_day: false,
+                event_location: None,
+                event_coordinates: None,
             }),
             "Ad title length",
         ),
@@ -710,6 +712,8 @@ fn test_ad(id: &str, title: &str, now: u64) -> Ad {
         image_token: None,
         event_at: None,
         event_all_day: false,
+        event_location: None,
+        event_coordinates: None,
     }
 }
 
@@ -768,7 +772,7 @@ fn build_oversized_split_card_groups(now: u64) -> (SplitCardItems, SplitCardItem
             &"A".repeat(MAX_AD_TITLE_CHARS),
             now,
         );
-        ad.text = Some("D".repeat(MAX_AD_TEXT_CHARS));
+        ad.text = Some("ä".repeat(MAX_AD_TEXT_CHARS));
         ad.pricing = Some("P".repeat(40));
         big_group_1.push((CardItem::Ad(ad), 2));
     }
@@ -797,7 +801,7 @@ fn build_oversized_split_card_groups(now: u64) -> (SplitCardItems, SplitCardItem
             &"A".repeat(MAX_AD_TITLE_CHARS),
             now,
         );
-        ad.text = Some("D".repeat(MAX_AD_TEXT_CHARS));
+        ad.text = Some("ä".repeat(MAX_AD_TEXT_CHARS));
         ad.pricing = Some("P".repeat(40));
         big_group_2.push((CardItem::Ad(ad), 2));
     }
@@ -876,7 +880,7 @@ fn s02_f3_merge_rejects_invariant_violations_without_mutating_stored_card() {
     let dup_ad_a = vec![(CardItem::Ad(test_ad("aaaaaaaaaaaaaaaa", "First", now)), 2)];
     let dup_ad_b = vec![(CardItem::Ad(test_ad("aaaaaaaaaaaaaaaa", "Second", now)), 2)];
 
-    // Case (e): > MAX_CARD_WIRE_BYTES (16,384) combined wire across 2 wires <= 16,384 B each
+    // Case (e): > MAX_CARD_WIRE_BYTES (32,768) combined wire across 2 wires <= 32,768 B each
     let (big_group_1, big_group_2) = build_oversized_split_card_groups(now);
 
     for (label, g1, g2) in [

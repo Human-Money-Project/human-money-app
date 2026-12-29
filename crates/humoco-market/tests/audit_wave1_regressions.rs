@@ -204,6 +204,8 @@ fn test_h21_card_store_future_bounds_and_inquiry_message_validation() {
         image_token: None,
         event_at: None,
         event_all_day: false,
+        event_location: None,
+        event_coordinates: None,
     };
     let card_future_ad = sign_sd_card(
         CardPayloadInput {

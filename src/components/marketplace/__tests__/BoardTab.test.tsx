@@ -799,4 +799,93 @@ describe('BoardTab Component', () => {
     expect((screen.getByTestId('toggle-permanent-offers-checkbox') as HTMLInputElement).checked).toBe(false);
     expect(screen.queryByText('Fahrradreparatur')).not.toBeInTheDocument();
   });
+
+  it('filters and searches events strictly by eventLocation/eventCoordinates without organizer home fallback', () => {
+    const berlinPerson: FrontendMarketPerson = {
+      did: 'did:key:z6MkuAlice',
+      profile: {
+        id: 'did:key:z6MkuAlice',
+        firstName: 'Alice',
+        address: { city: 'Berlin' },
+        coordinates: '52.52, 13.40',
+      },
+      skills: [],
+      activeAds: [],
+      adsPending: 0,
+      allowInquiries: true,
+      sources: [{ kind: 'card', hops: 1 }],
+      asOf: nowSecs,
+      standards: [],
+      trust: 'trusted',
+      canForward: false,
+      cardSyncs: [],
+    };
+    const eventItems: FrontendBoardItem[] = [
+      {
+        ownerDid: 'did:key:z6MkuAlice',
+        ownerName: 'Alice',
+        trust: 'trusted',
+        daysLeft: 5,
+        ad: {
+          id: 'ev-munich-coords',
+          kind: 'event',
+          title: 'Stammtisch Süd',
+          publishedAt: nowSecs - 600,
+          expiresAt: nowSecs + 86400 * 5,
+          allowInquiries: true,
+          eventAt: nowSecs + 86400 * 4,
+          eventAllDay: true,
+          eventLocation: 'Café Linde, München',
+          eventCoordinates: '48.14, 11.58',
+        },
+      },
+      {
+        ownerDid: 'did:key:z6MkuAlice',
+        ownerName: 'Alice',
+        trust: 'trusted',
+        daysLeft: 5,
+        ad: {
+          id: 'ev-text-only',
+          kind: 'event',
+          title: 'Workshop Konstanz',
+          publishedAt: nowSecs - 600,
+          expiresAt: nowSecs + 86400 * 5,
+          allowInquiries: true,
+          eventAt: nowSecs + 86400 * 4,
+          eventAllDay: true,
+          eventLocation: 'Kulturzentrum Konstanz',
+        },
+      },
+    ];
+
+    render(
+      <BoardTab
+        items={eventItems}
+        people={[berlinPerson]}
+        myCoordinates="48.13, 11.57"
+        hasSyncService={true}
+        onCreateAd={vi.fn()}
+        onImportCard={vi.fn()}
+        onNavigateToSyncSettings={vi.fn()}
+      />
+    );
+
+    // Search by eventLocation finds the event
+    const searchInput = screen.getByTestId('board-search-input');
+    fireEvent.change(searchInput, { target: { value: 'Linde' } });
+    expect(screen.getByText('Stammtisch Süd')).toBeInTheDocument();
+    expect(screen.queryByText('Workshop Konstanz')).not.toBeInTheDocument();
+
+    // Search by organizer's home city ("Berlin") must NOT match events located elsewhere
+    fireEvent.change(searchInput, { target: { value: 'Berlin' } });
+    expect(screen.queryByText('Stammtisch Süd')).not.toBeInTheDocument();
+    expect(screen.queryByText('Workshop Konstanz')).not.toBeInTheDocument();
+
+    // Reset search and filter by 25 km radius around Munich:
+    // Munich event passes via eventCoordinates, Konstanz text-only event is excluded (no fake home coords)
+    fireEvent.change(searchInput, { target: { value: '' } });
+    fireEvent.change(screen.getByTestId('board-radius-select'), { target: { value: '25' } });
+    expect(screen.getByText('Stammtisch Süd')).toBeInTheDocument();
+    expect(screen.queryByText('Workshop Konstanz')).not.toBeInTheDocument();
+  });
 });

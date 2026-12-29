@@ -553,7 +553,7 @@ describe('AdEditorModal Component', () => {
     expect(onSave.mock.calls[0][0]).not.toHaveProperty('imageWebpDataUri');
   });
 
-  it('supports creating an Event ad with date, optional time, and 500-char text', async () => {
+  it('supports creating an Event ad with date, optional time, and 1000-char text', async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     const futureDate = new Date();
     futureDate.setDate(futureDate.getDate() + 10);
@@ -581,9 +581,9 @@ describe('AdEditorModal Component', () => {
     fireEvent.change(screen.getByTestId('ad-event-date-input'), { target: { value: dateStr } });
     fireEvent.change(screen.getByTestId('ad-event-time-input'), { target: { value: '18:30' } });
     fireEvent.change(screen.getByTestId('ad-title-input'), { target: { value: 'Minuto-Stammtisch' } });
-    const longText = 'A'.repeat(420);
+    const longText = 'A'.repeat(850);
     fireEvent.change(screen.getByTestId('ad-text-input'), { target: { value: longText } });
-    expect(screen.getByText('420 / 500')).toBeInTheDocument();
+    expect(screen.getByText('850 / 1000')).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('ad-submit-button'));
     await waitFor(() => {
@@ -729,9 +729,9 @@ describe('AdEditorModal Component', () => {
     expect(screen.getByText(/Maximal 80 Zeichen erlaubt|Maximum 80 characters allowed/i)).toBeInTheDocument();
 
     fireEvent.change(titleInput, { target: { value: 'Gültiger Titel' } });
-    fireEvent.change(textInput, { target: { value: 'X'.repeat(501) } });
+    fireEvent.change(textInput, { target: { value: 'X'.repeat(1001) } });
     fireEvent.submit(form);
-    expect(screen.getByText(/Maximal 500 Zeichen erlaubt|Maximum 500 characters allowed/i)).toBeInTheDocument();
+    expect(screen.getByText(/Maximal 1000 Zeichen erlaubt|Maximum 1000 characters allowed/i)).toBeInTheDocument();
 
     fireEvent.change(textInput, { target: { value: 'Kurztext' } });
     fireEvent.change(pricingInput, { target: { value: 'P'.repeat(41) } });
@@ -739,6 +739,92 @@ describe('AdEditorModal Component', () => {
     expect(screen.getByText(/Maximal 40 Zeichen erlaubt|Maximum 40 characters allowed/i)).toBeInTheDocument();
 
     expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('supports Event venue and map-link coordinates extraction without GPS button', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(
+      <AdEditorModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onSave={onSave}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('ad-kind-event-btn'));
+    expect(screen.queryByRole('button', { name: /GPS/i })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('ad-event-coords-panel')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId('ad-event-date-input'), {
+      target: { value: offsetDaysDateInputValue(10) },
+    });
+    fireEvent.change(screen.getByTestId('ad-title-input'), { target: { value: 'Repair Café' } });
+    fireEvent.change(screen.getByTestId('ad-event-location-input'), {
+      target: { value: '  Bürgerhaus, Marktplatz 3  ' },
+    });
+    fireEvent.click(screen.getByTestId('ad-event-coords-toggle'));
+    fireEvent.change(screen.getByTestId('ad-event-coordinates-input'), {
+      target: { value: 'https://www.openstreetmap.org/#map=16/48.137154/11.576124' },
+    });
+    expect(screen.getByTestId('ad-event-coords-preview')).toHaveTextContent('48.137154, 11.576124');
+
+    fireEvent.click(screen.getByTestId('ad-submit-button'));
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'event',
+        title: 'Repair Café',
+        eventLocation: 'Bürgerhaus, Marktplatz 3',
+        eventCoordinates: '48.137154, 11.576124',
+      }));
+    });
+  });
+
+  it('explains short map links without coordinates and omits venue on remote events without losing draft input', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(
+      <AdEditorModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onSave={onSave}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('ad-kind-event-btn'));
+    fireEvent.change(screen.getByTestId('ad-event-date-input'), {
+      target: { value: offsetDaysDateInputValue(10) },
+    });
+    fireEvent.change(screen.getByTestId('ad-title-input'), { target: { value: 'Workshop' } });
+    fireEvent.change(screen.getByTestId('ad-event-location-input'), {
+      target: { value: 'Café Linde' },
+    });
+    fireEvent.click(screen.getByTestId('ad-event-coords-toggle'));
+    fireEvent.change(screen.getByTestId('ad-event-coordinates-input'), {
+      target: { value: 'https://maps.app.goo.gl/xyz123' },
+    });
+    expect(screen.getByTestId('ad-event-coords-shortlink-hint')).toBeInTheDocument();
+
+    fireEvent.submit(screen.getByTestId('ad-title-input').closest('form')!);
+    expect(onSave).not.toHaveBeenCalled();
+
+    // Toggling remote hides fields and omits them on save
+    fireEvent.click(screen.getByTestId('ad-more-details-toggle'));
+    fireEvent.click(screen.getByTestId('ad-is-remote-checkbox'));
+    expect(screen.queryByTestId('event-location-fields')).not.toBeInTheDocument();
+
+    // Toggling remote back off preserves the typed venue text
+    fireEvent.click(screen.getByTestId('ad-is-remote-checkbox'));
+    expect(screen.getByTestId('ad-event-location-input')).toHaveValue('Café Linde');
+
+    // Now toggle remote back on and save: eventLocation/eventCoordinates must be omitted
+    fireEvent.click(screen.getByTestId('ad-is-remote-checkbox'));
+    fireEvent.click(screen.getByTestId('ad-submit-button'));
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledTimes(1);
+    });
+    const payload = onSave.mock.calls[0][0];
+    expect(payload.isRemote).toBe(true);
+    expect(payload.eventLocation).toBeUndefined();
+    expect(payload.eventCoordinates).toBeUndefined();
   });
 
   it('handles pricing chip toggles, preset parsing for FreeTaler, and custom pricing reset', async () => {

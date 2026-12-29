@@ -16,7 +16,8 @@ use crate::error::MarketError;
 use crate::model::{
     is_false, Ad, AdKind, CardPayloadInput, DropDescriptor, Skill, WireFilter,
     AD_MAX_DURATION_SECS, CARD_SD_PADDED_LEN, MAX_ADS_PER_CARD, MAX_AD_TEXT_CHARS,
-    MAX_AD_TITLE_CHARS, MAX_CARD_DROPS, MAX_CARD_WIRE_BYTES, MAX_PRICING_CHARS,
+    MAX_AD_TITLE_CHARS, MAX_CARD_DROPS, MAX_CARD_WIRE_BYTES, MAX_EVENT_COORDINATES_CHARS,
+    MAX_EVENT_LOCATION_CHARS, MAX_PRICING_CHARS,
     MAX_SKILLS_PER_CARD, MAX_SKILL_TEXT_CHARS, MAX_SKILL_TITLE_CHARS,
 };
 
@@ -590,12 +591,48 @@ fn validate_card_item_fields(item: &CardItem, valid_until: u64) -> Result<(), Ma
                             event_at, ad.expires_at
                         )));
                     }
+                    if ad.is_remote
+                        && (ad.event_location.is_some() || ad.event_coordinates.is_some())
+                    {
+                        return Err(MarketError::Validation(
+                            "Remote Event ad must not specify event_location or event_coordinates"
+                                .to_string(),
+                        ));
+                    }
+                    if let Some(ref loc) = ad.event_location {
+                        let loc_count = loc.chars().count();
+                        if loc.trim().is_empty()
+                            || loc_count > MAX_EVENT_LOCATION_CHARS
+                            || loc.chars().any(char::is_control)
+                        {
+                            return Err(MarketError::Validation(format!(
+                                "Event location length {} must be 1..={} without control characters",
+                                loc_count, MAX_EVENT_LOCATION_CHARS
+                            )));
+                        }
+                    }
+                    if let Some(ref coords) = ad.event_coordinates {
+                        let coords_count = coords.chars().count();
+                        if coords.trim().is_empty()
+                            || coords_count > MAX_EVENT_COORDINATES_CHARS
+                            || coords.chars().any(char::is_control)
+                            || crate::card_store::parse_coordinates_pair(coords).is_none()
+                        {
+                            return Err(MarketError::Validation(format!(
+                                "Event coordinates must be valid 'lat, lon' (1..={} chars)",
+                                MAX_EVENT_COORDINATES_CHARS
+                            )));
+                        }
+                    }
                 }
                 AdKind::Offer | AdKind::Request => {
-                    if ad.event_at.is_some() || ad.event_all_day {
+                    if ad.event_at.is_some()
+                        || ad.event_all_day
+                        || ad.event_location.is_some()
+                        || ad.event_coordinates.is_some()
+                    {
                         return Err(MarketError::Validation(
-                            "Offer/Request ad must not specify event_at or event_all_day"
-                                .to_string(),
+                            "Offer/Request ad must not specify event fields".to_string(),
                         ));
                     }
                 }

@@ -56,6 +56,18 @@ describe("geoUtils", () => {
         it("should normalize URLs directly", () => {
             const url = "https://www.google.com/maps/@51.165600,10.451500,14z";
             expect(normalizeCoordinates(url)).toBe("51.165600, 10.451500");
+
+            // Place pin (!3d!4d) wins over viewport center (@lat,lon)
+            const longPlaceUrl =
+                "https://www.google.com/maps/place/Cafe+Linde/@48.100000,11.500000,14z/data=" +
+                "a".repeat(260) +
+                "!3d48.137154!4d11.576124!16s%2Fg%2F11c";
+            expect(normalizeCoordinates(longPlaceUrl)).toBe("48.137154, 11.576124");
+
+            // Android geo: URI
+            expect(normalizeCoordinates("geo:48.137154,11.576124?q=48.137154,11.576124")).toBe(
+                "48.137154, 11.576124",
+            );
         });
 
         it("should return null for invalid formats or ranges", () => {
@@ -64,6 +76,10 @@ describe("geoUtils", () => {
             expect(normalizeCoordinates("95.0, 10.0")).toBeNull(); // lat > 90
             expect(normalizeCoordinates("50.0, 190.0")).toBeNull(); // lon > 180
             expect(normalizeCoordinates("50.0")).toBeNull(); // single value
+            expect(normalizeCoordinates("48,14, 11,58")).toBeNull(); // German decimal comma must not misparse as 48, 14
+            expect(normalizeCoordinates("48.14abc, 11.58")).toBeNull(); // trailing garbage
+            expect(normalizeCoordinates("48.14, 11.58 extra")).toBeNull(); // extra token
+            expect(normalizeCoordinates("-0.0000001, 0.0")).toBe("0.000000, 0.000000");
         });
     });
 

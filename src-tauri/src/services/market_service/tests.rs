@@ -84,6 +84,8 @@ fn offer_ad_input(title: &str, duration_days: u64, published: Option<bool>) -> F
         image_webp_data_uri: None,
         event_at: None,
         event_all_day: false,
+        event_location: None,
+        event_coordinates: None,
         published,
     }
 }
@@ -220,6 +222,8 @@ fn test_ad_limit_enforced_and_edit_preserves_timestamps() {
         image_webp_data_uri: None,
         event_at: None,
         event_all_day: false,
+        event_location: None,
+        event_coordinates: None,
         published: Some(true),
     };
     let p_after = upsert_ad_impl(edit_input, Some(password.to_string()), &alice_state).unwrap();
@@ -276,6 +280,8 @@ fn test_event_ad_lifecycle_and_validation() {
         image_webp_data_uri: None,
         event_at: None,
         event_all_day: false,
+        event_location: None,
+        event_coordinates: None,
         published: Some(true),
     };
     assert_frontend_err_msg(
@@ -297,6 +303,8 @@ fn test_event_ad_lifecycle_and_validation() {
         image_webp_data_uri: None,
         event_at: Some(now + 86_400),
         event_all_day: false,
+        event_location: None,
+        event_coordinates: None,
         published: Some(true),
     };
     assert_frontend_err_msg(
@@ -318,6 +326,8 @@ fn test_event_ad_lifecycle_and_validation() {
         image_webp_data_uri: None,
         event_at: Some(now + 185 * 86_400),
         event_all_day: false,
+        event_location: None,
+        event_coordinates: None,
         published: Some(true),
     };
     assert_frontend_err_msg(
@@ -325,14 +335,14 @@ fn test_event_ad_lifecycle_and_validation() {
         "Event date cannot be more than 180 days in the future",
     );
 
-    // 4. Valid timed event with 500 chars text succeeds and sets expires_at = event_at + 6h
+    // 4. Valid timed event with 1000 chars text succeeds and sets expires_at = event_at + 6h
     let ev_ts = now + 7 * 86_400;
     let valid_event = FrontendAdInput {
         id: None,
         kind: humoco_market::AdKind::Event,
         category: Default::default(),
         title: "Minuto Stammtisch".to_string(),
-        text: Some("T".repeat(500)),
+        text: Some("T".repeat(1000)),
         pricing: Some("Kostenlos".to_string()),
         duration_days: 90,
         allow_inquiries: true,
@@ -340,6 +350,8 @@ fn test_event_ad_lifecycle_and_validation() {
         image_webp_data_uri: None,
         event_at: Some(ev_ts),
         event_all_day: false,
+        event_location: None,
+        event_coordinates: None,
         published: Some(true),
     };
     let p1 = upsert_ad_impl(valid_event, Some(password.to_string()), &alice_state).unwrap();
@@ -371,12 +383,125 @@ fn test_event_ad_lifecycle_and_validation() {
         image_webp_data_uri: None,
         event_at: Some(new_ev_ts),
         event_all_day: true,
+        event_location: None,
+        event_coordinates: None,
         published: None,
     };
     let p2 = upsert_ad_impl(edit_event, Some(password.to_string()), &alice_state).unwrap();
     assert_eq!(p2.ads[0].event_at, Some(new_ev_ts));
     assert!(p2.ads[0].event_all_day);
     assert_eq!(p2.ads[0].expires_at, new_ev_ts + 64_800);
+}
+
+#[tokio::test]
+async fn test_event_location_and_coordinates_persistence_and_clearing() {
+    let base_dir = temp_test_dir("event_place_fields");
+    let password = "TestPassword123!";
+    let alice_service = setup_test_app(
+        &base_dir.path().join("alice"),
+        "Alice",
+        ALICE_PHRASE,
+        password,
+    );
+    let alice_state = create_test_state(alice_service);
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let ev_ts = now + 7 * 86_400;
+
+    let valid_event = FrontendAdInput {
+        id: None,
+        kind: humoco_market::AdKind::Event,
+        category: Default::default(),
+        title: "Minuto Stammtisch".to_string(),
+        text: None,
+        pricing: None,
+        duration_days: 90,
+        allow_inquiries: true,
+        is_remote: false,
+        image_webp_data_uri: None,
+        event_at: Some(ev_ts),
+        event_all_day: false,
+        event_location: Some("  Bürgerhaus, Marktplatz 3  ".to_string()),
+        event_coordinates: Some("48.14; -0.0000001".to_string()),
+        published: Some(true),
+    };
+    let p1 = upsert_ad_impl(valid_event, Some(password.to_string()), &alice_state).unwrap();
+    let ev_id = p1.ads[0].id.clone();
+    assert_eq!(
+        p1.ads[0].event_location.as_deref(),
+        Some("Bürgerhaus, Marktplatz 3")
+    );
+    assert_eq!(
+        p1.ads[0].event_coordinates.as_deref(),
+        Some("48.140000, 0.000000")
+    );
+
+    // Invalid coordinates return typed error code
+    let bad_coords = FrontendAdInput {
+        id: None,
+        kind: humoco_market::AdKind::Event,
+        category: Default::default(),
+        title: "Bad Coords".to_string(),
+        text: None,
+        pricing: None,
+        duration_days: 90,
+        allow_inquiries: true,
+        is_remote: false,
+        image_webp_data_uri: None,
+        event_at: Some(ev_ts),
+        event_all_day: false,
+        event_location: None,
+        event_coordinates: Some("not-coords".to_string()),
+        published: Some(true),
+    };
+    let bad_err = upsert_ad_impl(bad_coords, Some(password.to_string()), &alice_state).unwrap_err();
+    assert_eq!(bad_err.code, "error.market.invalidEventCoordinates");
+
+    // Remote toggle clears venue fields without rejecting save
+    let remote_event = FrontendAdInput {
+        id: Some(ev_id.clone()),
+        kind: humoco_market::AdKind::Event,
+        category: Default::default(),
+        title: "Online Stammtisch".to_string(),
+        text: None,
+        pricing: None,
+        duration_days: 90,
+        allow_inquiries: true,
+        is_remote: true,
+        image_webp_data_uri: None,
+        event_at: Some(ev_ts),
+        event_all_day: false,
+        event_location: Some("Should Be Cleared".to_string()),
+        event_coordinates: Some("48.14, 11.58".to_string()),
+        published: None,
+    };
+    let p2 = upsert_ad_impl(remote_event, Some(password.to_string()), &alice_state).unwrap();
+    assert!(p2.ads[0].is_remote);
+    assert_eq!(p2.ads[0].event_location, None);
+    assert_eq!(p2.ads[0].event_coordinates, None);
+
+    // Switching Event -> Offer clears all event fields
+    let as_offer = FrontendAdInput {
+        id: Some(ev_id),
+        kind: humoco_market::AdKind::Offer,
+        category: Default::default(),
+        title: "Now An Offer".to_string(),
+        text: None,
+        pricing: None,
+        duration_days: 90,
+        allow_inquiries: true,
+        is_remote: false,
+        image_webp_data_uri: None,
+        event_at: None,
+        event_all_day: false,
+        event_location: None,
+        event_coordinates: None,
+        published: None,
+    };
+    let p3 = upsert_ad_impl(as_offer, Some(password.to_string()), &alice_state).unwrap();
+    assert_eq!(p3.ads[0].kind, humoco_market::AdKind::Offer);
+    assert_eq!(p3.ads[0].event_at, None);
+    assert_eq!(p3.ads[0].event_location, None);
+    assert_eq!(p3.ads[0].event_coordinates, None);
 }
 
 #[tokio::test]
@@ -931,6 +1056,8 @@ async fn test_full_marketplace_flow_import_forward_and_board() {
         image_webp_data_uri: None,
         event_at: None,
         event_all_day: false,
+        event_location: None,
+        event_coordinates: None,
         published: Some(true),
     };
     upsert_ad_impl(ad_req, Some(password.to_string()), &alice_state).unwrap();
@@ -1404,6 +1531,8 @@ fn test_save_profile_p8_privacy_guardrails_and_inquiry_sync() {
         image_webp_data_uri: None,
         event_at: None,
         event_all_day: false,
+        event_location: None,
+        event_coordinates: None,
         published: Some(true),
     };
     let p_with_ad = upsert_ad_impl(ad_input, Some(password.to_string()), &alice_state).unwrap();
@@ -1564,6 +1693,8 @@ async fn test_k1_k2_market_cache_error_propagation_and_access_mode_guards() {
             image_webp_data_uri: None,
             event_at: None,
             event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
             published: Some(true),
         },
         Some(password.to_string()),
@@ -1635,6 +1766,8 @@ async fn test_k1_k2_market_cache_error_propagation_and_access_mode_guards() {
             image_webp_data_uri: None,
             event_at: None,
             event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
             published: Some(true),
         },
         None,
@@ -2807,6 +2940,8 @@ async fn s11_q2_timeout_zero_marketplace_view_and_ad_image_from_caches() {
                 image_token: Some(image_token.clone()),
                 event_at: None,
                 event_all_day: false,
+                event_location: None,
+                event_coordinates: None,
             }),
             1,
         )],
@@ -3101,6 +3236,8 @@ fn wave4_market_view_enriches_address_book_and_get_known_card_names() {
         image_token: None,
         event_at: None,
         event_all_day: false,
+        event_location: None,
+        event_coordinates: None,
     };
     let bob_card = humoco_market::sign_sd_card(
         humoco_market::CardPayloadInput {
@@ -3273,6 +3410,8 @@ fn wave5_market_view_preserves_card_organization_on_nickname() {
                     image_token: None,
                     event_at: None,
                     event_all_day: false,
+                    event_location: None,
+                    event_coordinates: None,
                 }),
                 2,
             ),
@@ -3358,6 +3497,8 @@ async fn wave5_upsert_ad_last_item_auto_unpublishes_cleanly() {
             image_webp_data_uri: None,
             event_at: None,
             event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
             published: Some(true),
         },
         Some(pw.to_string()),
@@ -3386,6 +3527,8 @@ async fn wave5_upsert_ad_last_item_auto_unpublishes_cleanly() {
             image_webp_data_uri: None,
             event_at: None,
             event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
             published: Some(false),
         },
         Some(pw.to_string()),
@@ -3453,6 +3596,8 @@ fn seed_media_cache_fixture(tag: &str) -> MediaCachePruneFixture {
             image_token: Some(token),
             event_at: None,
             event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
         });
     }
 
@@ -3751,6 +3896,8 @@ fn muted_person_is_hidden_with_resolved_name_and_unmute_restores_offline() {
                     image_token: None,
                     event_at: None,
                     event_all_day: false,
+                    event_location: None,
+                    event_coordinates: None,
                 }),
                 2,
             ),

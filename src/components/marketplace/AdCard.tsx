@@ -15,7 +15,7 @@ import { UserAvatar } from '../ui/UserAvatar';
 import { AD_CATEGORY_LABEL_KEYS, Ad, FrontendEntrySource, FrontendTrustTier } from '../../types';
 import { TrustBadge } from '../ui/TrustBadge';
 import { isMeteredOrCellularConnection } from '../../utils/networkStatus';
-import { formatEventDateTime, getAdKindBadgeClass } from '../../utils/adEventFormat';
+import { formatEventDateTime, getAdKindBadgeClass, resolveAdPlace } from '../../utils/adEventFormat';
 import { formatAdPricing } from '../../utils/adPricing';
 import { marketService } from '../../services/marketService';
 import type { ResolvedCreatorBalance } from '../../hooks/useCreatorBalances';
@@ -251,9 +251,13 @@ export const AdCard: React.FC<AdCardProps> = ({
             ? trimmedName
             : t('marketplace.unknownPerson', 'Unbekannte Person');
 
-    const trimmedCity = !ad.isRemote ? ownerCity?.trim() || '' : '';
+    const resolvedPlace = resolveAdPlace(ad, ownerCity);
+    const trimmedCity = resolvedPlace.label;
     const formattedDistance =
-        !ad.isRemote && distanceKm != null && Number.isFinite(distanceKm)
+        !ad.isRemote &&
+        (!isEvent || Boolean(ad.eventCoordinates)) &&
+        distanceKm != null &&
+        Number.isFinite(distanceKm)
             ? distanceKm < 1
                 ? '< 1 km'
                 : `~${Math.round(distanceKm)} km`
@@ -390,11 +394,12 @@ export const AdCard: React.FC<AdCardProps> = ({
                                         </span>
                                     ) : locationLabel ? (
                                         <span
-                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-bg-app text-theme-light border border-theme-subtle"
+                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-bg-app text-theme-light border border-theme-subtle max-w-full"
                                             data-testid="ad-location-badge"
+                                            title={locationLabel}
                                         >
                                             <MapPin size={10} className="shrink-0" />
-                                            <span>{locationLabel}</span>
+                                            <span className="truncate">{locationLabel}</span>
                                         </span>
                                     ) : null}
                                     {!isOwn && <CreatorBalanceBadge balance={creatorBalance} compact />}
@@ -479,6 +484,8 @@ export const AdCard: React.FC<AdCardProps> = ({
                     isEvent={isEvent}
                     isExpiringSoon={isExpiringSoon}
                     locationLabel={locationLabel}
+                    placeLabel={trimmedCity}
+                    distanceLabel={formattedDistance}
                     isOwn={isOwn}
                     allowInquiries={allowInquiries}
                     creatorBalance={creatorBalance}

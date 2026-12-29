@@ -6,6 +6,7 @@ import {
     Calendar,
     Clock,
     Edit3,
+    ExternalLink,
     Globe,
     Image as ImageIcon,
     ImageOff,
@@ -18,10 +19,13 @@ import { AD_CATEGORY_LABEL_KEYS, Ad } from '../../types';
 import type { ResolvedCreatorBalance } from '../../hooks/useCreatorBalances';
 import { formatEventDateTime, getAdKindBadgeClass } from '../../utils/adEventFormat';
 import { formatAdPricing } from '../../utils/adPricing';
+import { buildOsmPointUrl, normalizeCoordinates } from '../../utils/geoUtils';
+import { openStrictHttpsUrl } from '../../utils/externalLinks';
 import { truncateUserId } from '../../utils/userIdHelper';
 import { CreatorBalanceBadge } from '../common/CreatorBalanceBadge';
 import { Advanced } from '../ui/Advanced';
 import { Button } from '../ui/Button';
+import { CopyButton } from '../ui/CopyButton';
 import { ModalShell } from '../ui/ModalShell';
 import { TrustBadge } from '../ui/TrustBadge';
 import { UserAvatar } from '../ui/UserAvatar';
@@ -49,6 +53,8 @@ export interface AdDetailModalProps {
     isEvent: boolean;
     isExpiringSoon: boolean;
     locationLabel: string;
+    placeLabel?: string;
+    distanceLabel?: string;
     isOwn?: boolean;
     allowInquiries?: boolean;
     creatorBalance?: ResolvedCreatorBalance | null;
@@ -79,6 +85,8 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
     isEvent,
     isExpiringSoon,
     locationLabel,
+    placeLabel,
+    distanceLabel,
     isOwn,
     allowInquiries,
     creatorBalance,
@@ -103,6 +111,11 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
     const showEditBtn = Boolean(isOwn && onEditOwnAd);
 
     const expiryDateString = new Date(ad.expiresAt * 1000).toLocaleDateString();
+    const normalizedEventCoords =
+        isEvent && !ad.isRemote && ad.eventCoordinates ? normalizeCoordinates(ad.eventCoordinates) : null;
+    const eventOsmUrl = normalizedEventCoords ? buildOsmPointUrl(normalizedEventCoords) : null;
+    const eventPlaceText = isEvent && !ad.isRemote ? (placeLabel ?? ad.eventLocation?.trim() ?? '') : '';
+    const showEventVenueRow = Boolean(isEvent && !ad.isRemote && (eventPlaceText || eventOsmUrl || distanceLabel));
 
     const ownerContent = (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 w-full">
@@ -175,7 +188,7 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                             <Globe size={11} />
                             <span>{t('marketplace.remoteBadge', 'Ortsunabhängig')}</span>
                         </span>
-                    ) : locationLabel ? (
+                    ) : !isEvent && locationLabel ? (
                         <span
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-bg-app text-theme-light border border-theme-subtle"
                             data-testid="ad-detail-location-badge"
@@ -262,6 +275,45 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                 <h2 className="text-lg font-bold text-theme-secondary leading-snug break-words">
                     {ad.title}
                 </h2>
+                {showEventVenueRow && (
+                    <div
+                        className="flex flex-col gap-1.5 p-3 rounded-xl bg-violet-50/50 border border-violet-200/70"
+                        data-testid="ad-detail-event-venue"
+                    >
+                        <div className="flex items-start justify-between gap-2 flex-wrap">
+                            <div className="flex items-start gap-2 min-w-0 flex-1 text-sm text-theme-secondary">
+                                <MapPin size={15} className="text-violet-600 shrink-0 mt-0.5" aria-hidden="true" />
+                                <div className="min-w-0 break-words">
+                                    {eventPlaceText && <span className="font-medium">{eventPlaceText}</span>}
+                                    {distanceLabel && (
+                                        <span className={`${eventPlaceText ? 'ml-1.5 ' : ''}text-xs text-theme-light`}>
+                                            {eventPlaceText ? `· ${distanceLabel}` : distanceLabel}
+                                        </span>
+                                    )}
+                                </div>
+                            </div>
+                            {eventOsmUrl && (
+                                <button
+                                    type="button"
+                                    onClick={() => void openStrictHttpsUrl(eventOsmUrl)}
+                                    data-testid="ad-detail-open-map-btn"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-white text-violet-800 border border-violet-200 hover:border-violet-400 transition-colors cursor-pointer shrink-0"
+                                >
+                                    <span>{t('marketplace.openOnMapBtn', 'Auf Karte öffnen')}</span>
+                                    <ExternalLink size={12} className="shrink-0" aria-hidden="true" />
+                                </button>
+                            )}
+                        </div>
+                        {normalizedEventCoords && (
+                            <Advanced>
+                                <div className="flex items-center gap-1.5 text-[11px] font-mono text-theme-light pl-6">
+                                    <span data-testid="ad-detail-event-coords">{normalizedEventCoords}</span>
+                                    <CopyButton value={normalizedEventCoords} iconOnly size="xs" />
+                                </div>
+                            </Advanced>
+                        )}
+                    </div>
+                )}
                 {ad.imageToken && (
                     imageUri && !imageFailed ? (
                         <img

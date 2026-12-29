@@ -18,11 +18,14 @@ import { translateError } from '../../utils/errorHelper';
 import {
     MAX_ADS_PER_CARD,
     MAX_AD_TEXT_CHARS,
+    MAX_EVENT_LOCATION_CHARS,
     offsetDaysDateInputValue,
     parseEventInputsToTimestamp,
     toEventDateInputValue,
     toEventTimeInputValue,
 } from '../../utils/adEventFormat';
+import { looksLikeMapUrl, normalizeCoordinates } from '../../utils/geoUtils';
+import { EventLocationFields } from './EventLocationFields';
 import { isFreePricingLabel } from '../../utils/adPricing';
 import { useStandardUnits } from '../../hooks/useStandardUnits';
 
@@ -123,6 +126,9 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
     const [durationDays, setDurationDays] = useState<number>(90);
     const [eventDate, setEventDate] = useState('');
     const [eventTime, setEventTime] = useState('');
+    const [eventLocation, setEventLocation] = useState('');
+    const [eventCoordinates, setEventCoordinates] = useState('');
+    const [eventCoordsOpen, setEventCoordsOpen] = useState(false);
     const [isRemote, setIsRemote] = useState<boolean>(false);
     const [publishNow, setPublishNow] = useState<boolean>(false);
     const [isSaving, setIsSaving] = useState(false);
@@ -175,9 +181,15 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
             if (targetAd.kind === 'event' && targetAd.eventAt) {
                 setEventDate(toEventDateInputValue(targetAd.eventAt, targetAd.eventAllDay));
                 setEventTime(toEventTimeInputValue(targetAd.eventAt, targetAd.eventAllDay));
+                setEventLocation(targetAd.eventLocation || '');
+                setEventCoordinates(targetAd.eventCoordinates || '');
+                setEventCoordsOpen(Boolean(targetAd.eventCoordinates));
             } else {
                 setEventDate('');
                 setEventTime('');
+                setEventLocation('');
+                setEventCoordinates('');
+                setEventCoordsOpen(false);
             }
             setIsRemote(targetAd.isRemote ?? false);
 
@@ -206,7 +218,10 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
             setDurationDays(90);
             setEventDate('');
             setEventTime('');
-        setIsRemote(false);
+            setEventLocation('');
+            setEventCoordinates('');
+            setEventCoordsOpen(false);
+            setIsRemote(false);
         }
         hasUserEditedPriceRef.current = false;
         setPublishNow(!targetAd && Boolean(cardPublished && !isLimitReached));
@@ -291,7 +306,14 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
             return false;
         }
 
-        let eventFields: { eventAt?: number; eventAllDay?: boolean } | undefined;
+        let eventFields:
+            | {
+                  eventAt?: number;
+                  eventAllDay?: boolean;
+                  eventLocation?: string;
+                  eventCoordinates?: string;
+              }
+            | undefined;
         if (kind === 'event') {
             const parsedEvent = parseEventInputsToTimestamp(eventDate, eventTime);
             if (!parsedEvent) {
@@ -322,6 +344,40 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                 eventAt: parsedEvent.eventAt,
                 eventAllDay: parsedEvent.eventAllDay,
             };
+            if (!isRemote) {
+                const trimmedLocation = eventLocation.trim();
+                if (trimmedLocation.length > MAX_EVENT_LOCATION_CHARS) {
+                    setError(
+                        t('marketplace.errorEventLocationTooLong', 'Maximal {{max}} Zeichen erlaubt', {
+                            max: MAX_EVENT_LOCATION_CHARS,
+                        }),
+                    );
+                    return false;
+                }
+                if (trimmedLocation) {
+                    eventFields.eventLocation = trimmedLocation;
+                }
+                const trimmedCoords = eventCoordinates.trim();
+                if (trimmedCoords) {
+                    const normalized = normalizeCoordinates(trimmedCoords);
+                    if (!normalized) {
+                        setEventCoordsOpen(true);
+                        setError(
+                            looksLikeMapUrl(trimmedCoords)
+                                ? t(
+                                      'marketplace.adEventCoordsShortLinkHint',
+                                      'In diesem Link stehen keine Koordinaten. Öffne ihn kurz im Browser und kopiere den vollständigen Link – oder tippe die Koordinaten direkt ein.',
+                                  )
+                                : t(
+                                      'marketplace.adEventCoordsInvalidHint',
+                                      'Format: Breitengrad, Längengrad (z. B. 48.14, 11.58) oder vollständiger Karten-Link.',
+                                  ),
+                        );
+                        return false;
+                    }
+                    eventFields.eventCoordinates = normalized;
+                }
+            }
         }
 
         const submitSession = sessionSeqRef.current;
@@ -567,6 +623,15 @@ export const AdEditorModal: React.FC<AdEditorModalProps> = ({
                         <p className="text-[11px] text-theme-light leading-snug">
                             {t('marketplace.adEventAutoExpiryHint', 'Der Termin wird nach dem Veranstaltungstag automatisch von der Pinnwand entfernt.')}
                         </p>
+                        <EventLocationFields
+                            eventLocation={eventLocation}
+                            eventCoordinates={eventCoordinates}
+                            isRemote={isRemote}
+                            coordsOpen={eventCoordsOpen}
+                            onLocationChange={setEventLocation}
+                            onCoordinatesChange={setEventCoordinates}
+                            onToggleCoordsOpen={() => setEventCoordsOpen((prev) => !prev)}
+                        />
                     </div>
                 )}
 

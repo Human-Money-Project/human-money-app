@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MineTab } from '../MineTab';
 import { UiModeProvider } from '../../../context/UiModeContext';
 import {
+  FrontendMyAd,
   FrontendMyMarketProfile,
   FrontendPostInboxSummary,
 } from '../../../types';
@@ -701,5 +702,43 @@ describe('MineTab Component', () => {
     expect(banner).toBeInTheDocument();
     fireEvent.click(within(banner).getByTestId('enable-inquiries-quick-btn'));
     await waitFor(() => expect(onEnableInquiries).toHaveBeenCalledTimes(1));
+  });
+
+  it('shows eventLocation badge on published and draft event ads when non-remote', () => {
+    const pubEvent: FrontendMyAd = {
+      id: 'ev-pub-loc',
+      kind: 'event',
+      title: 'Tauschabend',
+      publishedAt: nowSecs - 3600,
+      expiresAt: nowSecs + 86400 * 5,
+      allowInquiries: true,
+      eventAt: nowSecs + 86400 * 5,
+      eventAllDay: true,
+      eventLocation: 'Bürgerhaus Nord',
+      status: 'active',
+      daysLeft: 5,
+      published: true,
+    };
+    const draftEvent: FrontendMyAd = {
+      ...pubEvent,
+      id: 'ev-draft-loc',
+      eventLocation: 'Stadtbibliothek',
+      published: false,
+    };
+    render(
+      <MineTab
+        myProfile={{ ...mockMyProfile, ads: [pubEvent, draftEvent] }}
+        inbox={mockInbox}
+        onOpenProfileEditor={vi.fn()}
+        onOpenShareCard={vi.fn()}
+        onTogglePublished={vi.fn()}
+        onCreateAd={vi.fn()}
+        onEditAd={vi.fn()}
+        onRenewAd={vi.fn()}
+        onDeleteAd={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('my-ad-location-badge-ev-pub-loc')).toHaveTextContent('Bürgerhaus Nord');
+    expect(screen.getByTestId('my-ad-location-badge-ev-draft-loc')).toHaveTextContent('Stadtbibliothek');
   });
 });

@@ -7,6 +7,7 @@ import {
     Plus,
     Clock,
     Calendar,
+    MapPin,
     Tag,
     Trash2,
     RefreshCw,
@@ -273,6 +274,16 @@ export const MineTab: React.FC<MineTabProps> = ({
                                                 <span>{t('marketplace.publishedBadge', 'Veröffentlicht')}</span>
                                             </span>
                                             {renderTimingBadge(ad)}
+                                            {ad.kind === 'event' && !ad.isRemote && ad.eventLocation && (
+                                                <span
+                                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-bg-app text-theme-secondary border border-theme-subtle max-w-xs truncate"
+                                                    title={ad.eventLocation}
+                                                    data-testid={`my-ad-location-badge-${ad.id}`}
+                                                >
+                                                    <MapPin size={11} className="text-violet-600 shrink-0" />
+                                                    <span className="truncate">{ad.eventLocation}</span>
+                                                </span>
+                                            )}
                                             {ad.pricing && (
                                                 <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-theme-primary/10 text-theme-primary">
                                                     {formatAdPricing(ad.pricing, t)}
@@ -394,6 +405,16 @@ export const MineTab: React.FC<MineTabProps> = ({
                                                 <span>{t('marketplace.adDraftBadge', 'Entwurf · Nur lokal')}</span>
                                             </span>
                                             {renderTimingBadge(ad)}
+                                            {ad.kind === 'event' && !ad.isRemote && ad.eventLocation && (
+                                                <span
+                                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-bg-app text-theme-secondary border border-theme-subtle max-w-xs truncate"
+                                                    title={ad.eventLocation}
+                                                    data-testid={`my-ad-location-badge-${ad.id}`}
+                                                >
+                                                    <MapPin size={11} className="text-violet-600 shrink-0" />
+                                                    <span className="truncate">{ad.eventLocation}</span>
+                                                </span>
+                                            )}
                                             {ad.pricing && (
                                                 <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-theme-primary/10 text-theme-primary">
                                                     {formatAdPricing(ad.pricing, t)}

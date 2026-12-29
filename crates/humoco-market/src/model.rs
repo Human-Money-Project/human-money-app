@@ -13,8 +13,10 @@ pub const MAX_SKILL_TITLE_CHARS: usize = 60;
 pub const MAX_SKILL_TEXT_CHARS: usize = 160;
 pub const MAX_ADS_PER_CARD: usize = 10;
 pub const MAX_AD_TITLE_CHARS: usize = 80;
-pub const MAX_AD_TEXT_CHARS: usize = 500;
+pub const MAX_AD_TEXT_CHARS: usize = 1000;
 pub const MAX_PRICING_CHARS: usize = 40;
+pub const MAX_EVENT_LOCATION_CHARS: usize = 100;
+pub const MAX_EVENT_COORDINATES_CHARS: usize = 60;
 
 pub const AD_DURATION_CHOICES_DAYS: [u64; 3] = [30, 90, 180];
 pub const AD_MAX_DURATION_SECS: u64 = 180 * 86_400;
@@ -22,7 +24,8 @@ pub const AD_MAX_DURATION_SECS: u64 = 180 * 86_400;
 pub const CARD_AUTO_RENEW_THRESHOLD_SECS: u64 = 30 * 86_400;
 pub const CARD_SD_PADDED_LEN: usize = 32;
 
-pub const MAX_CARD_WIRE_BYTES: usize = 16_384;
+// Sized for up to 10 ads x 1000-char descriptions (+ event venue fields, skills, and avatar).
+pub const MAX_CARD_WIRE_BYTES: usize = 32_768;
 pub const MAX_BUNDLE_CARD_WIRE_BYTES: usize = 8_000;
 /// Practical screen-to-screen smartphone QR byte limit (ECC Level M, <= v18).
 pub const MAX_SCREEN_QR_BYTES: usize = 550;
@@ -103,6 +106,10 @@ pub struct Ad {
     pub event_at: Option<u64>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub event_all_day: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_location: Option<String>, // ..=MAX_EVENT_LOCATION_CHARS (Event & non-remote only)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_coordinates: Option<String>, // ..=MAX_EVENT_COORDINATES_CHARS (Event & non-remote only)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

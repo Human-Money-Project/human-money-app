@@ -713,6 +713,8 @@ fn test_resigning_card_preserves_image_token_and_decryptability() {
         image_token: Some(token.clone()),
         event_at: None,
         event_all_day: false,
+        event_location: None,
+        event_coordinates: None,
     };
 
     let payload1 = CardPayloadInput {
@@ -789,6 +791,8 @@ fn test_fit_bytes_wire_filter_excludes_picture_and_ad() {
         image_token: None,
         event_at: None,
         event_all_day: false,
+        event_location: None,
+        event_coordinates: None,
     };
 
     let payload = CardPayloadInput {

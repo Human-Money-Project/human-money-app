@@ -45,13 +45,31 @@ export interface NominatimPlaceCandidate {
 export function extractCoordinatesFromUrl(url: string): string | null {
     if (!url) return null;
 
+    // Match Google Maps place pin !3d<lat>!4d<lon> (more accurate than viewport @lat,lon)
+    const pinPattern = /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/;
+    const matchPin = url.match(pinPattern);
+    if (matchPin) {
+        const lat = parseFloat(matchPin[1]);
+        const lon = parseFloat(matchPin[2]);
+        if (isValidCoordinate(lat, lon)) return `${formatCoord6(lat)}, ${formatCoord6(lon)}`;
+    }
+
+    // Match geo:lat,lon URIs (Android map apps)
+    const geoPattern = /^\s*geo:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/i;
+    const matchGeo = url.match(geoPattern);
+    if (matchGeo) {
+        const lat = parseFloat(matchGeo[1]);
+        const lon = parseFloat(matchGeo[2]);
+        if (isValidCoordinate(lat, lon)) return `${formatCoord6(lat)}, ${formatCoord6(lon)}`;
+    }
+
     // Match @lat,lon
     const atPattern = /@(-?\d+\.\d+),(-?\d+\.\d+)/;
     const matchAt = url.match(atPattern);
     if (matchAt) {
         const lat = parseFloat(matchAt[1]);
         const lon = parseFloat(matchAt[2]);
-        if (isValidCoordinate(lat, lon)) return `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+        if (isValidCoordinate(lat, lon)) return `${formatCoord6(lat)}, ${formatCoord6(lon)}`;
     }
 
     // Match #map=zoom/lat/lon
@@ -87,29 +105,46 @@ function isValidCoordinate(lat: number, lon: number): boolean {
     return Number.isFinite(lat) && Number.isFinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
 }
 
+function formatCoord6(value: number): string {
+    const formatted = value.toFixed(6);
+    return formatted === "-0.000000" ? "0.000000" : formatted;
+}
+
+const STRICT_DECIMAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+
 /**
  * Normalizes a coordinate string into "latitude, longitude" format.
  * Supports various separators like ",", ";", " ", and trims whitespace.
- * Also supports map URLs by extracting coordinates from them.
+ * Strictly requires two decimal numbers so German decimal commas ("48,14, 11,58")
+ * and trailing text are rejected instead of misparsed.
+ * Also supports map URLs and `geo:` URIs by extracting coordinates from them.
  * Returns null if the input cannot be parsed into valid coordinates.
  */
 export function normalizeCoordinates(input: string): string | null {
     if (!input || input.trim() === "") return null;
 
-    if (input.includes("http://") || input.includes("https://") || input.includes("www.") || input.includes("maps")) {
+    const lower = input.toLowerCase();
+    if (
+        lower.includes("http://") ||
+        lower.includes("https://") ||
+        lower.includes("www.") ||
+        lower.includes("maps") ||
+        lower.trimStart().startsWith("geo:")
+    ) {
         const extracted = extractCoordinatesFromUrl(input);
         if (extracted) return extracted;
     }
 
     const cleaned = input.replace(/[,;]/g, " ").trim();
     const parts = cleaned.split(/\s+/);
-    if (parts.length < 2) return null;
+    if (parts.length !== 2) return null;
+    if (!STRICT_DECIMAL_RE.test(parts[0]) || !STRICT_DECIMAL_RE.test(parts[1])) return null;
 
-    const lat = parseFloat(parts[0]);
-    const lon = parseFloat(parts[1]);
-    if (isNaN(lat) || isNaN(lon) || !isValidCoordinate(lat, lon)) return null;
+    const lat = Number(parts[0]);
+    const lon = Number(parts[1]);
+    if (!isValidCoordinate(lat, lon)) return null;
 
-    return `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+    return `${formatCoord6(lat)}, ${formatCoord6(lon)}`;
 }
 
 export type CoordinatePrecision = 2 | 3 | 4;
@@ -386,6 +421,35 @@ export function buildOsmCheckUrl(circle: GeoCircle): string {
     const lat = parsed ? parsed.lat : circle.lat;
     const lon = parsed ? parsed.lon : circle.lon;
     return `https://www.openstreetmap.org/#map=${zoom}/${lat}/${lon}`;
+}
+
+/**
+ * Builds an OpenStreetMap point URL (with marker) for validated coordinates, or null if invalid.
+ */
+export function buildOsmPointUrl(coords?: string | null): string | null {
+    if (!coords) return null;
+    const normalized = normalizeCoordinates(coords);
+    if (!normalized) return null;
+    const [latStr, lonStr] = normalized.split(",").map((s) => s.trim());
+    const lat = Number(latStr);
+    const lon = Number(lonStr);
+    if (!isValidCoordinate(lat, lon)) return null;
+    return `https://www.openstreetmap.org/?mlat=${latStr}&mlon=${lonStr}#map=16/${latStr}/${lonStr}`;
+}
+
+/**
+ * Returns true if the input looks like a web/map URL (used to hint about short links without coords).
+ */
+export function looksLikeMapUrl(input: string): boolean {
+    const trimmed = input.trim().toLowerCase();
+    return (
+        trimmed.startsWith("http://") ||
+        trimmed.startsWith("https://") ||
+        trimmed.startsWith("www.") ||
+        trimmed.startsWith("geo:") ||
+        trimmed.includes("maps.app.goo.gl") ||
+        trimmed.includes("goo.gl/maps")
+    );
 }
 
 /**

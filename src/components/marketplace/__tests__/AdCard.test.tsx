@@ -4,6 +4,11 @@ import { AdCard, clearAdImageCache, resolveAuthorHops } from '../AdCard';
 import { Ad } from '../../../types';
 import { marketService } from '../../../services/marketService';
 import { UiModeProvider } from '../../../context/UiModeContext';
+import { openUrl } from '@tauri-apps/plugin-opener';
+
+vi.mock('@tauri-apps/plugin-opener', () => ({
+  openUrl: vi.fn().mockResolvedValue(undefined),
+}));
 
 describe('AdCard Component', () => {
   beforeEach(() => {
@@ -674,5 +679,113 @@ describe('AdCard Component', () => {
     );
 
     expect(screen.getByTestId('ad-card-ad-1').querySelector('img')).toBeNull();
+  });
+
+  it('never leaks organizer home city or distance on an Event ad without venue fields', () => {
+    const bareEvent: Ad = {
+      id: 'ad-ev-bare',
+      kind: 'event',
+      title: 'Geheimer Stammtisch',
+      publishedAt: nowSecs - 600,
+      expiresAt: nowSecs + 86400 * 5,
+      allowInquiries: true,
+      eventAt: nowSecs + 86400 * 4,
+      eventAllDay: true,
+    };
+    render(
+      <AdCard
+        ad={bareEvent}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice"
+        ownerCity="Berlin"
+        distanceKm={2.3}
+      />
+    );
+
+    expect(screen.queryByTestId('ad-location-badge')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Berlin/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/2 km/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('ad-card-ad-ev-bare'));
+    expect(screen.queryByTestId('ad-detail-event-venue')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('ad-detail-location-badge')).not.toBeInTheDocument();
+  });
+
+  it('renders Event venue and opens validated OpenStreetMap link in detail modal when coordinates exist', () => {
+    vi.mocked(openUrl).mockClear();
+    const venueEvent: Ad = {
+      id: 'ad-ev-venue',
+      kind: 'event',
+      title: 'Repair Café',
+      publishedAt: nowSecs - 600,
+      expiresAt: nowSecs + 86400 * 5,
+      allowInquiries: true,
+      eventAt: nowSecs + 86400 * 4,
+      eventAllDay: false,
+      eventLocation: 'Bürgerhaus, Marktplatz 3, Konstanz',
+      eventCoordinates: '47.660330, 9.175820',
+    };
+    render(
+      <UiModeProvider initialMode="expert">
+        <AdCard
+          ad={venueEvent}
+          ownerDid="did:key:z6MkuAlice"
+          ownerName="Alice"
+          ownerCity="Berlin"
+          distanceKm={3.7}
+        />
+      </UiModeProvider>
+    );
+
+    const badge = screen.getByTestId('ad-location-badge');
+    expect(badge).toHaveTextContent('Bürgerhaus, Marktplatz 3, Konstanz · ~4 km');
+    expect(badge).not.toHaveTextContent('Berlin');
+
+    fireEvent.click(screen.getByTestId('ad-card-ad-ev-venue'));
+    const venueRow = screen.getByTestId('ad-detail-event-venue');
+    expect(venueRow).toHaveTextContent('Bürgerhaus, Marktplatz 3, Konstanz');
+    expect(within(venueRow).getByTestId('ad-detail-event-coords')).toHaveTextContent('47.660330, 9.175820');
+
+    fireEvent.click(within(venueRow).getByTestId('ad-detail-open-map-btn'));
+    expect(openUrl).toHaveBeenCalledWith(
+      'https://www.openstreetmap.org/?mlat=47.660330&mlon=9.175820#map=16/47.660330/9.175820',
+    );
+  });
+
+  it('shows Event distance without organizer city when only eventCoordinates are set, and hides venue when remote', () => {
+    const coordsOnlyEvent: Ad = {
+      id: 'ad-ev-coords',
+      kind: 'event',
+      title: 'Waldspaziergang',
+      publishedAt: nowSecs - 600,
+      expiresAt: nowSecs + 86400 * 5,
+      allowInquiries: true,
+      eventAt: nowSecs + 86400 * 4,
+      eventAllDay: true,
+      eventCoordinates: '47.660330, 9.175820',
+    };
+    const { rerender } = render(
+      <AdCard
+        ad={coordsOnlyEvent}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice"
+        ownerCity="Berlin"
+        distanceKm={3.7}
+      />
+    );
+    expect(screen.getByTestId('ad-location-badge')).toHaveTextContent('~4 km');
+    expect(screen.getByTestId('ad-location-badge')).not.toHaveTextContent('Berlin');
+
+    rerender(
+      <AdCard
+        ad={{ ...coordsOnlyEvent, isRemote: true, eventLocation: 'Should Hide' }}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice"
+        ownerCity="Berlin"
+        distanceKm={3.7}
+      />
+    );
+    expect(screen.getByTestId('ad-remote-badge')).toBeInTheDocument();
+    expect(screen.queryByTestId('ad-location-badge')).not.toBeInTheDocument();
   });
 });

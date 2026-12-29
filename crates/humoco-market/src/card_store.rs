@@ -43,6 +43,21 @@ pub fn parse_coordinates_pair(s: &str) -> Option<(f64, f64)> {
     }
 }
 
+/// Validates and canonically formats a coordinate pair as `"lat, lon"` (6 decimal places),
+/// normalizing `-0.0` to `0.0`.
+pub fn normalize_coordinates_pair(s: &str) -> Option<String> {
+    let (lat, lon) = parse_coordinates_pair(s)?;
+    let fmt6 = |v: f64| {
+        let out = format!("{v:.6}");
+        if out == "-0.000000" {
+            "0.000000".to_string()
+        } else {
+            out
+        }
+    };
+    Some(format!("{}, {}", fmt6(lat), fmt6(lon)))
+}
+
 /// Computes the great-circle distance between two points on Earth using the Haversine formula (km).
 /// Uses Earth mean radius of 6371.0 km.
 pub fn haversine_km(a: (f64, f64), b: (f64, f64)) -> f64 {

@@ -175,6 +175,10 @@ pub struct FrontendMyAd {
     pub event_at: Option<u64>,
     #[serde(default)]
     pub event_all_day: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_coordinates: Option<String>,
     pub published: bool,
 }
 
@@ -206,6 +210,8 @@ impl FrontendMyAd {
             image_token: ad.image_token.clone(),
             event_at: ad.event_at,
             event_all_day: ad.event_all_day,
+            event_location: ad.event_location.clone(),
+            event_coordinates: ad.event_coordinates.clone(),
             published: entry.published,
         }
     }
@@ -294,6 +300,10 @@ pub struct FrontendAdInput {
     pub event_at: Option<u64>,
     #[serde(default)]
     pub event_all_day: bool,
+    #[serde(default)]
+    pub event_location: Option<String>,
+    #[serde(default)]
+    pub event_coordinates: Option<String>,
     #[serde(default)]
     pub published: Option<bool>,
 }

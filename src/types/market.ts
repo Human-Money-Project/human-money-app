@@ -74,6 +74,8 @@ export interface Ad {
     imageToken?: string | null;
     eventAt?: number | null;
     eventAllDay?: boolean;
+    eventLocation?: string | null;
+    eventCoordinates?: string | null;
 }
 
 export interface FrontendMyAd extends Ad {
@@ -123,6 +125,8 @@ export interface FrontendAdInput {
     imageWebpDataUri?: string | null;
     eventAt?: number | null;
     eventAllDay?: boolean;
+    eventLocation?: string | null;
+    eventCoordinates?: string | null;
     published?: boolean;
 }
 

@@ -1,8 +1,41 @@
 // src/utils/adEventFormat.ts
-import { AdKind } from '../types';
+import { Ad, AdKind } from '../types';
+import { normalizeCoordinates } from './geoUtils';
 
-export const MAX_AD_TEXT_CHARS = 500;
+export const MAX_AD_TEXT_CHARS = 1000;
+export const MAX_EVENT_LOCATION_CHARS = 100;
+export const MAX_EVENT_COORDINATES_CHARS = 60;
 export const MAX_ADS_PER_CARD = 10;
+
+export interface ResolvedAdPlace {
+    label: string;
+    coordinates: string | null;
+}
+
+/**
+ * Single source of truth for displaying and filtering an ad's place.
+ * Events NEVER fall back to the organizer's home city or home coordinates
+ * (prevents wrong distances and accidental home-address leaks).
+ */
+export function resolveAdPlace(
+    ad: Pick<Ad, 'kind' | 'isRemote' | 'eventLocation' | 'eventCoordinates'>,
+    ownerCity?: string | null,
+    ownerCoordinates?: string | null,
+): ResolvedAdPlace {
+    if (ad.isRemote) {
+        return { label: '', coordinates: null };
+    }
+    if (ad.kind === 'event') {
+        return {
+            label: ad.eventLocation?.trim() || '',
+            coordinates: ad.eventCoordinates ? normalizeCoordinates(ad.eventCoordinates) : null,
+        };
+    }
+    return {
+        label: ownerCity?.trim() || '',
+        coordinates: ownerCoordinates ? normalizeCoordinates(ownerCoordinates) : null,
+    };
+}
 
 export function pad2(n: number): string {
     return String(n).padStart(2, '0');

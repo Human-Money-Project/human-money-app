@@ -15,6 +15,7 @@ import { AdCard, resolveAuthorHops } from './AdCard';
 import { PermanentOfferCard } from './PermanentOfferCard';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
+import { resolveAdPlace } from '../../utils/adEventFormat';
 import { calculateDistanceKm, normalizeCoordinates } from '../../utils/geoUtils';
 import {
     buildPermanentOfferItems,
@@ -139,28 +140,31 @@ export const BoardTab: React.FC<BoardTabProps> = ({
             }
             const ownerPerson = resolveOwnerPerson(people, item);
             const ownerCity = ownerPerson?.profile.address?.city?.trim() || '';
-            // Search query filter (title, text, owner name & city)
+            const ownerCoords = ownerPerson?.profile.coordinates;
+            const resolvedPlace = resolveAdPlace(item.ad, ownerCity, ownerCoords);
+            // Search query filter (title, text, owner name & resolved place)
             if (searchQuery.trim()) {
                 const query = searchQuery.trim().toLowerCase();
                 const titleMatch = item.ad.title.toLowerCase().includes(query);
                 const textMatch = item.ad.text ? item.ad.text.toLowerCase().includes(query) : false;
                 const ownerMatch = item.ownerName.toLowerCase().includes(query);
-                const cityMatch = ownerCity ? ownerCity.toLowerCase().includes(query) : false;
-                if (!titleMatch && !textMatch && !ownerMatch && !cityMatch) {
+                const placeMatch = resolvedPlace.label
+                    ? resolvedPlace.label.toLowerCase().includes(query)
+                    : false;
+                if (!titleMatch && !textMatch && !ownerMatch && !placeMatch) {
                     return false;
                 }
             }
-            // Distance filter
+            // Distance filter (events strictly use eventCoordinates; never home coords)
             if (effectiveMaxDistance !== null && effectiveMaxDistance > 0 && hasCoords) {
                 if (item.isOwn) {
                     return true;
                 }
                 if (!item.ad.isRemote) {
-                    const ownerCoords = ownerPerson?.profile.coordinates;
-                    if (!ownerCoords) {
+                    if (!resolvedPlace.coordinates) {
                         return false;
                     }
-                    const dist = calculateDistanceKm(myCoordinates, ownerCoords);
+                    const dist = calculateDistanceKm(myCoordinates, resolvedPlace.coordinates);
                     if (dist === null || dist > effectiveMaxDistance) {
                         return false;
                     }
@@ -381,9 +385,10 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                                 const ownerPerson = resolveOwnerPerson(people, item);
                                 const ownerCity = ownerPerson?.profile.address?.city?.trim() || null;
                                 const ownerCoords = ownerPerson?.profile.coordinates;
+                                const resolvedPlace = resolveAdPlace(item.ad, ownerCity, ownerCoords);
                                 const distanceKm =
-                                    !item.isOwn && !item.ad.isRemote && hasCoords && ownerCoords
-                                        ? calculateDistanceKm(myCoordinates, ownerCoords)
+                                    !item.isOwn && !item.ad.isRemote && hasCoords && resolvedPlace.coordinates
+                                        ? calculateDistanceKm(myCoordinates, resolvedPlace.coordinates)
                                         : null;
                                 return (
                                     <AdCard

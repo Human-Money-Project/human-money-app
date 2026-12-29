@@ -87,6 +87,8 @@ fn sample_items() -> Vec<(CardItem, u8)> {
                 image_token: None,
                 event_at: None,
                 event_all_day: false,
+                event_location: None,
+                event_coordinates: None,
             }),
             2,
         ),
@@ -283,6 +285,8 @@ fn test_no_ads_wire_filter_fits_7168_with_8_skills() {
             image_token: None,
             event_at: None,
             event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
         }),
         2,
     ));
@@ -532,6 +536,8 @@ fn test_limits_skills_and_ads() {
                     image_token: None,
                     event_at: None,
                     event_all_day: false,
+                    event_location: None,
+                    event_coordinates: None,
                 }),
                 2,
             )
@@ -556,6 +562,8 @@ fn test_limits_skills_and_ads() {
             image_token: None,
             event_at: None,
             event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
         }),
         2,
     ));
@@ -588,6 +596,8 @@ fn test_event_ad_validation_and_500_char_text() {
             image_token: None,
             event_at: Some(1700000000 + 9 * 86_400),
             event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
         }),
         2,
     );
@@ -610,6 +620,8 @@ fn test_event_ad_validation_and_500_char_text() {
             image_token: None,
             event_at: None,
             event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
         }),
         2,
     );
@@ -635,6 +647,8 @@ fn test_event_ad_validation_and_500_char_text() {
             image_token: None,
             event_at: Some(1700000000 + 6 * 86_400),
             event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
         }),
         2,
     );
@@ -660,12 +674,144 @@ fn test_event_ad_validation_and_500_char_text() {
             image_token: None,
             event_at: Some(1700000000 + 86_400),
             event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
         }),
         2,
     );
     assert_validation_err(
         sign_sd_card(payload, vec![offer_with_event_at], &sk),
-        "must not specify event_at or event_all_day",
+        "must not specify event fields",
+    );
+}
+
+#[test]
+fn test_event_location_and_coordinates_invariants_and_text_limit() {
+    let sk = make_key(12);
+    let payload = valid_payload_input(&sk);
+    let now = 1_700_000_000u64;
+
+    // Valid event with location, coordinates, and 1000-char description succeeds & round-trips
+    let valid_event = Ad {
+        id: new_ad_id(),
+        kind: AdKind::Event,
+        category: Default::default(),
+        title: "Tausch-Stammtisch".to_string(),
+        text: Some("Ä".repeat(1000)),
+        pricing: Some("Kostenlos".to_string()),
+        published_at: now,
+        renewed_at: None,
+        expires_at: now + 7 * 86_400,
+        allow_inquiries: true,
+        is_remote: false,
+        image_token: None,
+        event_at: Some(now + 6 * 86_400),
+        event_all_day: false,
+        event_location: Some("Café Linde, Marktplatz 3, Musterstadt".to_string()),
+        event_coordinates: Some("48.137154, 11.576124".to_string()),
+    };
+    let wire = sign_sd_card(
+        payload.clone(),
+        vec![(CardItem::Ad(valid_event.clone()), 2)],
+        &sk,
+    )
+    .expect("valid event with location/coords/1000-char text must pass");
+    let decoded = verify_sd_card(&wire).expect("round-trip decode");
+    let round_tripped = active_ads(&decoded, now);
+    assert_eq!(round_tripped.len(), 1);
+    assert_eq!(round_tripped[0], valid_event);
+
+    // Omitting event_location / event_coordinates keeps JSON keys absent
+    let minimal_event = Ad {
+        event_location: None,
+        event_coordinates: None,
+        ..valid_event.clone()
+    };
+    let min_json = serde_json::to_value(&minimal_event).unwrap();
+    assert!(min_json.get("eventLocation").is_none());
+    assert!(min_json.get("eventCoordinates").is_none());
+
+    // 1001-char description fails
+    let too_long_text = Ad {
+        text: Some("A".repeat(1001)),
+        ..valid_event.clone()
+    };
+    assert_validation_err(
+        sign_sd_card(payload.clone(), vec![(CardItem::Ad(too_long_text), 2)], &sk),
+        "exceeds maximum 1000",
+    );
+
+    // Event location > 100 chars fails
+    let too_long_loc = Ad {
+        event_location: Some("L".repeat(101)),
+        ..valid_event.clone()
+    };
+    assert_validation_err(
+        sign_sd_card(payload.clone(), vec![(CardItem::Ad(too_long_loc), 2)], &sk),
+        "Event location length 101",
+    );
+
+    // Event location with control char fails
+    let ctrl_loc = Ad {
+        event_location: Some("Café\nLinde".to_string()),
+        ..valid_event.clone()
+    };
+    assert_validation_err(
+        sign_sd_card(payload.clone(), vec![(CardItem::Ad(ctrl_loc), 2)], &sk),
+        "without control characters",
+    );
+
+    // Invalid event coordinates fail
+    let bad_coords = Ad {
+        event_coordinates: Some("95.0, 11.58".to_string()),
+        ..valid_event.clone()
+    };
+    assert_validation_err(
+        sign_sd_card(payload.clone(), vec![(CardItem::Ad(bad_coords), 2)], &sk),
+        "Event coordinates must be valid",
+    );
+
+    // Remote event must not specify location or coordinates
+    let remote_with_loc = Ad {
+        is_remote: true,
+        event_coordinates: None,
+        ..valid_event.clone()
+    };
+    assert_validation_err(
+        sign_sd_card(
+            payload.clone(),
+            vec![(CardItem::Ad(remote_with_loc), 2)],
+            &sk,
+        ),
+        "Remote Event ad must not specify",
+    );
+
+    // Offer/Request must not specify event_location or event_coordinates
+    let offer_with_loc = Ad {
+        kind: AdKind::Offer,
+        event_at: None,
+        event_all_day: false,
+        event_coordinates: None,
+        ..valid_event.clone()
+    };
+    assert_validation_err(
+        sign_sd_card(
+            payload.clone(),
+            vec![(CardItem::Ad(offer_with_loc), 2)],
+            &sk,
+        ),
+        "must not specify event fields",
+    );
+    let request_with_coords = Ad {
+        kind: AdKind::Request,
+        event_at: None,
+        event_all_day: false,
+        event_location: None,
+        ..valid_event
+    };
+    assert_validation_err(
+        sign_sd_card(payload, vec![(CardItem::Ad(request_with_coords), 2)], &sk),
+        "must not specify event fields",
     );
 }
 
@@ -692,6 +838,8 @@ fn test_ad_duration_and_validity_invariants() {
             image_token: None,
             event_at: None,
             event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
         }),
         2,
     );
@@ -717,6 +865,8 @@ fn test_ad_duration_and_validity_invariants() {
             image_token: None,
             event_at: None,
             event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
         }),
         2,
     );
@@ -743,6 +893,8 @@ fn test_ad_duration_and_validity_invariants() {
             image_token: None,
             event_at: None,
             event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
         }),
         2,
     );
@@ -762,6 +914,8 @@ fn test_ad_duration_and_validity_invariants() {
             image_token: None,
             event_at: None,
             event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
         }),
         2,
     );
@@ -787,6 +941,8 @@ fn test_ad_duration_and_validity_invariants() {
             image_token: None,
             event_at: None,
             event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
         }),
         2,
     );

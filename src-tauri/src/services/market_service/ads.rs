@@ -168,11 +168,76 @@ fn resolve_ad_event_expiry(
     }
 }
 
+fn resolve_event_place_fields(
+    ad_input: &FrontendAdInput,
+) -> Result<(Option<String>, Option<String>), FrontendError> {
+    if ad_input.kind != humoco_market::AdKind::Event {
+        if ad_input.event_location.is_some() || ad_input.event_coordinates.is_some() {
+            return Err(FrontendError::from(
+                "Offer/Request ads must not specify event location or coordinates".to_string(),
+            ));
+        }
+        return Ok((None, None));
+    }
+    if ad_input.is_remote {
+        return Ok((None, None));
+    }
+
+    let event_location = match ad_input.event_location.as_deref() {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.chars().count() > humoco_market::MAX_EVENT_LOCATION_CHARS
+                || trimmed.chars().any(char::is_control)
+            {
+                return Err(FrontendError::from(format!(
+                    "Event location must be at most {} characters without control characters",
+                    humoco_market::MAX_EVENT_LOCATION_CHARS
+                )));
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => None,
+    };
+
+    let event_coordinates = match ad_input.event_coordinates.as_deref() {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.chars().count() > humoco_market::MAX_EVENT_COORDINATES_CHARS
+                || trimmed.chars().any(char::is_control)
+            {
+                return Err(FrontendError::from(format!(
+                    "Event coordinates must be valid 'lat, lon' (at most {} characters)",
+                    humoco_market::MAX_EVENT_COORDINATES_CHARS
+                )));
+            } else {
+                Some(
+                    humoco_market::normalize_coordinates_pair(trimmed).ok_or_else(|| {
+                        FrontendError::with_code(
+                            "error.market.invalidEventCoordinates",
+                            "Event coordinates must be valid 'lat, lon' coordinates.",
+                        )
+                    })?,
+                )
+            }
+        }
+        None => None,
+    };
+
+    Ok((event_location, event_coordinates))
+}
+
 fn apply_existing_ad_update(
     stored: &mut StoredOwnMarketProfile,
     idx: usize,
     ad_input: FrontendAdInput,
     computed_event_expiry: Option<u64>,
+    event_location: Option<String>,
+    event_coordinates: Option<String>,
     new_image_token: Option<String>,
     now: u64,
 ) -> Result<(bool, Option<String>), FrontendError> {
@@ -226,6 +291,8 @@ fn apply_existing_ad_update(
     if let Some(new_event_expiry) = computed_event_expiry {
         existing.event_at = ad_input.event_at;
         existing.event_all_day = ad_input.event_all_day;
+        existing.event_location = event_location;
+        existing.event_coordinates = event_coordinates;
         if existing.expires_at != new_event_expiry || old_kind != humoco_market::AdKind::Event {
             existing.expires_at = new_event_expiry;
             existing.renewed_at = Some(now.max(existing.published_at));
@@ -233,6 +300,8 @@ fn apply_existing_ad_update(
     } else {
         existing.event_at = None;
         existing.event_all_day = false;
+        existing.event_location = None;
+        existing.event_coordinates = None;
         if old_kind == humoco_market::AdKind::Event {
             existing.renewed_at = Some(now.max(existing.published_at));
             existing.expires_at = now.saturating_add(ad_input.duration_days.saturating_mul(86_400));
@@ -249,6 +318,8 @@ fn insert_new_ad_entry(
     stored: &mut StoredOwnMarketProfile,
     ad_input: FrontendAdInput,
     computed_event_expiry: Option<u64>,
+    event_location: Option<String>,
+    event_coordinates: Option<String>,
     new_image_token: Option<String>,
     now: u64,
 ) -> Result<bool, FrontendError> {
@@ -295,6 +366,8 @@ fn insert_new_ad_entry(
             image_token: new_image_token,
             event_at: ad_input.event_at,
             event_all_day: ad_input.event_all_day,
+            event_location,
+            event_coordinates,
         },
         published: publish,
     });
@@ -321,6 +394,7 @@ pub fn upsert_ad_impl(
 
     let computed_event_expiry =
         resolve_ad_event_expiry(&ad_input, existing_idx.map(|idx| &stored.ads[idx].ad), now)?;
+    let (event_location, event_coordinates) = resolve_event_place_fields(&ad_input)?;
 
     let existing_token = existing_idx.and_then(|idx| stored.ads[idx].ad.image_token.clone());
     let new_media =
@@ -336,6 +410,8 @@ pub fn upsert_ad_impl(
             idx,
             ad_input,
             computed_event_expiry,
+            event_location,
+            event_coordinates,
             new_image_token,
             now,
         )?
@@ -344,6 +420,8 @@ pub fn upsert_ad_impl(
             &mut stored,
             ad_input,
             computed_event_expiry,
+            event_location,
+            event_coordinates,
             new_image_token,
             now,
         )?;

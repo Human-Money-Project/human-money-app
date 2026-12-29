@@ -647,6 +647,8 @@ fn sd_card_fit_bytes_excludes_picture_ad_and_unknown_items() {
         image_token: None,
         event_at: None,
         event_all_day: false,
+        event_location: None,
+        event_coordinates: None,
     };
     let ad_raw = URL_SAFE_NO_PAD.encode(
         serde_json::to_vec(&(
@@ -703,6 +705,8 @@ fn golden_ad_category_wire_format_and_strict_deserialization() {
         image_token: None,
         event_at: None,
         event_all_day: false,
+        event_location: None,
+        event_coordinates: None,
     };
     let other_json = serde_json::to_value(&other_ad).unwrap();
     assert!(
