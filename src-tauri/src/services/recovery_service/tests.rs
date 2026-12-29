@@ -67,6 +67,7 @@ fn make_test_contact(did: &str, first_name: &str, trust_level: Option<u8>) -> Fr
         desired_hops: None,
         has_peer_list: false,
         peer_list_updated_at: None,
+        is_mutual_contact: false,
         syncs: vec![],
     }
 }
@@ -2771,6 +2772,7 @@ async fn guardian_approval_merges_valid_contact_sync_and_skips_incomplete_or_rev
                     desired_hops: None,
                     has_peer_list: false,
                     peer_list_updated_at: None,
+                    is_mutual_contact: false,
                     syncs: alice_syncs,
                 },
                 Some(pass),
@@ -2871,6 +2873,7 @@ fn collect_guardian_extra_sync_descriptors_filters_invalid_and_caps_at_8() {
         desired_hops: None,
         has_peer_list: false,
         peer_list_updated_at: None,
+        is_mutual_contact: false,
         syncs: many_syncs,
     };
     let capped = super::guardian_approval::collect_guardian_extra_sync_descriptors(

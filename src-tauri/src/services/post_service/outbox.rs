@@ -2318,6 +2318,7 @@ pub async fn accept_wot_handshake_impl(
                         desired_hops: Some(3),
                         has_peer_list: false,
                         peer_list_updated_at: None,
+                        is_mutual_contact: false,
                         syncs: vec![],
                     });
                 contact.trust_level = Some(trust_level);

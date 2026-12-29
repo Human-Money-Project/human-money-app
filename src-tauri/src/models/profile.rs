@@ -144,6 +144,8 @@ pub struct FrontendContact {
     #[serde(default)]
     pub peer_list_updated_at: Option<u64>,
     #[serde(default)]
+    pub is_mutual_contact: bool,
+    #[serde(default)]
     pub syncs: Vec<crate::models::FrontendSyncDescriptor>,
 }
 

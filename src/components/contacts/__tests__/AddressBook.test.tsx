@@ -229,7 +229,7 @@ describe('AddressBook Component', () => {
     });
   });
 
-  it('displays "Hat eine Ablage" badge when contact has drops configured', async () => {
+  it('displays compact postbox host without redundant has-sync badge or inline status in expert mode', async () => {
     const contactsWithDrops: Contact[] = [
       {
         did: 'did:key:zWithDrop',
@@ -245,6 +245,7 @@ describe('AddressBook Component', () => {
             readUrl: 'https://drop.example.com/d-test',
             writeUrl: 'https://drop.example.com/sync.php',
             dropPub: 'DropPubTestKey12345',
+            status: 'active',
           },
         ],
       },
@@ -267,8 +268,13 @@ describe('AddressBook Component', () => {
       expect(screen.getByText(/Alice DropHost/i)).toBeInTheDocument();
     });
 
-    expect(screen.getByTestId('contact-has-sync-badge')).toBeInTheDocument();
-    expect(screen.getByText(/Hat Online-Postfach|Has Postbox/i)).toBeInTheDocument();
+    const syncContainer = screen.getByTestId('contact-has-sync-badge');
+    expect(syncContainer).toBeInTheDocument();
+    expect(screen.queryByText(/Hat Online-Postfach|Has Postbox/i)).not.toBeInTheDocument();
+    expect(screen.getByText('drop.example.com')).toBeInTheDocument();
+    expect(syncContainer.textContent).not.toMatch(/Bereit zum Abgleich|Sync available/i);
+    const chip = screen.getByText('drop.example.com').closest('span[title]');
+    expect(chip).toHaveAttribute('title', expect.stringMatching(/Bereit zum Abgleich|Sync available/i));
   });
 
   it('triggers market sync via drops and shows feedback message', async () => {
@@ -1643,5 +1649,147 @@ describe('AddressBook Component', () => {
       });
     });
     expect(screen.queryByTestId('contact-view-dialog')).not.toBeInTheDocument();
+  });
+
+  it('shows mutual vs one-sided indicators in simple mode and full explanation in view dialog', async () => {
+    const nowSecs = Math.floor(Date.now() / 1000);
+    const contactsWithMutualState: Contact[] = [
+      {
+        did: 'did:key:zMutualPeer',
+        profile: { id: 'did:key:zMutualPeer', firstName: 'Maya', lastName: 'Mutual' },
+        tags: [],
+        addedAt: '2026-01-01',
+        trustLevel: 2,
+        hasPeerList: true,
+        peerListUpdatedAt: nowSecs - 10 * 86_400,
+        isMutualContact: true,
+        syncs: [],
+      },
+      {
+        did: 'did:key:zOneSidedPeer',
+        profile: { id: 'did:key:zOneSidedPeer', firstName: 'Otto', lastName: 'OneSided' },
+        tags: [],
+        addedAt: '2026-01-01',
+        trustLevel: 1,
+        hasPeerList: true,
+        peerListUpdatedAt: nowSecs - 120 * 86_400,
+        isMutualContact: false,
+        syncs: [],
+      },
+      {
+        did: 'did:key:zNoListPeer',
+        profile: { id: 'did:key:zNoListPeer', firstName: 'Nora', lastName: 'NoList' },
+        tags: [],
+        addedAt: '2026-01-01',
+        trustLevel: 1,
+        hasPeerList: false,
+        peerListUpdatedAt: null,
+        isMutualContact: false,
+        syncs: [],
+      },
+    ];
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_contacts') return Promise.resolve(contactsWithMutualState);
+      return Promise.resolve(undefined);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <AddressBook onBack={mockOnBack} />
+      </UiModeProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Maya Mutual')).toBeInTheDocument();
+    });
+
+    expect(screen.getAllByTestId('contact-mutual-indicator')).toHaveLength(1);
+    expect(screen.getAllByTestId('contact-one-sided-indicator')).toHaveLength(2);
+    // Only Otto (> 90 days WITH hasPeerList) shows the inactivity clock icon; Nora (no list) does not.
+    expect(screen.getAllByTestId('contact-peer-inactive-indicator')).toHaveLength(1);
+    // Simple mode hides "no online postbox" row.
+    expect(screen.queryByTestId('contact-no-sync-badge')).not.toBeInTheDocument();
+
+    // Opening Otto's detail dialog exposes plain-language mutual + age text for touch users.
+    fireEvent.click(screen.getByTestId('view-contact-did:key:zOneSidedPeer'));
+    expect(await screen.findByTestId('contact-view-mutual-status')).toHaveTextContent(
+      /Einseitiger Kontakt|One-sided contact/i
+    );
+    expect(screen.getByTestId('contact-view-peer-list-age')).toHaveTextContent(
+      /3 Monaten|3 months/i
+    );
+  });
+
+  it('shows "Kein Online-Postfach" notice in expert mode when contact has no sync endpoints', async () => {
+    const offlineContact: Contact[] = [
+      {
+        did: 'did:key:zOfflineOnly',
+        profile: { id: 'did:key:zOfflineOnly', firstName: 'Lena', lastName: 'Local' },
+        tags: [],
+        addedAt: '2026-01-01',
+        trustLevel: 2,
+        syncs: [],
+      },
+    ];
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_contacts') return Promise.resolve(offlineContact);
+      return Promise.resolve(undefined);
+    });
+
+    render(
+      <UiModeProvider initialMode="expert">
+        <AddressBook onBack={mockOnBack} />
+      </UiModeProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Lena Local')).toBeInTheDocument();
+    });
+
+    const noSync = screen.getByTestId('contact-no-sync-badge');
+    expect(noSync).toBeInTheDocument();
+    expect(noSync).toHaveTextContent(/Kein Online-Postfach|No Postbox/i);
+    expect(noSync).toHaveAttribute('title', expect.stringMatching(/QR-Code|QR code/i));
+    expect(screen.queryByTestId('contact-has-sync-badge')).not.toBeInTheDocument();
+
+    // Clicking the Expert DID copy button must NOT open the contact view dialog.
+    fireEvent.click(screen.getByTestId('tech-id-copy'));
+    expect(screen.queryByTestId('contact-view-dialog')).not.toBeInTheDocument();
+
+    // Clicking a non-interactive badge (e.g. one-sided indicator) DOES open the detail dialog.
+    fireEvent.click(screen.getByTestId('contact-one-sided-indicator'));
+    expect(await screen.findByTestId('contact-view-dialog')).toBeInTheDocument();
+  });
+
+  it('shows 1-year stale wording in ContactViewDialog when peer list is older than 1 year', async () => {
+    const nowSecs = Math.floor(Date.now() / 1000);
+    const staleContact: Contact[] = [
+      {
+        did: 'did:key:zStalePeer',
+        profile: { id: 'did:key:zStalePeer', firstName: 'Sven', lastName: 'Stale' },
+        tags: [],
+        addedAt: '2024-01-01',
+        trustLevel: 2,
+        hasPeerList: true,
+        peerListUpdatedAt: nowSecs - 400 * 86_400,
+        isMutualContact: false,
+        syncs: [],
+      },
+    ];
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_contacts') return Promise.resolve(staleContact);
+      return Promise.resolve(undefined);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <AddressBook onBack={mockOnBack} />
+      </UiModeProvider>
+    );
+
+    fireEvent.click(await screen.findByTestId('view-contact-did:key:zStalePeer'));
+    expect(await screen.findByTestId('contact-view-peer-list-age')).toHaveTextContent(
+      /über einem Jahr|over a year/i
+    );
   });
 });

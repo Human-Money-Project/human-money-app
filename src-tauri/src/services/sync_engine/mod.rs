@@ -1171,6 +1171,7 @@ pub(crate) mod tests {
             desired_hops: Some(3),
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs,
         }
     }
@@ -1779,6 +1780,7 @@ pub(crate) mod tests {
             desired_hops: Some(1),
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![placeholder_sync],
         };
         {
@@ -1916,6 +1918,7 @@ pub(crate) mod tests {
             desired_hops: Some(1),
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![pending_sync],
         };
         let charlie_contact = FrontendContact {
@@ -1928,6 +1931,7 @@ pub(crate) mod tests {
             desired_hops: Some(1),
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![unverified_sync],
         };
         {
@@ -2043,6 +2047,7 @@ pub(crate) mod tests {
                 desired_hops: Some(3),
                 has_peer_list: false,
                 peer_list_updated_at: None,
+                is_mutual_contact: false,
                 syncs: vec![],
             };
             alice_state
@@ -2380,6 +2385,7 @@ pub(crate) mod tests {
             desired_hops: None,
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![],
         };
 
@@ -2794,6 +2800,7 @@ pub(crate) mod tests {
                         desired_hops: Some(3),
                         has_peer_list: false,
                         peer_list_updated_at: None,
+                        is_mutual_contact: false,
                         syncs: vec![],
                     },
                     Some(password),
@@ -2949,6 +2956,7 @@ pub(crate) mod tests {
                         desired_hops: Some(3),
                         has_peer_list: false,
                         peer_list_updated_at: None,
+                        is_mutual_contact: false,
                         syncs: vec![],
                     },
                     Some(password),
@@ -3270,6 +3278,7 @@ pub(crate) mod tests {
                 desired_hops: Some(1),
                 has_peer_list: false,
                 peer_list_updated_at: None,
+                is_mutual_contact: false,
                 syncs: vec![FrontendSyncDescriptor {
                     write_url: server_url.clone(),
                     read_url: String::new(),
@@ -4323,6 +4332,7 @@ pub(crate) mod tests {
             desired_hops: Some(1),
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![FrontendSyncDescriptor {
                 write_url: format!("{}/sync.php", rogue_srv.base_url),
                 read_url: orig_read.clone(),
@@ -5589,6 +5599,7 @@ pub(crate) mod tests {
                         desired_hops: Some(1),
                         has_peer_list: false,
                         peer_list_updated_at: None,
+                        is_mutual_contact: false,
                         syncs: vec![pending_sync],
                     },
                     Some(password),
@@ -5703,6 +5714,7 @@ pub(crate) mod tests {
                     desired_hops: Some(1),
                     has_peer_list: false,
                     peer_list_updated_at: None,
+                    is_mutual_contact: false,
                     syncs: vec![sync],
                 };
                 c.syncs[0].status = "active".to_string();
@@ -6023,6 +6035,7 @@ pub(crate) mod tests {
                         desired_hops: Some(1),
                         has_peer_list: false,
                         peer_list_updated_at: None,
+                        is_mutual_contact: false,
                         syncs: vec![pending_desc],
                     },
                     Some(password),
@@ -6080,6 +6093,7 @@ pub(crate) mod tests {
                             desired_hops: Some(1),
                             has_peer_list: false,
                             peer_list_updated_at: None,
+                            is_mutual_contact: false,
                             syncs: vec![d.clone()],
                         },
                         Some(password),
@@ -6324,6 +6338,7 @@ pub(crate) mod tests {
                             desired_hops: Some(1),
                             has_peer_list: false,
                             peer_list_updated_at: None,
+                            is_mutual_contact: false,
                             syncs: vec![FrontendSyncDescriptor {
                                 write_url: w,
                                 read_url: format!("{}/d-dir-{i}", srv.base_url),
@@ -6424,6 +6439,7 @@ pub(crate) mod tests {
                         desired_hops: Some(1),
                         has_peer_list: false,
                         peer_list_updated_at: None,
+                        is_mutual_contact: false,
                         syncs: vec![FrontendSyncDescriptor {
                             write_url: wurl.clone(),
                             read_url: rurl.clone(),

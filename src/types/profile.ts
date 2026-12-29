@@ -61,6 +61,7 @@ export interface Contact {
     desiredHops?: number | null;
     hasPeerList?: boolean;
     peerListUpdatedAt?: number | null;
+    isMutualContact?: boolean;
     syncs?: FrontendSyncDescriptor[];
 }
 

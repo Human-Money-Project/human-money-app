@@ -351,6 +351,7 @@ pub(crate) mod tests {
                         desired_hops: Some(2),
                         has_peer_list: false,
                         peer_list_updated_at: None,
+                        is_mutual_contact: false,
                         syncs: vec![],
                     },
                     Some(master_pw),

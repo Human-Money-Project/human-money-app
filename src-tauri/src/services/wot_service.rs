@@ -260,6 +260,15 @@ pub(crate) fn set_wot_max_hops_with_service(
     state
         .save_wot_register(service, &reg, pw)
         .map_err(FrontendError::from)?;
+    if let Some(iat) = reg.own_signed_list.as_ref().map(|l| l.iat) {
+        let mut sync_state: crate::state::StoredSyncState =
+            crate::state::load_store_or_default(service, crate::state::STORE_MARKET_SYNC, pw)
+                .map_err(FrontendError::from)?;
+        sync_state.wot_max_hops_updated_at =
+            Some(sync_state.wot_max_hops_updated_at.unwrap_or(0).max(iat));
+        crate::state::save_store(service, crate::state::STORE_MARKET_SYNC, &sync_state, pw)
+            .map_err(FrontendError::from)?;
+    }
     apply_desired_hops_to_cached_contacts(state, &reg);
     Ok(reg)
 }
@@ -1138,6 +1147,7 @@ mod tests {
             desired_hops: Some(desired_hops),
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![],
         }
     }
@@ -1273,6 +1283,7 @@ mod tests {
             desired_hops: Some(3),
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![],
         };
 

@@ -3,9 +3,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     AlertCircle,
+    ArrowLeftRight,
+    ArrowRight,
     Banknote,
     Building2,
     Check,
+    Clock,
     Edit3,
     IdCard,
     MessageSquare,
@@ -28,7 +31,11 @@ import { ModalShell } from '../ui/ModalShell';
 import { TechId } from '../ui/TechId';
 import { UserAvatar } from '../ui/UserAvatar';
 import { localizeContactTag } from './contactTagUtils';
-import { getSyncEndpointBadgeMeta, TRUST_BADGE_STYLES } from './ContactListItem';
+import {
+    getPeerListAgeState,
+    getSyncEndpointBadgeMeta,
+    TRUST_BADGE_STYLES,
+} from './ContactListItem';
 
 export interface ContactViewDialogProps {
     contact: Contact | null;
@@ -146,6 +153,12 @@ export const ContactViewDialog: React.FC<ContactViewDialogProps> = ({
     const trimmedNotes = (contact.notes || '').trim();
     const hasTags = contact.tags.length > 0;
     const hasSyncs = Boolean(contact.syncs && contact.syncs.length > 0);
+    const isMutual = Boolean(contact.isMutualContact);
+    const {
+        isInactive: isPeerListInactive,
+        isStale: isPeerListStale,
+        updatedDateLabel: peerListDateLabel,
+    } = getPeerListAgeState(contact.hasPeerList, contact.peerListUpdatedAt);
 
     return (
         <ModalShell
@@ -316,6 +329,85 @@ export const ContactViewDialog: React.FC<ContactViewDialogProps> = ({
                     )}
 
                     <CreatorBalanceBadge balance={creatorBalance} />
+                </div>
+
+                {/* Plain-language connection status (readable on touch devices without hover) */}
+                <div className="space-y-1.5 text-xs text-theme-secondary">
+                    <div
+                        data-testid="contact-view-mutual-status"
+                        className="flex items-start gap-2"
+                    >
+                        {isMutual ? (
+                            <>
+                                <ArrowLeftRight
+                                    size={14}
+                                    className="text-emerald-600 shrink-0 mt-0.5"
+                                    aria-hidden="true"
+                                />
+                                <span>
+                                    <span className="font-semibold text-emerald-800">
+                                        {t('contacts.mutualContactLabel', 'Gegenseitiger Kontakt')}:
+                                    </span>{' '}
+                                    {t(
+                                        'contacts.mutualContactHint',
+                                        'Ihr habt euch gegenseitig als Kontakt hinterlegt – Vertrauensinfos fließen in beide Richtungen.',
+                                    )}
+                                </span>
+                            </>
+                        ) : (
+                            <>
+                                <ArrowRight
+                                    size={14}
+                                    className="text-slate-400 shrink-0 mt-0.5"
+                                    aria-hidden="true"
+                                />
+                                <span>
+                                    <span className="font-semibold text-theme-secondary">
+                                        {t('contacts.oneSidedContactLabel', 'Einseitiger Kontakt')}:
+                                    </span>{' '}
+                                    {t(
+                                        'contacts.oneSidedContactHint',
+                                        'Noch einseitig – diese Person hat dir (noch) keine Vertrauensliste mit deinem Kontakt geteilt.',
+                                    )}
+                                </span>
+                            </>
+                        )}
+                    </div>
+
+                    {peerListDateLabel && (
+                        <div
+                            data-testid="contact-view-peer-list-age"
+                            className={`flex items-start gap-2 ${
+                                isPeerListStale
+                                    ? 'text-amber-800'
+                                    : isPeerListInactive
+                                      ? 'text-theme-secondary'
+                                      : 'text-theme-light'
+                            }`}
+                        >
+                            <Clock size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
+                            <span>
+                                {t('contacts.peerListLastUpdated', {
+                                    date: peerListDateLabel,
+                                    defaultValue: `Stand: ${peerListDateLabel}`,
+                                })}
+                                {isPeerListInactive && (
+                                    <>
+                                        {' — '}
+                                        {isPeerListStale
+                                            ? t(
+                                                  'contacts.peerListStaleHint',
+                                                  'Dieser Kontakt hat seine Vertrauenseinstufungen seit über einem Jahr nicht mehr aktualisiert.',
+                                              )
+                                            : t(
+                                                  'contacts.peerListInactiveHint',
+                                                  'Seit über 3 Monaten keine aktualisierte Vertrauensliste erhalten (kann auch bedeuten: kein Online-Postfach oder ältere App-Version).',
+                                              )}
+                                    </>
+                                )}
+                            </span>
+                        </div>
+                    )}
                 </div>
 
                 {hasTags && (

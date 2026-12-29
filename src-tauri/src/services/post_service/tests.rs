@@ -87,6 +87,7 @@ fn save_test_contact(
         desired_hops: Some(3),
         has_peer_list: false,
         peer_list_updated_at: None,
+        is_mutual_contact: false,
         syncs,
     };
     state.save_contact(&mut s, contact, Some(password)).unwrap();
@@ -2998,6 +2999,7 @@ async fn s10_f8_accept_wot_handshake_preserves_existing_contact_metadata() {
                     desired_hops: Some(3),
                     has_peer_list: false,
                     peer_list_updated_at: None,
+                    is_mutual_contact: false,
                     syncs: vec![existing_sync.clone()],
                 },
                 Some(password),

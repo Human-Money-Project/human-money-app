@@ -1107,6 +1107,7 @@ mod tests {
             desired_hops: None,
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![],
         };
         {

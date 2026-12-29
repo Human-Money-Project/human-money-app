@@ -436,6 +436,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                 desiredHops: effectiveTrustLevel === 0 ? 0 : null,
                 hasPeerList: existingContact?.hasPeerList,
                 peerListUpdatedAt: existingContact?.peerListUpdatedAt,
+                isMutualContact: existingContact?.isMutualContact,
                 syncs: syncs.length > 0 ? syncs : [],
             };
             await onSave(contact);

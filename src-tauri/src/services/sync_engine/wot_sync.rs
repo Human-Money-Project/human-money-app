@@ -27,6 +27,24 @@ pub(crate) const WOT_SELF_SYNC_KIND: &str = "hmc_wot_self_sync_v1";
 const WOT_SELF_SYNC_KIND_PREFIX: &str = "hmc_wot_self_sync_v";
 const WOT_SELF_SYNC_SIG_DOMAIN: &[u8] = b"HUMOCO-WOT-SELF-SYNC-V1\n";
 const WOT_SELF_SYNC_MAX_FUTURE_SKEW_SECS: u64 = 300;
+const WOT_LIST_HEARTBEAT_SECS: u64 = 28 * 86_400;
+
+fn wot_list_heartbeat_sign_ts(
+    reg: &humoco_wot::TrustRegister,
+    has_upload_target: bool,
+    now_secs: u64,
+) -> Option<u64> {
+    if !has_upload_target || !reg.own_contacts.values().any(|e| e.level >= 1) {
+        return None;
+    }
+    let last_iat = reg.own_signed_list.as_ref()?.iat;
+    if now_secs.saturating_sub(last_iat) < WOT_LIST_HEARTBEAT_SECS {
+        return None;
+    }
+    // Round down to UTC day start to avoid exposing exact login times while never jumping ahead.
+    let day_rounded = (now_secs / 86_400) * 86_400;
+    Some(day_rounded.max(last_iat))
+}
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -226,6 +244,15 @@ pub(crate) fn try_decode_verified_wot_self_snapshot(
     WotSelfDecodeOutcome::Verified(VerifiedWotSelfSnapshot { snapshot })
 }
 
+fn effective_max_hops_updated_at(
+    reg: &humoco_wot::TrustRegister,
+    sync_state: &StoredSyncState,
+) -> u64 {
+    sync_state
+        .wot_max_hops_updated_at
+        .unwrap_or_else(|| reg.own_signed_list.as_ref().map(|l| l.iat).unwrap_or(0))
+}
+
 pub(crate) fn merge_remote_wot_self_snapshot(
     reg: &mut humoco_wot::TrustRegister,
     sync_state: &mut StoredSyncState,
@@ -234,14 +261,16 @@ pub(crate) fn merge_remote_wot_self_snapshot(
     let snapshot = verified.snapshot();
     let mut changed = false;
 
-    let local_max_hops_ts = reg.own_signed_list.as_ref().map(|l| l.iat).unwrap_or(0);
+    let local_max_hops_ts = effective_max_hops_updated_at(reg, sync_state);
     if (1..=3).contains(&snapshot.own_list_max_hops)
         && snapshot.max_hops_updated_at > local_max_hops_ts
-        && snapshot.own_list_max_hops != reg.policy.own_list_max_hops
     {
-        reg.policy.own_list_max_hops = snapshot.own_list_max_hops;
-        reg.own_list_dirty = true;
-        changed = true;
+        sync_state.wot_max_hops_updated_at = Some(snapshot.max_hops_updated_at);
+        if snapshot.own_list_max_hops != reg.policy.own_list_max_hops {
+            reg.policy.own_list_max_hops = snapshot.own_list_max_hops;
+            reg.own_list_dirty = true;
+            changed = true;
+        }
     }
 
     let mut target_dids: BTreeSet<String> = BTreeSet::new();
@@ -585,7 +614,7 @@ fn build_wot_self_snapshot_bytes(
         own_contacts: reg.own_contacts.clone(),
         tombstones: sync_state.wot_self_tombstones.clone(),
         own_list_max_hops: reg.policy.own_list_max_hops,
-        max_hops_updated_at: reg.own_signed_list.as_ref().map(|l| l.iat).unwrap_or(0),
+        max_hops_updated_at: effective_max_hops_updated_at(reg, sync_state),
     };
     let (bytes, fp) =
         encode_signed_wot_self_snapshot(&snapshot, &id_ctx.my_did, &id_ctx.my_ed_sk, now_secs)
@@ -1439,13 +1468,43 @@ pub(crate) async fn sync_wot_upload_channel(
     };
 
     {
+        let now_instant = std::time::Instant::now();
+        let has_ready_upload_target = wot_upload_targets.iter().any(|t| {
+            !t.write_url.is_empty()
+                && !state.is_origin_cooling_down(&t.write_url, now_instant)
+                && !state.is_origin_channel_write_unauthorized(&t.write_url, "wot", now_instant)
+        });
         let needs_signing =
             reg.own_list_dirty || (reg.own_signed_list.is_none() && !reg.own_contacts.is_empty());
-        if needs_signing {
+        let heartbeat_sign_ts = if needs_signing {
+            None
+        } else {
+            wot_list_heartbeat_sign_ts(&reg, has_ready_upload_target, now_secs)
+        };
+        if needs_signing || heartbeat_sign_ts.is_some() {
             let signed_res = state.with_session(session, |service| {
-                state
-                    .ensure_wot_list_signed(service, &mut reg)
-                    .map_err(FrontendError::from)?;
+                if let Some(sign_ts) = heartbeat_sign_ts {
+                    // Freeze max_hops_updated_at before the heartbeat bumps own_signed_list.iat
+                    // so a stale device never clobbers another device's newer reach setting on 412.
+                    if upload_state.sync_state.wot_max_hops_updated_at.is_none() {
+                        let pre_iat = reg.own_signed_list.as_ref().map(|l| l.iat).unwrap_or(0);
+                        upload_state.sync_state.wot_max_hops_updated_at = Some(pre_iat);
+                        crate::state::save_store(
+                            service,
+                            crate::state::STORE_MARKET_SYNC,
+                            upload_state.sync_state,
+                            password,
+                        )
+                        .map_err(FrontendError::from)?;
+                    }
+                    state
+                        .sign_own_wot_list_at(service, &mut reg, sign_ts)
+                        .map_err(FrontendError::from)?;
+                } else {
+                    state
+                        .ensure_wot_list_signed(service, &mut reg)
+                        .map_err(FrontendError::from)?;
+                }
                 state
                     .save_wot_register(service, &reg, password)
                     .map_err(FrontendError::from)?;
@@ -3058,6 +3117,345 @@ mod tests {
                 Some(final_sha.as_str())
             );
         }
+        shutdown_tx.send(()).unwrap();
+        srv_task.await.unwrap();
+    }
+
+    #[test]
+    fn wot_list_heartbeat_sign_ts_enforces_threshold_targets_and_day_rounding() {
+        let alice = make_test_did(10);
+        let bob = make_test_did(11);
+        let base_day: u64 = 1_760_000_000 - (1_760_000_000 % 86_400);
+        let last_iat = base_day + 23 * 3600 + 45 * 60;
+
+        let mut reg = make_test_reg(&alice);
+        reg.own_signed_list = Some(humoco_wot::StoredSdJwt {
+            jws_compact: "stub".to_string(),
+            v: last_iat,
+            iat: last_iat,
+            max_hops: 2,
+            disclosures: BTreeMap::new(),
+        });
+
+        let due_now = last_iat + WOT_LIST_HEARTBEAT_SECS;
+
+        // No contacts -> never refresh
+        assert_eq!(wot_list_heartbeat_sign_ts(&reg, true, due_now), None);
+
+        // Only level 0 contact -> never refresh
+        reg.own_contacts.insert(
+            bob.clone(),
+            humoco_wot::OwnTrustEntry {
+                level: 0,
+                desired_hops: 0,
+                updated_at: last_iat,
+            },
+        );
+        assert_eq!(wot_list_heartbeat_sign_ts(&reg, true, due_now), None);
+
+        // Upgrade to level 1 -> refreshes only with upload target and >= 28 days
+        reg.own_contacts.get_mut(&bob).unwrap().level = 1;
+        assert_eq!(wot_list_heartbeat_sign_ts(&reg, false, due_now), None);
+        assert_eq!(wot_list_heartbeat_sign_ts(&reg, true, due_now - 1), None);
+        // Clock rollback (now < last_iat) must never trigger refresh
+        assert_eq!(wot_list_heartbeat_sign_ts(&reg, true, last_iat - 86_400), None);
+
+        let expected_day_start = (due_now / 86_400) * 86_400;
+        let sign_ts = wot_list_heartbeat_sign_ts(&reg, true, due_now);
+        assert_eq!(sign_ts, Some(expected_day_start));
+        assert!(expected_day_start <= due_now);
+        assert!(expected_day_start > last_iat);
+
+        // Once re-signed at day start, immediate next sync does not re-trigger
+        reg.own_signed_list.as_mut().unwrap().iat = expected_day_start;
+        assert_eq!(
+            wot_list_heartbeat_sign_ts(&reg, true, due_now + 60),
+            None,
+            "freshly rounded heartbeat must not trigger a tight re-sign loop"
+        );
+    }
+
+    #[tokio::test]
+    async fn sync_wot_upload_channel_refreshes_stale_clean_list_via_28_day_heartbeat() {
+        let dir_guard = crate::services::fs_helpers::TempDirGuard(
+            crate::test_support::temp_test_dir("wot_heartbeat_refresh"),
+        );
+        let pw = "test-pw-hb";
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0,
+            "Alice Heartbeat",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let state = crate::test_support::create_test_state(svc);
+        let auth = state
+            .authorize_session(crate::state::RequiredAccess::Unlocked, Some(pw))
+            .unwrap();
+        let id_ctx = {
+            let s = state.lock_service().unwrap();
+            SyncIdentityContext::from_service(&s, Some(pw)).unwrap()
+        };
+        let bob = make_test_did(22);
+        let now_ts = sync_client::current_unix_timestamp();
+        let old_iat = now_ts - WOT_LIST_HEARTBEAT_SECS - 3600;
+        let expected_day_start = (now_ts / 86_400) * 86_400;
+
+        let srv_state = Arc::new(Mutex::new(MockWotServerState {
+            wot_blob: None,
+            etag: None,
+            put_calls: 0,
+            delete_calls: 0,
+            force_next_put_412: false,
+            enforce_if_match: false,
+            static_get_opaque_etag: false,
+        }));
+        let drop_pub = hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[0x42u8; 32])
+                .verifying_key()
+                .to_bytes(),
+        );
+        let (write_url, read_url, shutdown_tx, srv_task) =
+            spawn_wot_slot_mock_server(Arc::clone(&srv_state), drop_pub.clone()).await;
+
+        let ui_prefs = UiPreferences::default();
+        let security_policy = SecurityPolicy {
+            market_selected_syncs: vec![FrontendSyncDescriptor {
+                write_url: write_url.clone(),
+                read_url: read_url.clone(),
+                slot_id: None,
+                drop_pub,
+                status: "active".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let old_v = old_iat + 5;
+        {
+            let mut s = state.lock_service().unwrap();
+            let mut reg = make_test_reg(&id_ctx.my_did);
+            reg.own_contacts.insert(
+                bob.clone(),
+                humoco_wot::OwnTrustEntry {
+                    level: 2,
+                    desired_hops: 2,
+                    updated_at: old_iat,
+                },
+            );
+            reg.own_signed_list = Some(humoco_wot::StoredSdJwt {
+                jws_compact: "stale-jws".to_string(),
+                v: old_v,
+                iat: old_iat,
+                max_hops: 2,
+                disclosures: BTreeMap::new(),
+            });
+            reg.own_list_dirty = false;
+            state.save_wot_register(&mut s, &reg, Some(pw)).unwrap();
+        }
+
+        let targets_len = collect_upload_targets_for_channel(&security_policy, None, "wot").len();
+        assert_eq!(targets_len, 1, "test security_policy must resolve 1 wot upload target");
+
+        let mut sync_state = StoredSyncState::default();
+        let mut uploaded_to: usize = 0;
+        let mut err_tracker = super::super::SyncErrorTracker::default();
+        let client = sync_client::create_sync_http_client();
+        sync_wot_upload_channel(
+            &client,
+            &state,
+            &auth.token,
+            &ui_prefs,
+            &security_policy,
+            None,
+            &id_ctx,
+            Some(false),
+            now_ts,
+            Some(pw),
+            &mut sync_state,
+            &mut uploaded_to,
+            &mut err_tracker,
+        )
+        .await;
+
+        assert!(
+            err_tracker.errors.is_empty(),
+            "heartbeat upload must succeed without errors: {:?}",
+            err_tracker.errors
+        );
+
+        let updated_reg = {
+            let mut s = state.lock_service().unwrap();
+            state.load_wot_register(&mut s, Some(pw)).unwrap()
+        };
+        let signed = updated_reg
+            .own_signed_list
+            .expect("heartbeat must persist refreshed signed list");
+        assert_ne!(
+            signed.jws_compact, "stale-jws",
+            "signed list must be re-signed (uploaded_to={uploaded_to}, now_ts={now_ts}, iat={}, dirty={}, contacts={})",
+            signed.iat, updated_reg.own_list_dirty, updated_reg.own_contacts.len()
+        );
+        assert_eq!(signed.iat, expected_day_start);
+        assert!(signed.v > old_v);
+        assert!(!updated_reg.own_list_dirty);
+        assert_eq!(uploaded_to, 1);
+        assert_eq!(srv_state.lock().unwrap().put_calls, 1);
+        assert_eq!(sync_state.wot_max_hops_updated_at, Some(old_iat));
+
+        shutdown_tx.send(()).unwrap();
+        srv_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn wot_heartbeat_does_not_clobber_sibling_device_newer_max_hops_on_412() {
+        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir("wot_heartbeat_412_lww"));
+        let pw = "StrongPassword123!";
+        let svc = crate::test_support::setup_test_app(
+            &dir_guard.0,
+            "Alice MultiDevice",
+            crate::test_support::ALICE_PHRASE,
+            pw,
+        );
+        let state = crate::test_support::create_test_state(svc);
+        let auth = state
+            .authorize_session(crate::state::RequiredAccess::Unlocked, Some(pw))
+            .unwrap();
+        let id_ctx = {
+            let s = state.lock_service().unwrap();
+            SyncIdentityContext::from_service(&s, Some(pw)).unwrap()
+        };
+        let alice_vk = id_ctx.my_ed_sk.verifying_key();
+        let bob = make_test_did(31);
+        let now_ts = sync_client::current_unix_timestamp();
+        let day0_iat = now_ts - WOT_LIST_HEARTBEAT_SECS - 3600;
+        let sibling_day20_ts = day0_iat + 20 * 86_400;
+
+        // Remote slot already holds Device B's newer reach=3 from day 20.
+        let sibling_snap = WotSelfSyncSnapshot {
+            own_contacts: BTreeMap::from([(
+                bob.clone(),
+                humoco_wot::OwnTrustEntry {
+                    level: 2,
+                    desired_hops: 3,
+                    updated_at: sibling_day20_ts,
+                },
+            )]),
+            tombstones: BTreeMap::new(),
+            own_list_max_hops: 3,
+            max_hops_updated_at: sibling_day20_ts,
+        };
+        let (sibling_bytes, _) = encode_signed_wot_self_snapshot(
+            &sibling_snap,
+            &id_ctx.my_did,
+            &id_ctx.my_ed_sk,
+            sibling_day20_ts,
+        )
+        .unwrap();
+        let remote_blob = humoco_market::seal_multi_class_slot_blob(
+            &[(sibling_bytes.as_slice(), &[alice_vk])],
+            262_144,
+        )
+        .unwrap();
+
+        let srv_state = Arc::new(Mutex::new(MockWotServerState {
+            wot_blob: Some(remote_blob),
+            etag: None,
+            put_calls: 0,
+            delete_calls: 0,
+            force_next_put_412: false,
+            enforce_if_match: true,
+            static_get_opaque_etag: false,
+        }));
+        let drop_pub = hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[0x51u8; 32])
+                .verifying_key()
+                .to_bytes(),
+        );
+        let (write_url, read_url, shutdown_tx, srv_task) =
+            spawn_wot_slot_mock_server(Arc::clone(&srv_state), drop_pub.clone()).await;
+
+        let ui_prefs = UiPreferences::default();
+        let security_policy = SecurityPolicy {
+            market_selected_syncs: vec![FrontendSyncDescriptor {
+                write_url,
+                read_url,
+                slot_id: None,
+                drop_pub,
+                status: "active".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        {
+            let mut s = state.lock_service().unwrap();
+            let mut reg = make_test_reg(&id_ctx.my_did);
+            reg.policy.own_list_max_hops = 2;
+            reg.own_contacts.insert(
+                bob.clone(),
+                humoco_wot::OwnTrustEntry {
+                    level: 2,
+                    desired_hops: 2,
+                    updated_at: day0_iat,
+                },
+            );
+            reg.own_signed_list = Some(humoco_wot::StoredSdJwt {
+                jws_compact: "day0-jws".to_string(),
+                v: day0_iat,
+                iat: day0_iat,
+                max_hops: 2,
+                disclosures: BTreeMap::new(),
+            });
+            reg.own_list_dirty = false;
+            state.save_wot_register(&mut s, &reg, Some(pw)).unwrap();
+        }
+
+        let mut sync_state = StoredSyncState::default();
+        let mut uploaded_to: usize = 0;
+        let mut err_tracker = super::super::SyncErrorTracker::default();
+        let client = sync_client::create_sync_http_client();
+        let outcome = sync_wot_upload_channel(
+            &client,
+            &state,
+            &auth.token,
+            &ui_prefs,
+            &security_policy,
+            None,
+            &id_ctx,
+            Some(false),
+            now_ts,
+            Some(pw),
+            &mut sync_state,
+            &mut uploaded_to,
+            &mut err_tracker,
+        )
+        .await;
+
+        assert!(err_tracker.errors.is_empty(), "{:?}", err_tracker.errors);
+        assert_eq!(uploaded_to, 1);
+        assert_eq!(outcome.merged_self_snapshots.len(), 1);
+        assert_eq!(
+            sync_state.wot_max_hops_updated_at,
+            Some(sibling_day20_ts)
+        );
+
+        let guard = srv_state.lock().unwrap();
+        assert_eq!(guard.put_calls, 2, "must pull-merge and retry PUT after 412");
+        let raw = guard.wot_blob.as_ref().unwrap();
+        let my_x_sk = human_money_core::crypto::ed25519_sk_to_x25519_sk(&id_ctx.my_ed_sk);
+        let entries =
+            humoco_market::open_all_multi_class_slot_blobs(raw, &my_x_sk).unwrap();
+        let WotSelfDecodeOutcome::Verified(uploaded) =
+            try_decode_verified_wot_self_snapshot(&entries[0], &id_ctx.my_did, now_ts)
+        else {
+            panic!("uploaded 412-merged snapshot must verify");
+        };
+        assert_eq!(
+            uploaded.snapshot().own_list_max_hops,
+            3,
+            "Day-28 heartbeat must NOT overwrite sibling device's newer Day-20 max_hops=3"
+        );
+        assert_eq!(uploaded.snapshot().max_hops_updated_at, sibling_day20_ts);
+        drop(guard);
+
         shutdown_tx.send(()).unwrap();
         srv_task.await.unwrap();
     }

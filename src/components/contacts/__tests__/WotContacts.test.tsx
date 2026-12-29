@@ -395,8 +395,10 @@ describe('WoT Contacts & Trust Ratings', () => {
       expect(screen.getByText(/contacts\.trustLevel3|Close Confidant/i)).toBeInTheDocument();
       expect(screen.getByText(/contacts\.trustLevel0|Real Person|Verified as human/i)).toBeInTheDocument();
 
-      // Synced peer list badge should display for Alice
-      expect(screen.getByText(/contacts\.peerListSynced|Recommendations synced|Trust ratings synced|Vertrauenseinstufungen synchronisiert/i)).toBeInTheDocument();
+      // Synced peer list badge should display for Alice with explanatory tooltip
+      const syncedBadge = screen.getByText(/contacts\.peerListSynced|Recommendations synced|Trust ratings synced|Vertrauenseinstufungen synchronisiert/i);
+      expect(syncedBadge).toBeInTheDocument();
+      expect(syncedBadge).toHaveAttribute('title', expect.stringMatching(/abgeglichen|reconciled/i));
     });
 
     it('replaces single-contact .wot share button with always-visible pay button on contact cards', async () => {

@@ -254,6 +254,8 @@ pub struct StoredSyncState {
     #[serde(default)]
     pub wot_self_tombstones: std::collections::BTreeMap<String, u64>,
     #[serde(default)]
+    pub wot_max_hops_updated_at: Option<u64>,
+    #[serde(default)]
     pub wot_slot_etags_by_write_url: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub discovery_probe_last_at: std::collections::BTreeMap<String, u64>,
@@ -406,6 +408,11 @@ pub(crate) fn merge_sync_state_3way(
         &mut working.wot_self_tombstones,
         &latest.wot_self_tombstones,
     );
+    working.wot_max_hops_updated_at =
+        match (working.wot_max_hops_updated_at, latest.wot_max_hops_updated_at) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
     merge_btree_map_3way(
         &baseline.wot_slot_etags_by_write_url,
         &mut working.wot_slot_etags_by_write_url,

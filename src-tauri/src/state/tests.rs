@@ -74,6 +74,7 @@ fn test_save_contact_authoritative_syncs_deletion() {
         desired_hops: Some(2),
         has_peer_list: false,
         peer_list_updated_at: None,
+        is_mutual_contact: false,
         syncs: vec![sync1.clone(), sync2.clone()],
     };
 
@@ -100,6 +101,7 @@ fn test_save_contact_authoritative_syncs_deletion() {
         desired_hops: Some(2),
         has_peer_list: false,
         peer_list_updated_at: None,
+        is_mutual_contact: false,
         syncs: vec![sync1.clone()], // sync2 removed!
     };
 
@@ -128,6 +130,7 @@ fn test_save_contact_authoritative_syncs_deletion() {
         desired_hops: Some(2),
         has_peer_list: false,
         peer_list_updated_at: None,
+        is_mutual_contact: false,
         syncs: vec![], // All removed!
     };
 
@@ -174,6 +177,7 @@ fn test_save_contact_allows_clearing_last_tag() {
         desired_hops: Some(2),
         has_peer_list: false,
         peer_list_updated_at: None,
+        is_mutual_contact: false,
         syncs: vec![],
     };
     state
@@ -193,6 +197,7 @@ fn test_save_contact_allows_clearing_last_tag() {
         desired_hops: Some(2),
         has_peer_list: false,
         peer_list_updated_at: None,
+        is_mutual_contact: false,
         syncs: vec![],
     };
     state
@@ -255,6 +260,7 @@ fn setup_alice_bob_contact_with_sync(
             desired_hops: Some(2),
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![sync_desc],
         };
         state
@@ -454,6 +460,7 @@ fn test_prune_orphaned_market_selected_syncs() {
         desired_hops: Some(2),
         has_peer_list: false,
         peer_list_updated_at: None,
+        is_mutual_contact: false,
         syncs: vec![bob_sync.clone()],
     };
     state
@@ -643,6 +650,7 @@ fn test_apply_revocation_notice_to_address_book_grace_and_inplace_replace() {
             desired_hops: None,
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![FrontendSyncDescriptor {
                 write_url: "https://old.example.org/sync.php".to_string(),
                 read_url: "https://old.example.org/d-old".to_string(),
@@ -665,6 +673,7 @@ fn test_apply_revocation_notice_to_address_book_grace_and_inplace_replace() {
             desired_hops: None,
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![
                 FrontendSyncDescriptor {
                     write_url: "https://old.example.org/sync.php".to_string(),
@@ -830,6 +839,7 @@ fn test_record_contact_sync_health_preserves_deprecating_and_revoked() {
         desired_hops: Some(2),
         has_peer_list: false,
         peer_list_updated_at: None,
+        is_mutual_contact: false,
         syncs: vec![dep_ep.clone(), rev_ep.clone()],
     };
     state
@@ -929,6 +939,7 @@ fn test_save_contact_rejects_own_active_profile() {
         desired_hops: None,
         has_peer_list: false,
         peer_list_updated_at: None,
+        is_mutual_contact: false,
         syncs: vec![],
     };
     let self_err = state
@@ -1469,6 +1480,7 @@ fn h1_save_contact_preserve_manual_card_keeps_card_on_trust_reset() {
             desired_hops: None,
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![],
         };
         bob_state
@@ -1488,6 +1500,7 @@ fn h1_save_contact_preserve_manual_card_keeps_card_on_trust_reset() {
             desired_hops: None,
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![],
         };
         bob_state
@@ -1684,6 +1697,7 @@ fn s03_delete_contact_is_atomic_on_corrupt_wot_and_bumps_own_card_version() {
         desired_hops: Some(2),
         has_peer_list: false,
         peer_list_updated_at: None,
+        is_mutual_contact: false,
         syncs: vec![],
     };
     state
@@ -1779,6 +1793,7 @@ fn s09_x4_stale_generation_caches_are_isolated_and_rejected() {
             desired_hops: None,
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![],
         },
     );
@@ -1913,6 +1928,7 @@ fn seed_initial_batch_commit(
             desired_hops: None,
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![],
         },
     );
@@ -2096,6 +2112,7 @@ fn s11_x3_save_contact_rejects_invalid_sync_descriptors_and_allows_unprobed_qr()
         desired_hops: Some(1),
         has_peer_list: false,
         peer_list_updated_at: None,
+        is_mutual_contact: false,
         syncs,
     };
 
@@ -2253,6 +2270,7 @@ fn s11_x3_card_sync_update_sanitizes_bad_and_revoked_drops_without_aborting_vali
                 desired_hops: Some(1),
                 has_peer_list: false,
                 peer_list_updated_at: None,
+                is_mutual_contact: false,
                 syncs: vec![],
             },
             Some(password),
@@ -2617,6 +2635,7 @@ fn wave4_card_update_display_resolution_and_wot_bridge_from_card() {
             desired_hops: None,
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![],
         },
     );
@@ -2824,6 +2843,7 @@ fn wave5_revocation_replacement_appends_to_third_sync_slot() {
             desired_hops: None,
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![s1, s2],
         },
     );
@@ -3384,6 +3404,7 @@ fn load_contacts_uses_memory_cache_and_stays_coherent_across_mutations() {
         desired_hops: None,
         has_peer_list: false,
         peer_list_updated_at: None,
+        is_mutual_contact: false,
         syncs: vec![],
     };
     state.save_contact(&mut s, bob_contact, Some(pw)).unwrap();
@@ -3409,6 +3430,7 @@ fn apply_card_profile_to_contact_sets_and_clears_picture_url() {
         desired_hops: None,
         has_peer_list: false,
         peer_list_updated_at: None,
+        is_mutual_contact: false,
         syncs: vec![],
     };
 
@@ -3909,6 +3931,7 @@ fn test_enrich_contact_with_card_and_clear_on_tombstone() {
         desired_hops: None,
         has_peer_list: false,
         peer_list_updated_at: None,
+        is_mutual_contact: false,
         syncs: vec![],
     };
 
@@ -4051,6 +4074,7 @@ fn test_load_contacts_and_cached_contacts_hydrate_avatar_from_card_store() {
             desired_hops: None,
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![],
         },
     );
@@ -4091,6 +4115,7 @@ fn test_load_contacts_and_cached_contacts_hydrate_avatar_from_card_store() {
         desired_hops: None,
         has_peer_list: false,
         peer_list_updated_at: None,
+        is_mutual_contact: false,
         syncs: vec![],
     };
     state
@@ -4319,6 +4344,7 @@ fn apply_revocation_notice_preserves_slot_id_only_on_same_drop_pub() {
             desired_hops: None,
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![crate::models::FrontendSyncDescriptor {
                 write_url: "https://old.example.org/sync.php".to_string(),
                 read_url: "https://old.example.org/d".to_string(),
@@ -4367,6 +4393,7 @@ fn apply_revocation_notice_preserves_slot_id_only_on_same_drop_pub() {
             desired_hops: None,
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![crate::models::FrontendSyncDescriptor {
                 write_url: "https://old.example.org/sync.php".to_string(),
                 read_url: "https://old.example.org/d".to_string(),
@@ -4436,4 +4463,134 @@ fn cancel_active_sync_connect_increments_job_id_blocking_stale_worker() {
         }
     ));
     assert_eq!(state.get_sync_connect_status().phase, "cancelled");
+}
+
+#[test]
+fn enrich_contact_with_wot_sets_mutual_contact_only_when_self_did_is_disclosed() {
+    use std::collections::BTreeMap;
+
+    let mk_did = |seed: u8| {
+        let vk = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).verifying_key();
+        human_money_core::crypto::create_user_id(&vk).unwrap()
+    };
+    let alice = mk_did(11);
+    let bob = mk_did(12);
+    let carol = mk_did(13);
+    let dave = mk_did(14);
+    let eve = mk_did(15);
+    let can_alice = super::canonicalize_did(&alice).unwrap();
+    let can_bob = super::canonicalize_did(&bob).unwrap();
+    let can_carol = super::canonicalize_did(&carol).unwrap();
+    let can_eve = super::canonicalize_did(&eve).unwrap();
+
+    let mut reg =
+        humoco_wot::TrustRegister::new(&can_alice, humoco_wot::WotPolicy::default()).unwrap();
+
+    // Bob's list explicitly discloses Alice with level >= 1 -> mutual.
+    let mut bob_disclosures = BTreeMap::new();
+    bob_disclosures.insert(
+        "d_alice".to_string(),
+        humoco_wot::DisclosureRecord {
+            raw_b64: "raw".to_string(),
+            target_did: can_alice.clone(),
+            level: 2,
+            contact_max_hops: 2,
+        },
+    );
+    reg.raw_list_store.insert(
+        can_bob,
+        humoco_wot::StoredSdJwt {
+            jws_compact: "bob".to_string(),
+            v: 100,
+            iat: 100,
+            max_hops: 2,
+            disclosures: bob_disclosures,
+        },
+    );
+
+    // Carol's list exists but does NOT disclose Alice -> one-sided.
+    let mut carol_disclosures = BTreeMap::new();
+    carol_disclosures.insert(
+        "d_dave".to_string(),
+        humoco_wot::DisclosureRecord {
+            raw_b64: "raw".to_string(),
+            target_did: super::canonicalize_did(&dave).unwrap(),
+            level: 3,
+            contact_max_hops: 2,
+        },
+    );
+    reg.raw_list_store.insert(
+        can_carol,
+        humoco_wot::StoredSdJwt {
+            jws_compact: "carol".to_string(),
+            v: 200,
+            iat: 200,
+            max_hops: 2,
+            disclosures: carol_disclosures,
+        },
+    );
+
+    // Eve's list discloses Alice with level 0 (non-forwarding) -> NOT mutual.
+    let mut eve_disclosures = BTreeMap::new();
+    eve_disclosures.insert(
+        "d_alice_l0".to_string(),
+        humoco_wot::DisclosureRecord {
+            raw_b64: "raw".to_string(),
+            target_did: can_alice.clone(),
+            level: 0,
+            contact_max_hops: 0,
+        },
+    );
+    reg.raw_list_store.insert(
+        can_eve,
+        humoco_wot::StoredSdJwt {
+            jws_compact: "eve".to_string(),
+            v: 300,
+            iat: 300,
+            max_hops: 2,
+            disclosures: eve_disclosures,
+        },
+    );
+
+    let mk_contact = |did: &str, stale_mutual: bool| FrontendContact {
+        did: did.to_string(),
+        profile: crate::models::FrontendUserProfile::default(),
+        tags: vec![],
+        added_at: "2026-01-01T00:00:00Z".to_string(),
+        notes: None,
+        trust_level: None,
+        desired_hops: None,
+        has_peer_list: false,
+        peer_list_updated_at: None,
+        is_mutual_contact: stale_mutual,
+        syncs: vec![],
+    };
+
+    let mut bob_c = mk_contact(&bob, false);
+    super::contacts_repo::enrich_contact_with_wot(&mut bob_c, Some(&reg));
+    assert!(bob_c.has_peer_list);
+    assert_eq!(bob_c.peer_list_updated_at, Some(100));
+    assert!(bob_c.is_mutual_contact);
+
+    // Stale true MUST be cleared when Alice is absent, level == 0, list is missing, or contact is self.
+    let mut carol_c = mk_contact(&carol, true);
+    super::contacts_repo::enrich_contact_with_wot(&mut carol_c, Some(&reg));
+    assert!(carol_c.has_peer_list);
+    assert_eq!(carol_c.peer_list_updated_at, Some(200));
+    assert!(!carol_c.is_mutual_contact);
+
+    let mut eve_c = mk_contact(&eve, true);
+    super::contacts_repo::enrich_contact_with_wot(&mut eve_c, Some(&reg));
+    assert!(eve_c.has_peer_list);
+    assert!(!eve_c.is_mutual_contact);
+
+    let mut dave_c = mk_contact(&dave, true);
+    super::contacts_repo::enrich_contact_with_wot(&mut dave_c, Some(&reg));
+    assert!(!dave_c.has_peer_list);
+    assert_eq!(dave_c.peer_list_updated_at, None);
+    assert!(!dave_c.is_mutual_contact);
+
+    let mut self_c = mk_contact(&alice, true);
+    super::contacts_repo::enrich_contact_with_wot(&mut self_c, Some(&reg));
+    assert!(!self_c.is_mutual_contact);
 }

@@ -1977,6 +1977,7 @@ mod tests {
                     desired_hops: None,
                     has_peer_list: false,
                     peer_list_updated_at: None,
+                    is_mutual_contact: false,
                     syncs: vec![crate::models::FrontendSyncDescriptor {
                         write_url: s1.write_url.clone(),
                         read_url: s1.read_url.clone(),
@@ -3019,6 +3020,7 @@ mod tests {
                     desired_hops: None,
                     has_peer_list: false,
                     peer_list_updated_at: None,
+                    is_mutual_contact: false,
                     syncs: vec![crate::models::FrontendSyncDescriptor {
                         write_url: s1.write_url.clone(),
                         read_url: s1.read_url.clone(),
@@ -3358,6 +3360,7 @@ mod tests {
                     desired_hops: None,
                     has_peer_list: false,
                     peer_list_updated_at: None,
+                    is_mutual_contact: false,
                     syncs: vec![crate::models::FrontendSyncDescriptor {
                         write_url: s_attacker.write_url.clone(),
                         read_url: s_attacker.read_url.clone(),

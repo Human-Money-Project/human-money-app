@@ -73,6 +73,20 @@ impl AppState {
         })?
     }
 
+    pub fn sign_own_wot_list_at(
+        &self,
+        service: &mut AppService,
+        reg: &mut humoco_wot::TrustRegister,
+        now_secs: u64,
+    ) -> Result<(), AppFacadeError> {
+        service.with_wallet_and_identity(|_wallet, identity| {
+            let signer = DidWotSigner::from_identity(identity);
+            reg.sign_own_list(&signer, now_secs)
+                .map(|_| ())
+                .map_err(|e| app_state_err(format!("Failed to sign WoT trust list: {}", e)))
+        })?
+    }
+
     pub fn load_wot_register(
         &self,
         service: &mut AppService,

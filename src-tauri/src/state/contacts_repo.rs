@@ -141,6 +141,7 @@ impl AppState {
                 contact.has_peer_list = true;
                 contact.peer_list_updated_at =
                     contact.peer_list_updated_at.or(old.peer_list_updated_at);
+                contact.is_mutual_contact = contact.is_mutual_contact || old.is_mutual_contact;
             }
         }
 
@@ -156,6 +157,7 @@ impl AppState {
                     contact.has_peer_list = true;
                     contact.peer_list_updated_at =
                         contact.peer_list_updated_at.or(old.peer_list_updated_at);
+                    contact.is_mutual_contact = contact.is_mutual_contact || old.is_mutual_contact;
                 }
                 if existing_profile.is_none() {
                     existing_profile = Some(old.profile);
@@ -786,12 +788,19 @@ pub(super) fn enrich_contact_with_wot(
                 contact.desired_hops = None;
                 contact.has_peer_list = false;
                 contact.peer_list_updated_at = None;
+                contact.is_mutual_contact = false;
                 return;
             }
             contact.trust_level = reg.own_contacts.get(&can_did).map(|e| e.level);
             contact.desired_hops = reg.own_contacts.get(&can_did).map(|e| e.desired_hops);
-            contact.has_peer_list = reg.raw_list_store.contains_key(&can_did);
-            contact.peer_list_updated_at = reg.raw_list_store.get(&can_did).map(|l| l.iat);
+            let peer_list = reg.raw_list_store.get(&can_did);
+            contact.has_peer_list = peer_list.is_some();
+            contact.peer_list_updated_at = peer_list.map(|l| l.iat);
+            contact.is_mutual_contact = peer_list.is_some_and(|l| {
+                l.disclosures
+                    .values()
+                    .any(|d| d.target_did == reg.self_did && d.level >= 1)
+            });
         }
     }
 }

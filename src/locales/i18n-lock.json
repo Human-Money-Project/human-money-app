@@ -6559,16 +6559,6 @@
       "it": "ai-translated"
     }
   },
-  "contacts.hasSyncTooltip": {
-    "source_text": "Contact provides their own postbox",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "contacts.hideHandshakesBtn": {
     "source_text": "Hide",
     "status": {

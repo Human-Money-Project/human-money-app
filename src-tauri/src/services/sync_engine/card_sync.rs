@@ -3133,6 +3133,7 @@ mod tests {
                         desired_hops: Some(3),
                         has_peer_list: false,
                         peer_list_updated_at: None,
+                        is_mutual_contact: false,
                         syncs: vec![mk_ep(&format!("{}/sync.php", server.base_url))],
                     },
                     Some(password),
@@ -3154,6 +3155,7 @@ mod tests {
                         desired_hops: Some(3),
                         has_peer_list: false,
                         peer_list_updated_at: None,
+                        is_mutual_contact: false,
                         syncs: vec![mk_ep(&format!("{}/sync.php", server.base_url))],
                     },
                     Some(password),
@@ -3188,6 +3190,7 @@ mod tests {
                         desired_hops: Some(3),
                         has_peer_list: false,
                         peer_list_updated_at: None,
+                        is_mutual_contact: false,
                         syncs: vec![],
                     },
                     Some(password),
@@ -3401,6 +3404,7 @@ mod tests {
                         desired_hops: Some(3),
                         has_peer_list: false,
                         peer_list_updated_at: None,
+                        is_mutual_contact: false,
                         syncs: vec![FrontendSyncDescriptor {
                             write_url: format!("{}/sync.php", server.base_url),
                             read_url: format!("{}/d-friend", server.base_url),
@@ -3468,6 +3472,7 @@ mod tests {
                 desired_hops: None,
                 has_peer_list: false,
                 peer_list_updated_at: None,
+                is_mutual_contact: false,
                 syncs: vec![],
             };
         assert_eq!(

@@ -1492,6 +1492,7 @@ async fn test_s04_f9_hop1_contact_sync_in_base_trusted_not_independently_pinned(
             desired_hops: None,
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![humoco_market::DropDescriptor {
                 write_url: url_contact.to_string(),
                 read_url: "https://hop1-contact.example/d".to_string(),
@@ -1580,6 +1581,7 @@ async fn test_s04_f8_hop2_contact_trusted_until_bridge_marked_known_offender() {
             desired_hops: None,
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![humoco_market::DropDescriptor {
                 write_url: url_bridge.to_string(),
                 read_url: read_bridge.to_string(),
@@ -3260,6 +3262,7 @@ fn m1_resolve_trusted_guarantor_ids_gates_cosigner_seat_and_excludes_offender() 
             desired_hops: None,
             has_peer_list: false,
             peer_list_updated_at: None,
+            is_mutual_contact: false,
             syncs: vec![],
         },
     );
