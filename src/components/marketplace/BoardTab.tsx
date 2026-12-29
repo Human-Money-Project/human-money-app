@@ -398,6 +398,7 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                                         ownerName={item.ownerName}
                                         ownerPictureUrl={item.isOwn ? myPictureUrl : ownerPerson?.profile.pictureUrl}
                                         trust={item.trust}
+                                        wotTrust={item.wotTrust ?? ownerPerson?.wotTrust}
                                         daysLeft={item.daysLeft}
                                         isOwn={item.isOwn}
                                         allowInquiries={ownerPerson?.allowInquiries}

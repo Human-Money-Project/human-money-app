@@ -17,6 +17,7 @@ import { TrustBadge } from "../ui/TrustBadge";
 import { Advanced } from "../ui/Advanced";
 import { TechId } from "../ui/TechId";
 import { formatAmount as formatNumberAmount } from "../../utils/format";
+import { classifyTrustVisual } from "../../utils/trustPresentation";
 import { isExactSameUserId } from "../../utils/userIdHelper";
 import { useContactResolver } from "../../hooks/useContactResolver";
 import { useStandardUnits } from "../../hooks/useStandardUnits";
@@ -524,9 +525,11 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
 
                             const entries = activePayload.involvedVouchersDetails.map((detail) => {
                                 const trust = detail.trust ?? trustByLocalId[detail.localInstanceId];
-                                const isOwn = Boolean(trust?.isOwnVoucher);
-                                const isOffender = Boolean(trust?.blockedByOffender);
-                                const isUnknown = Boolean(trust) && !isOwn && !isOffender && trust!.trustPercent <= 0;
+                                const visualKind = trust ? classifyTrustVisual(trust).kind : null;
+                                const isOwn = visualKind === 'own';
+                                const isOffender = visualKind === 'offender';
+                                const isVerifiedHuman = visualKind === 'verifiedHuman';
+                                const isUnknown = visualKind === 'unknown';
                                 const isSender = Boolean(
                                     activePayload.senderId &&
                                         detail.creatorId &&
@@ -538,6 +541,7 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                                     trust,
                                     isOwn,
                                     isOffender,
+                                    isVerifiedHuman,
                                     isUnknown,
                                     isSender,
                                 };
@@ -556,18 +560,20 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                                 } else if (
                                     (entry.isOffender && !prev.isOffender) ||
                                     (!prev.isOffender && entry.isUnknown && !prev.isUnknown) ||
-                                    (!prev.isOffender && !prev.isUnknown && (entry.trust?.trustPercent ?? 0) < (prev.trust?.trustPercent ?? 0))
+                                    (!prev.isOffender && !prev.isUnknown && entry.isVerifiedHuman && !prev.isVerifiedHuman) ||
+                                    (!prev.isOffender && !prev.isUnknown && !prev.isVerifiedHuman && (entry.trust?.trustPercent ?? 0) < (prev.trust?.trustPercent ?? 0))
                                 ) {
                                     dedupedMap.set(entry.key, entry);
                                 }
                             }
                             const rank = (e: (typeof entries)[number]) =>
-                                e.isOffender ? 0 : e.isUnknown ? 1 : e.isOwn ? 3 : 2;
+                                e.isOffender ? 0 : e.isUnknown ? 1 : e.isVerifiedHuman ? 2 : e.isOwn ? 4 : 3;
                             const dedupedIssuers = Array.from(dedupedMap.values()).sort(
                                 (a, b) =>
                                     rank(a) - rank(b) ||
                                     (a.trust?.trustPercent ?? 0) - (b.trust?.trustPercent ?? 0),
                             );
+                            const verifiedHumanIssuers = dedupedIssuers.filter((e) => e.isVerifiedHuman);
 
                             const simpleIssuerNotice = (() => {
                                 if (offenderCount > 0) {
@@ -650,6 +656,23 @@ export function ReceiveSuccessView({ payload, pendingCommit, launchItem, onFinis
                                                     ))}
                                                 </div>
                                             )}
+                                        </div>
+                                    );
+                                }
+                                if (verifiedHumanIssuers.length > 0 && !isQuarantined) {
+                                    return (
+                                        <div
+                                            data-testid="receive-issuer-verified-human"
+                                            className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 text-xs text-theme-secondary space-y-1.5"
+                                        >
+                                            {verifiedHumanIssuers.map((issuer) => (
+                                                <div key={issuer.key} className="flex items-center justify-between gap-2">
+                                                    <span className="font-semibold text-theme-secondary truncate">
+                                                        {issuer.name}
+                                                    </span>
+                                                    <TrustBadge trust={issuer.trust} size="sm" />
+                                                </div>
+                                            ))}
                                         </div>
                                     );
                                 }

@@ -101,7 +101,7 @@ describe('WoT Contacts & Trust Ratings', () => {
       );
 
       // Find the trust level 3 option (either by translation text or key)
-      const level3Btn = screen.getByText(/contacts\.trustLevel3|Close Confidant/i).closest('button');
+      const level3Btn = screen.getByText(/contacts\.trustLevel3|Volles Vertrauen|Full trust/i).closest('button');
       expect(level3Btn).toBeInTheDocument();
       fireEvent.click(level3Btn!);
 
@@ -134,7 +134,7 @@ describe('WoT Contacts & Trust Ratings', () => {
       );
 
       // Find trust level 0 option
-      const level0Btn = screen.getByText(/contacts\.trustLevel0|Real Person|Verified as human|Als Mensch bestätigt/i).closest('button');
+      const level0Btn = screen.getByText(/contacts\.trustLevel0|Echter Mensch|Real person/i).closest('button');
       expect(level0Btn).toBeInTheDocument();
       fireEvent.click(level0Btn!);
 
@@ -207,7 +207,7 @@ describe('WoT Contacts & Trust Ratings', () => {
       );
 
       // Click Trust Level 2 (Good Contact / Guter Kontakt)
-      const level2Btn = screen.getAllByText(/contacts\.trustLevel2|Good Contact|Friend|Freund/i).find(el => el.closest('button'))?.closest('button');
+      const level2Btn = screen.getAllByText(/contacts\.trustLevel2|Verlässlicher Kontakt|Reliable contact/i).find(el => el.closest('button'))?.closest('button');
       expect(level2Btn).toBeInTheDocument();
       fireEvent.click(level2Btn!);
 
@@ -262,7 +262,7 @@ describe('WoT Contacts & Trust Ratings', () => {
 
       // Expand collapsed trust options for already-rated contact, then downgrade to Level 0
       fireEvent.click(screen.getByTestId('trust-level-collapsed-summary'));
-      const level0Btn = screen.getByText(/contacts\.trustLevel0|Real Person|Verified as human|Als Mensch bestätigt/i).closest('button');
+      const level0Btn = screen.getByText(/contacts\.trustLevel0|Echter Mensch|Real person/i).closest('button');
       expect(level0Btn).toBeInTheDocument();
       fireEvent.click(level0Btn!);
 
@@ -392,8 +392,8 @@ describe('WoT Contacts & Trust Ratings', () => {
       });
 
       // Contact trust pills should display
-      expect(screen.getByText(/contacts\.trustLevel3|Close Confidant/i)).toBeInTheDocument();
-      expect(screen.getByText(/contacts\.trustLevel0|Real Person|Verified as human/i)).toBeInTheDocument();
+      expect(screen.getByText(/contacts\.trustLevel3|Volles Vertrauen|Full trust/i)).toBeInTheDocument();
+      expect(screen.getByText(/contacts\.trustLevel0|Echter Mensch|Real person/i)).toBeInTheDocument();
 
       // Synced peer list badge should display for Alice with explanatory tooltip
       const syncedBadge = screen.getByText(/contacts\.peerListSynced|Recommendations synced|Trust ratings synced|Vertrauenseinstufungen synchronisiert/i);

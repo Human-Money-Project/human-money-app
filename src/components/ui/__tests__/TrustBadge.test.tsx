@@ -1,11 +1,18 @@
 import { render, screen, fireEvent } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TrustBadge } from '../TrustBadge';
 import { VoucherTrustDto } from '../../../types';
 
+let mockIsExpert = true;
+
+vi.mock('../../../context/UiModeContext', () => ({
+  useUiMode: () => ({ isExpert: mockIsExpert }),
+}));
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, options?: Record<string, unknown>) => {
+    t: (key: string, options?: Record<string, unknown> | string) => {
+      if (typeof options === 'string') return key;
       if (key === 'voucher.trustAdditionalPaths' && options?.count !== undefined) {
         return `(+${String(options.count)} Wege)`;
       }
@@ -15,6 +22,9 @@ vi.mock('react-i18next', () => ({
       if (options?.percent !== undefined) {
         return `${key}:${String(options.percent)}%`;
       }
+      if (options?.name !== undefined) {
+        return `${key}:${String(options.name)}`;
+      }
       return key;
     },
     i18n: { language: 'en' },
@@ -22,6 +32,9 @@ vi.mock('react-i18next', () => ({
 }));
 
 describe('TrustBadge', () => {
+  beforeEach(() => {
+    mockIsExpert = true;
+  });
   it('returns null if no trust object is provided', () => {
     const { container } = render(<TrustBadge trust={null} />);
     expect(container.firstChild).toBeNull();
@@ -182,7 +195,7 @@ describe('TrustBadge', () => {
     expect(parentClickHandler).not.toHaveBeenCalled();
   });
 
-  it('renders static emerald badge in binaryTrust mode without interactive popover', () => {
+  it('renders static badge when interactive=false without role=button or popover', () => {
     const trust: VoucherTrustDto = {
       score: 0.85,
       trustPercent: 85,
@@ -194,9 +207,9 @@ describe('TrustBadge', () => {
       viaGuarantor: false,
       bestPathNames: ['Alice'],
     };
-    render(<TrustBadge trust={trust} binaryTrust />);
+    render(<TrustBadge trust={trust} interactive={false} />);
     const badge = screen.getByTestId('trust-badge');
-    expect(badge).toHaveTextContent('marketplace.trustTrusted');
+    expect(badge).toHaveTextContent('voucher.trustViaContact:85%:Alice');
     expect(badge.className).toContain('emerald');
     expect(badge).not.toHaveAttribute('role', 'button');
 
@@ -204,7 +217,7 @@ describe('TrustBadge', () => {
     expect(screen.queryByTestId('trust-badge-popover')).toBeNull();
   });
 
-  it('renders short non-shrinking label with full tooltip in compact binaryTrust mode', () => {
+  it('renders short non-shrinking percent lead with full tooltip in compact Expert mode', () => {
     const trust: VoucherTrustDto = {
       score: 0.85,
       trustPercent: 85,
@@ -216,16 +229,16 @@ describe('TrustBadge', () => {
       viaGuarantor: false,
       bestPathNames: ['Alice'],
     };
-    render(<TrustBadge trust={trust} binaryTrust compact />);
+    render(<TrustBadge trust={trust} interactive={false} compact />);
     const badge = screen.getByTestId('trust-badge');
-    expect(badge).toHaveTextContent('marketplace.trustTrustedCompact');
-    expect(badge).toHaveAttribute('title', 'marketplace.trustTrusted');
-    expect(badge).toHaveAttribute('aria-label', 'marketplace.trustTrusted');
+    expect(badge).toHaveTextContent('85%');
+    expect(badge).toHaveAttribute('title', 'voucher.trustViaContact:85%:Alice');
+    expect(badge).toHaveAttribute('aria-label', 'voucher.trustViaContact:85%:Alice');
     expect(badge.className).toContain('shrink-0');
     expect(badge.parentElement?.className).toContain('shrink-0');
   });
 
-  it('does not attach trusted tooltip/aria-label to own or offender badges in compact binaryTrust mode', () => {
+  it('does not attach compact tooltip/aria-label to own or offender badges', () => {
     const offenderTrust: VoucherTrustDto = {
       score: 1.0,
       trustPercent: 100,
@@ -236,7 +249,7 @@ describe('TrustBadge', () => {
       viaGuarantor: false,
       bestPathNames: [],
     };
-    const { rerender } = render(<TrustBadge trust={offenderTrust} binaryTrust compact />);
+    const { rerender } = render(<TrustBadge trust={offenderTrust} interactive={false} compact />);
     let badge = screen.getByTestId('trust-badge');
     expect(badge).toHaveTextContent('voucher.trustOffender');
     expect(badge).not.toHaveAttribute('title');
@@ -245,7 +258,7 @@ describe('TrustBadge', () => {
     rerender(
       <TrustBadge
         trust={{ ...offenderTrust, blockedByOffender: false, isOwnVoucher: true }}
-        binaryTrust
+        interactive={false}
         compact
       />
     );
@@ -440,5 +453,92 @@ describe('TrustBadge', () => {
       rectSpy?.mockRestore();
       Object.defineProperty(window, 'innerHeight', { value: origInnerHeight, configurable: true });
     }
+  });
+
+  it('renders everyday signal labels without percentages in Simple Mode and separates 1-24% visually from 0% Unknown', () => {
+    mockIsExpert = false;
+    const firstConn: VoucherTrustDto = {
+      score: 0.12,
+      trustPercent: 12,
+      isOwnVoucher: false,
+      blockedByOffender: false,
+      shortestHops: 3,
+      primaryBridgeName: 'Anna',
+      additionalPathsCount: 0,
+      viaGuarantor: false,
+      bestPathNames: ['Anna'],
+    };
+    const { rerender } = render(<TrustBadge trust={firstConn} />);
+    let badge = screen.getByTestId('trust-badge');
+    expect(badge).toHaveTextContent('voucher.trustSignalFirst · voucher.trustSourceContact:Anna');
+    expect(badge.textContent).not.toMatch(/%/);
+    expect(badge.className).toContain('sky');
+    expect(badge.className).not.toContain('slate');
+
+    fireEvent.click(badge);
+    expect(screen.queryByTestId('trust-badge-popover-percent')).not.toBeInTheDocument();
+    expect(screen.getByText('voucher.trustBadgeExplanationSimple')).toBeInTheDocument();
+    expect(screen.queryByText('voucher.trustBadgeExplanation')).not.toBeInTheDocument();
+    expect(screen.getByTestId('trust-badge-subjective-note')).toBeInTheDocument();
+
+    rerender(<TrustBadge trust={firstConn} subject="person" />);
+    expect(screen.getByText('voucher.trustBadgeExplanationPerson')).toBeInTheDocument();
+    expect(screen.queryByText('voucher.trustBadgeExplanationSimple')).not.toBeInTheDocument();
+
+    rerender(
+      <TrustBadge
+        trust={{ ...firstConn, score: 0.3, trustPercent: 30, primaryBridgeName: null }}
+        compact
+      />
+    );
+    badge = screen.getByTestId('trust-badge');
+    expect(badge).toHaveTextContent('voucher.trustSignalGood');
+    expect(badge.textContent).not.toMatch(/%/);
+    expect(badge.className).toContain('amber');
+    expect(badge).toHaveAttribute('title', 'voucher.trustSignalGood · voucher.trustSourceNetwork');
+
+    rerender(
+      <TrustBadge
+        trust={{ ...firstConn, score: 0.85, trustPercent: 85, shortestHops: 1 }}
+      />
+    );
+    badge = screen.getByTestId('trust-badge');
+    expect(badge).toHaveTextContent('voucher.trustSignalStrong · voucher.trustSourceDirect');
+    expect(badge.className).toContain('emerald');
+  });
+
+  it('shows verified-human label for direct level-0 contact while prioritizing offender and own flags', () => {
+    mockIsExpert = false;
+    const verifiedHuman: VoucherTrustDto = {
+      score: 0,
+      trustPercent: 0,
+      isOwnVoucher: false,
+      blockedByOffender: false,
+      shortestHops: null,
+      additionalPathsCount: 0,
+      viaGuarantor: false,
+      bestPathNames: [],
+      isDirectVerifiedHuman: true,
+    };
+    const { rerender } = render(<TrustBadge trust={verifiedHuman} />);
+    let badge = screen.getByTestId('trust-badge');
+    expect(badge).toHaveTextContent('voucher.trustVerifiedHuman');
+    expect(badge).not.toHaveTextContent('voucher.trustUnknown');
+    expect(badge.className).toContain('slate');
+
+    fireEvent.click(badge);
+    expect(screen.getByText('voucher.trustBadgeVerifiedHumanNote')).toBeInTheDocument();
+    expect(screen.queryByTestId('trust-badge-subjective-note')).not.toBeInTheDocument();
+
+    rerender(<TrustBadge trust={verifiedHuman} compact interactive={false} />);
+    badge = screen.getByTestId('trust-badge');
+    expect(badge).toHaveTextContent('voucher.trustVerifiedHumanCompact');
+    expect(badge).toHaveAttribute('title', 'voucher.trustVerifiedHuman');
+
+    rerender(<TrustBadge trust={{ ...verifiedHuman, blockedByOffender: true }} />);
+    expect(screen.getByTestId('trust-badge')).toHaveTextContent('voucher.trustOffender');
+
+    rerender(<TrustBadge trust={{ ...verifiedHuman, isOwnVoucher: true }} />);
+    expect(screen.getByTestId('trust-badge')).toHaveTextContent('voucher.trustOwn');
   });
 });

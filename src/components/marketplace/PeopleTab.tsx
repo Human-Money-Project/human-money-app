@@ -9,6 +9,7 @@ import { Input } from '../ui/Input';
 import { Button } from '../ui/Button';
 import { calculateDistanceKm, normalizeCoordinates } from '../../utils/geoUtils';
 import { useCreatorBalances } from '../../hooks/useCreatorBalances';
+import { resolveMarketTrustDto } from '../../utils/trustPresentation';
 import { CreatorBalanceBadge } from '../common/CreatorBalanceBadge';
 
 export interface PeopleTabProps {
@@ -217,17 +218,10 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
 
                                         <div className="shrink-0">
                                             <TrustBadge
-                                                trust={{
-                                                    score: person.trust === 'trusted' ? 0.85 : 0,
-                                                    trustPercent: person.trust === 'trusted' ? 85 : 0,
-                                                    isOwnVoucher: false,
-                                                    blockedByOffender: false,
-                                                    additionalPathsCount: 0,
-                                                    viaGuarantor: false,
-                                                    bestPathNames: [],
-                                                }}
+                                                trust={resolveMarketTrustDto(person.wotTrust, person.trust)}
                                                 size="sm"
-                                                binaryTrust
+                                                interactive={false}
+                                                compact
                                             />
                                         </div>
                                     </div>

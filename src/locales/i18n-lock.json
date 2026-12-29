@@ -1854,7 +1854,7 @@
     }
   },
   "backup.minGuardiansRequiredHint": {
-    "source_text": "At least 3 contacts with trust level 'Acquainted' or higher are required (currently available: {{count}}).",
+    "source_text": "At least 3 contacts with trust level 'Basic trust' or higher are required (currently available: {{count}}).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -2816,7 +2816,7 @@
     }
   },
   "backup.selectGuardiansMinMax": {
-    "source_text": "Select between 3 and 5 contacts (at least Acquaintance trust level).",
+    "source_text": "Select between 3 and 5 contacts (at least Basic trust level).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7636,7 +7636,7 @@
     "ai_hint": "Page title of the Address Book view."
   },
   "contacts.trustCircleBuildHint": {
-    "source_text": "Rate contacts from Acquaintance upward to reach more people through your circle.",
+    "source_text": "Rate contacts from Basic trust upward to reach more people through your circle.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7657,6 +7657,16 @@
   },
   "contacts.trustCircleDirect": {
     "source_text": "{{count}} directly trusted",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "contacts.trustCircleEmptyExample": {
+    "source_text": "Example: You receive a voucher from a baker you do not know. If you rated Anna as \"Reliable contact\" – and Anna knows the baker – you immediately see: Connected via Anna. Without ratings, almost everyone stays a stranger.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7716,7 +7726,7 @@
     }
   },
   "contacts.trustLevel0": {
-    "source_text": "Verified as human",
+    "source_text": "Real person (not rated yet)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7726,7 +7736,7 @@
     }
   },
   "contacts.trustLevel0Desc": {
-    "source_text": "I know this person really exists, but don't know them well.",
+    "source_text": "I know this person really exists, but cannot judge their reliability yet.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7736,7 +7746,7 @@
     }
   },
   "contacts.trustLevel0SelectedHint": {
-    "source_text": "Stays private on your device and is never shared with the network. You only note that this person really exists—without making any statement about their reliability.",
+    "source_text": "Stays private on your device and is not shared in the network. Your trust network does not grow from this yet.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7746,7 +7756,7 @@
     }
   },
   "contacts.trustLevel1": {
-    "source_text": "Acquaintance",
+    "source_text": "Basic trust",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7756,7 +7766,7 @@
     }
   },
   "contacts.trustLevel1Desc": {
-    "source_text": "I know this person.",
+    "source_text": "I know them somewhat – e.g. by sight, from a club, or after a first exchange.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7766,7 +7776,7 @@
     }
   },
   "contacts.trustLevel2": {
-    "source_text": "Friend",
+    "source_text": "Reliable contact",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7776,7 +7786,7 @@
     }
   },
   "contacts.trustLevel2Desc": {
-    "source_text": "I know this person well and trust them.",
+    "source_text": "I consider them reliable – whether neighbor, shop, colleague, or friend.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7786,7 +7796,7 @@
     }
   },
   "contacts.trustLevel3": {
-    "source_text": "Close confidant",
+    "source_text": "Full trust",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7796,7 +7806,7 @@
     }
   },
   "contacts.trustLevel3Desc": {
-    "source_text": "I trust them completely.",
+    "source_text": "I rely on this person without reservation.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7855,8 +7865,18 @@
       "it": "ai-translated"
     }
   },
+  "contacts.trustLevels1To3Benefit": {
+    "source_text": "Benefit for you & your circle: Helps you assess vouchers and marketplace offers, and is shared anonymously as guidance with your own contacts – changeable anytime.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "contacts.trustLevels1To3Hint": {
-    "source_text": "You voluntarily stand up for this person to some extent. If they cheat, it reflects slightly on you too.",
+    "source_text": "You voluntarily stand up for this person to some degree. If they cheat, it reflects slightly on your recommendation. There is no payment obligation.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7906,7 +7926,7 @@
     }
   },
   "contacts.trustNetworkHint": {
-    "source_text": "Your honest rating helps you and your contacts immediately recognize reliable vouchers in everyday life. You voluntarily back this person: if they cheat, it reflects slightly on you too.",
+    "source_text": "Your honest rating helps you and your contacts recognize reliable vouchers and marketplace offers in everyday life.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -8006,7 +8026,7 @@
     }
   },
   "contacts.trustSectionLabel": {
-    "source_text": "Personal Trust Rating",
+    "source_text": "How do you assess this person in everyday life?",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -8162,7 +8182,7 @@
     "ai_hint": "Contact card visibility & reach UX string (contacts.wotReachChainQuestion)."
   },
   "contacts.wotReachSubtitle": {
-    "source_text": "Your trust ratings help others see whom they can trust in the network—this shared trust is what powers the community. No real names are ever transmitted, and \"Verified as human\" always stays private.",
+    "source_text": "Your trust ratings help others see whom they can trust in the network—this shared trust is what powers the community. No real names are ever transmitted, and \"Real person (not rated yet)\" always stays private.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -8826,7 +8846,7 @@
     }
   },
   "dashboard.setupChecklist.contactNeedsRatingHint": {
-    "source_text": "Contact added – now set a trust level for them.",
+    "source_text": "Contact saved – your trust network is still empty. Rate people you actually know as soon as you can assess them.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -8956,7 +8976,7 @@
     }
   },
   "dashboard.setupChecklist.stepContactDesc": {
-    "source_text": "Add at least one trusted person and rate them in your trust list.",
+    "source_text": "Show your QR code or scan someone and assess them honestly.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -12245,7 +12265,7 @@
     }
   },
   "help.trustLevels.long": {
-    "source_text": "**What do the tiers mean?**\n• **Verified as human:** You know this person actually exists, but do not know them well. Confirms real existence without routing trust.\n• **Acquaintance:** You know this person casually or from the neighborhood.\n• **Friend:** You know this person well and value their reliability.\n• **Close confidant:** You trust this person completely.\n\n**Important rule:**\nFor tiers 1 to 3, you voluntarily back the person. If they cheat, it reflects on your own credibility. Formal guarantees exist only on vouchers themselves.",
+    "source_text": "**What do the tiers mean?**\n• **Real person (not rated yet):** You know this person exists, without judging reliability yet (stays private, never forwarded).\n• **Basic trust:** You know them somewhat – e.g. by sight, from a club, or after a first exchange.\n• **Reliable contact:** You consider them reliable – neighbor, shop, colleague, or friend.\n• **Full trust:** You rely on this person without reservation.\n\n**Important rule:**\nFor Basic trust to Full trust, you voluntarily back the person. If they cheat, it reflects slightly on your recommendation. There is never any payment obligation.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -12255,7 +12275,7 @@
     }
   },
   "help.trustLevels.short": {
-    "source_text": "From \"Verified as human\" to \"Close confidant\", you define how much you trust your contacts.",
+    "source_text": "From \"Real person (not rated yet)\" to \"Full trust\", you define step by step how much you trust contacts.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -12315,7 +12335,7 @@
     }
   },
   "help.visibilityReach.long": {
-    "source_text": "**How far do your details travel? (Example chain)**\n• **1 · Direct (You → Sam):** No forwarding. *Important for your business card:* \"Direct\" means anyone you hand your card to yourself (QR code, link, file, or payment) – including strangers. For trust ratings it means only your address-book contacts.\n• **2 · Medium (You → Sam → Mia, default):** Recipients (Sam) can pass it on to their contacts (Mia) – ideal for everyday local use.\n• **3 · Far (You → Sam → Mia → Leo):** Travels one hop further to their contacts (Leo) – ideal for regional marketplaces.\n\n**Separately configurable & protected:**\nCard reach and trust-network reach are independent. Street & house number stay on your device by default; public coordinates are always coarsened to ~1 km. In the trust network, real names, private notes, and \"Verified as human\" always stay strictly private.",
+    "source_text": "**How far do your details travel? (Example chain)**\n• **1 · Direct (You → Sam):** No forwarding. *Important for your business card:* \"Direct\" means anyone you hand your card to yourself (QR code, link, file, or payment) – including strangers. For trust ratings it means only your address-book contacts.\n• **2 · Medium (You → Sam → Mia, default):** Recipients (Sam) can pass it on to their contacts (Mia) – ideal for everyday local use.\n• **3 · Far (You → Sam → Mia → Leo):** Travels one hop further to their contacts (Leo) – ideal for regional marketplaces.\n\n**Separately configurable & protected:**\nCard reach and trust-network reach are independent. Street & house number stay on your device by default; public coordinates are always coarsened to ~1 km. In the trust network, real names, private notes, and \"Real person (not rated yet)\" always stay strictly private.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -12588,7 +12608,7 @@
     }
   },
   "help.voucherTrust.long": {
-    "source_text": "**What is this?**\nThe trust display shows how strongly your personal contacts connect to the issuer or guarantors of a voucher.\n\n**Colors at a glance:**\n• **Green / Strong:** Well connected through people you trust.\n• **Neutral (Unknown):** Technically valid, but nobody you know links to it yet.\n• **Red:** Warning about a proven conflict or revoked trust.",
+    "source_text": "**What is this?**\nThe trust display shows your personal view of voucher issuers, marketplace providers, and guarantors – from your own address book's perspective, never as a global score.\n\n**Threefold benefit:**\n• **Vouchers:** Quickly judge who stands behind a payment promise.\n• **Marketplace & ads:** Spot reliable people and offers in your area.\n• **Anonymous community protection:** Your ratings anonymously help your own contacts and neighbors assess unfamiliar offers.\n\n**Signals & percentages explained:**\n• **Strong / Good connection (Green / Amber):** Close link through people you trust (closer & more trusted = higher, farther = lower).\n• **First connection (e.g. 10% in Expert Mode):** **Not bad!** It simply means little information yet, but still a real link – unlike *Unknown* (no link at all).\n• **Real person · not rated yet:** Saved locally as a real person without a trust rating yet.\n• **Red:** Warning about a proven fraud conflict.\n\n**Honest limit:**\nEven a scammer can build initial trust at first. This display is a helpful guide, not a substitute for common sense – binding payment protection comes only from real guarantors signed directly on the voucher.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -12598,7 +12618,7 @@
     }
   },
   "help.voucherTrust.short": {
-    "source_text": "Shows at a glance how reliably the creator or guarantor is backed through your personal contacts.",
+    "source_text": "Shows from your own perspective how well an issuer or provider is connected through your contacts.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -12648,7 +12668,7 @@
     }
   },
   "help.wotNetwork.long": {
-    "source_text": "**What is this?**\nIn Human Money, there is no central credit bureau and no global score. You decide locally who you trust.\n\n**How does it work?**\nWhen you receive payments, your app checks in the background whether trusted contacts connect you with the issuer.\n\n**Responsibility without formal debt:**\nIn the web of trust, you do not formally guarantee debt. You voluntarily back this person: If they commit fraud, that slightly reflects back on you. Real names never leave your device.",
+    "source_text": "**What is this?**\nIn Human Money, there is no central credit bureau and no global score. Your trust network helps with **vouchers**, **marketplace ads**, and **anonymous protection for your own contacts and neighbors**.\n\n**Your subjective view:**\nCloser and more trusted contacts yield a stronger signal; even a small value (e.g. 10%) only means *little information yet, but still a real connection* – unlike *Unknown*.\n\n**Honest limit & responsibility:**\nEven a scammer can build initial trust. This network guides decisions alongside common sense and creates zero payment obligation for others' vouchers.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -12658,7 +12678,7 @@
     }
   },
   "help.wotNetwork.short": {
-    "source_text": "Your personal contacts help your app evaluate unfamiliar vouchers automatically and without a central server.",
+    "source_text": "Your personal contacts help you and your circle assess vouchers and marketplace offers without any central authority.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22165,7 +22185,7 @@
     }
   },
   "settings.syncHostDirectMinLevel1": {
-    "source_text": "From trust level 'Known' (Level 1)",
+    "source_text": "From 'Basic trust' (Level 1)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22175,7 +22195,7 @@
     }
   },
   "settings.syncHostDirectMinLevel2": {
-    "source_text": "From trust level 'Trusted' (Level 2 – recommended)",
+    "source_text": "From 'Reliable contact' (Level 2 – recommended)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -22185,7 +22205,7 @@
     }
   },
   "settings.syncHostDirectMinLevel3": {
-    "source_text": "Inner circle only (Level 3)",
+    "source_text": "Full trust only (Level 3)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -23728,7 +23748,7 @@
     "ai_hint": "Sidebar navigation item label and page title for the Settings view."
   },
   "settings.trustLevel1Short": {
-    "source_text": "Level 1 (Acquaintance)",
+    "source_text": "Level 1 (Basic trust)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -23738,7 +23758,7 @@
     }
   },
   "settings.trustLevel2Short": {
-    "source_text": "Level 2 (Friend)",
+    "source_text": "Level 2 (Reliable contact)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -23748,7 +23768,7 @@
     }
   },
   "settings.trustLevel3Short": {
-    "source_text": "Level 3 (Close Confidant)",
+    "source_text": "Level 3 (Full trust)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -31833,6 +31853,26 @@
       "it": "ai-translated"
     }
   },
+  "voucher.trustBadgeExplanationPerson": {
+    "source_text": "This indicator describes your personal trust proximity to this person through your own network.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.trustBadgeExplanationSimple": {
+    "source_text": "This voucher is cryptographically 100% valid. This indicator describes your personal trust proximity to the issuer through your own network.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "voucher.trustBadgeModalTitle": {
     "source_text": "Trust Evaluation",
     "status": {
@@ -31845,6 +31885,26 @@
   },
   "voucher.trustBadgeSealNote": {
     "source_text": "This trust signal comes from an organization seal rather than a personal contact.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.trustBadgeSubjectiveNote": {
+    "source_text": "This value reflects only your own view through your contacts. Even a small connection is a first clue – not 'unreliable'.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.trustBadgeVerifiedHumanNote": {
+    "source_text": "You noted this person locally as a real person without a trust rating yet. If you can assess them in everyday life, you can update their rating anytime in your address book.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -31933,8 +31993,118 @@
       "it": "ai-translated"
     }
   },
+  "voucher.trustSignalFirst": {
+    "source_text": "First connection",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.trustSignalGood": {
+    "source_text": "Good connection",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.trustSignalStrong": {
+    "source_text": "Strong connection",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.trustSourceContact": {
+    "source_text": "via {{name}}",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.trustSourceDirect": {
+    "source_text": "Direct contact",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.trustSourceGuarantor": {
+    "source_text": "Backed by {{name}}",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.trustSourceNetwork": {
+    "source_text": "Trust network",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.trustSourceSeal": {
+    "source_text": "Seal: {{name}}",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.trustSourceSealGuarantor": {
+    "source_text": "Guarantor via seal {{name}}",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "voucher.trustUnknown": {
     "source_text": "Unknown",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.trustVerifiedHuman": {
+    "source_text": "Real person · not rated yet",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.trustVerifiedHumanCompact": {
+    "source_text": "Real person",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",

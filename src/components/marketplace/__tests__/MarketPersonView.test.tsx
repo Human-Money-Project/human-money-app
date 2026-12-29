@@ -545,7 +545,7 @@ describe('MarketPersonView Component', () => {
     );
 
     expect(screen.getByRole('heading', { level: 2, name: 'Biohof Berg' })).toBeInTheDocument();
-    expect(screen.getByText(/Unbekannter Kontakt|Unknown contact/i)).toBeInTheDocument();
+    expect(screen.getByTestId('trust-badge')).toHaveTextContent(/Unbekannt|Unknown/i);
     expect(screen.getByText('Minuto Region')).toBeInTheDocument();
     expect(screen.getByText(/Aus Gutschein-Profil|From voucher profile/i)).toBeInTheDocument();
     expect(screen.getByText(/Visitenkarte \(Stufe 2\)|Business card \(Degree 2\)/i)).toBeInTheDocument();
@@ -625,5 +625,62 @@ describe('MarketPersonView Component', () => {
     await waitFor(() => {
       expect(openUrl).toHaveBeenCalledWith('tel:+491705551234');
     });
+  });
+
+  it('displays real backend wotTrust signals in Simple vs Expert mode and verified-human badge for level 0', () => {
+    const level1Person: FrontendMarketPerson = {
+      ...basePerson,
+      trust: 'trusted',
+      wotTrust: {
+        score: 0.3,
+        trustPercent: 30,
+        isOwnVoucher: false,
+        blockedByOffender: false,
+        shortestHops: 1,
+        additionalPathsCount: 0,
+        viaGuarantor: false,
+        bestPathNames: [],
+      },
+    };
+    const { rerender } = render(
+      <UiModeProvider initialMode="simple">
+        <MarketPersonView person={level1Person} onBack={vi.fn()} />
+      </UiModeProvider>
+    );
+    expect(screen.getByTestId('trust-badge')).toHaveTextContent(/Gute Verbindung|Good connection/i);
+    expect(screen.getByTestId('trust-badge').textContent).not.toMatch(/30%|85%/);
+
+    rerender(
+      <UiModeProvider initialMode="expert">
+        <MarketPersonView person={level1Person} onBack={vi.fn()} />
+      </UiModeProvider>
+    );
+    expect(screen.getByTestId('trust-badge')).toHaveTextContent(/30\s*%/);
+
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <MarketPersonView
+          person={{
+            ...basePerson,
+            trust: 'unknown',
+            wotTrust: {
+              score: 0,
+              trustPercent: 0,
+              isOwnVoucher: false,
+              blockedByOffender: false,
+              shortestHops: null,
+              additionalPathsCount: 0,
+              viaGuarantor: false,
+              bestPathNames: [],
+              isDirectVerifiedHuman: true,
+            },
+          }}
+          onBack={vi.fn()}
+        />
+      </UiModeProvider>
+    );
+    expect(screen.getByTestId('trust-badge')).toHaveTextContent(
+      /Echter Mensch · noch ohne Vertrauen|Real person · not rated yet/i,
+    );
   });
 });

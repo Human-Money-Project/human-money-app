@@ -46,7 +46,7 @@ export const TRUST_BADGE_STYLES: Record<number, { style: string; key: string }> 
     3: { style: 'bg-emerald-50 text-emerald-800 border-emerald-200', key: 'contacts.trustLevel3' },
     2: { style: 'bg-teal-50 text-teal-800 border-teal-200', key: 'contacts.trustLevel2' },
     1: { style: 'bg-amber-50 text-amber-800 border-amber-200', key: 'contacts.trustLevel1' },
-    0: { style: 'bg-sky-50 text-sky-800 border-sky-200', key: 'contacts.trustLevel0' },
+    0: { style: 'bg-slate-100 text-slate-700 border-slate-300', key: 'contacts.trustLevel0' },
 };
 
 export function getSyncEndpointBadgeMeta(syncEp: FrontendSyncDescriptor, t: TFunction) {

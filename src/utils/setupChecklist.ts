@@ -110,11 +110,14 @@ export interface SetupChecklistEvaluation {
 }
 
 /**
- * Level 0 ("Als Mensch bestätigt") is a valid trust rating, so presence must
- * be checked explicitly against null/undefined rather than truthiness.
+ * Level 0 ("Echter Mensch (noch offen)") stays strictly local and does not build
+ * the trust network, so only contacts rated >= 1 ("Grundvertrauen" or higher)
+ * count toward completing the trust-network start step.
  */
 export function hasRatedContacts(contacts: ReadonlyArray<Pick<Contact, 'trustLevel'>>): boolean {
-    return contacts.some((c) => c.trustLevel !== null && c.trustLevel !== undefined);
+    return contacts.some(
+        (c) => c.trustLevel !== null && c.trustLevel !== undefined && c.trustLevel >= 1,
+    );
 }
 
 /**

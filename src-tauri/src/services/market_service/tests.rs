@@ -4431,3 +4431,145 @@ fn multi_image_ad_crud_cover_promotion_refcount_and_total_cap() {
         ));
     }
 }
+
+#[tokio::test]
+async fn test_market_view_exposes_real_wot_trust_and_level0_verified_human() {
+    let base_dir = temp_test_dir("market_real_wot_trust");
+    let password = "TestPassword123!";
+
+    let alice_service = setup_test_app(
+        &base_dir.path().join("alice"),
+        "Alice",
+        ALICE_PHRASE,
+        password,
+    );
+    let bob_service = setup_test_app(&base_dir.path().join("bob"), "Bob", BOB_PHRASE, password);
+
+    let alice_state = create_test_state(alice_service);
+    let bob_state = create_test_state(bob_service);
+
+    let alice_did = {
+        let s = alice_state.service.lock().unwrap();
+        let raw = s.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        crate::state::canonicalize_did(&raw).unwrap()
+    };
+    let bob_did = {
+        let s = bob_state.service.lock().unwrap();
+        let raw = s.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+        crate::state::canonicalize_did(&raw).unwrap()
+    };
+
+    // Alice publishes a card with 1 active ad
+    let save_req = FrontendSaveMyMarketProfileRequest {
+        profile: FrontendUserProfile {
+            first_name: Some("Alice".to_string()),
+            ..Default::default()
+        },
+        visibility: Default::default(),
+        skills: vec![],
+        max_hops: 2,
+        validity_years: 2,
+        allow_inquiries: true,
+        published: None,
+    };
+    save_my_market_profile_impl(save_req, Some(password.to_string()), &alice_state).unwrap();
+    upsert_ad_impl(
+        FrontendAdInput {
+            id: None,
+            kind: humoco_market::AdKind::Offer,
+            category: Default::default(),
+            title: "Fresh Bread".to_string(),
+            text: None,
+            pricing: None,
+            duration_days: 30,
+            allow_inquiries: true,
+            is_remote: false,
+            image_webp_data_uri: None,
+            extra_images: None,
+            event_at: None,
+            event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
+            published: Some(true),
+        },
+        Some(password.to_string()),
+        &alice_state,
+    )
+    .unwrap();
+    let alice_profile = set_card_published_impl(true, Some(password.to_string()), &alice_state)
+        .await
+        .unwrap();
+
+    // Enable market_show_unknown on Bob so unknown & level-0 cards appear in board & people
+    {
+        let mut s = bob_state.service.lock().unwrap();
+        let mut prefs = bob_state
+            .get_or_load_ui_preferences(&mut s, Some(password))
+            .unwrap();
+        prefs.market_show_unknown = true;
+        bob_state
+            .save_ui_preferences(&mut s, prefs, Some(password))
+            .unwrap();
+    }
+
+    import_contact_card_impl(
+        alice_profile.file_wire.expect("file_wire"),
+        Some(password.to_string()),
+        &bob_state,
+    )
+    .unwrap();
+
+    // 1. Unknown: trust == Unknown, wot_trust has 0% and is_direct_verified_human == false
+    let view_unknown = get_market_view_impl(Some(password.to_string()), &bob_state).unwrap();
+    let p0 = view_unknown.people[0].wot_trust.as_ref().expect("wot_trust");
+    assert_eq!(
+        view_unknown.people[0].trust,
+        crate::models::FrontendTrustTier::Unknown
+    );
+    assert_eq!(p0.trust_percent, 0);
+    assert!(!p0.is_direct_verified_human);
+    let b0 = view_unknown.board[0].wot_trust.as_ref().expect("board wot_trust");
+    assert_eq!(b0.trust_percent, 0);
+    assert!(!b0.is_direct_verified_human);
+
+    // 2. Bob rates Alice as Level 0 ("Echter Mensch")
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let mut reg =
+        humoco_wot::TrustRegister::new(&bob_did, humoco_wot::WotPolicy::default()).unwrap();
+    reg.set_contact_trust(&alice_did, 0, 2, now).unwrap();
+    {
+        let mut s = bob_state.service.lock().unwrap();
+        bob_state.save_wot_register(&mut s, &reg, Some(password)).unwrap();
+    }
+
+    let view_l0 = get_market_view_impl(Some(password.to_string()), &bob_state).unwrap();
+    let p_l0 = view_l0.people[0].wot_trust.as_ref().expect("wot_trust");
+    assert_eq!(
+        view_l0.people[0].trust,
+        crate::models::FrontendTrustTier::Unknown
+    );
+    assert_eq!(p_l0.trust_percent, 0);
+    assert!(p_l0.is_direct_verified_human);
+    let b_l0 = view_l0.board[0].wot_trust.as_ref().expect("board wot_trust");
+    assert_eq!(b_l0.trust_percent, 0);
+    assert!(b_l0.is_direct_verified_human);
+
+    // 3. Bob rates Alice as Level 1 ("Grundvertrauen" = 30%, NOT hardcoded 85%)
+    reg.set_contact_trust(&alice_did, 1, 2, now).unwrap();
+    {
+        let mut s = bob_state.service.lock().unwrap();
+        bob_state.save_wot_register(&mut s, &reg, Some(password)).unwrap();
+    }
+
+    let view_l1 = get_market_view_impl(Some(password.to_string()), &bob_state).unwrap();
+    let p_l1 = view_l1.people[0].wot_trust.as_ref().expect("wot_trust");
+    assert_eq!(
+        view_l1.people[0].trust,
+        crate::models::FrontendTrustTier::Trusted
+    );
+    assert_eq!(p_l1.trust_percent, 30);
+    assert!(!p_l1.is_direct_verified_human);
+    let b_l1 = view_l1.board[0].wot_trust.as_ref().expect("board wot_trust");
+    assert_eq!(b_l1.trust_percent, 30);
+    assert!(!b_l1.is_direct_verified_human);
+}

@@ -15,7 +15,7 @@ import {
     MessageSquare,
     Tag,
 } from 'lucide-react';
-import { AD_CATEGORY_LABEL_KEYS, Ad } from '../../types';
+import { AD_CATEGORY_LABEL_KEYS, Ad, VoucherTrustDto } from '../../types';
 import type { ResolvedCreatorBalance } from '../../hooks/useCreatorBalances';
 import { formatEventDateTime, getAdKindBadgeClass } from '../../utils/adEventFormat';
 import { formatAdPricing } from '../../utils/adPricing';
@@ -119,16 +119,6 @@ const ExtraAdImageTile: React.FC<ExtraAdImageTileProps> = ({
     return null;
 };
 
-export interface AdTrustDto {
-    score: number;
-    trustPercent: number;
-    isOwnVoucher: boolean;
-    blockedByOffender: boolean;
-    additionalPathsCount: number;
-    viaGuarantor: boolean;
-    bestPathNames: string[];
-}
-
 export interface AdDetailModalProps {
     isOpen: boolean;
     onClose: () => void;
@@ -136,7 +126,7 @@ export interface AdDetailModalProps {
     ownerDid: string;
     displayName: string;
     ownerPictureUrl?: string | null;
-    trustDto: AdTrustDto | null;
+    trustDto: VoucherTrustDto | null;
     kindLabel: string;
     effectiveDaysLeft: number;
     isEvent: boolean;
@@ -230,7 +220,7 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                             {truncateUserId(ownerDid)}
                         </span>
                     </Advanced>
-                    {!isOwn && <TrustBadge trust={trustDto} size="sm" binaryTrust />}
+                    {!isOwn && <TrustBadge trust={trustDto} size="sm" interactive={!onOwnerClick} subject="person" />}
                 </div>
             </div>
             {onOwnerClick && (

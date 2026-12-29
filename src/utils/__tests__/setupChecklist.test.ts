@@ -180,8 +180,9 @@ describe('setupChecklist evaluation', () => {
         expect(connectedSync?.hintKey).toBeUndefined();
     });
 
-    it('treats trustLevel 0 as a valid contact rating and sets hint when unrated contact exists', () => {
-        expect(hasRatedContacts([{ trustLevel: 0 }])).toBe(true);
+    it('requires trustLevel >= 1 for trust-network start and shows hint when only level 0 or unrated contacts exist', () => {
+        expect(hasRatedContacts([{ trustLevel: 0 }])).toBe(false);
+        expect(hasRatedContacts([{ trustLevel: 1 }])).toBe(true);
         expect(hasRatedContacts([{ trustLevel: null }, { trustLevel: undefined }])).toBe(false);
 
         const unratedEval = evaluateSetupChecklist({
@@ -319,7 +320,7 @@ describe('setupChecklist evaluation', () => {
             hasIdentityRecovery: true,
             hasQuickPin: true,
             contactsCount: 1,
-            hasRatedContact: true,
+            hasRatedContact: false,
             hasVoucher: false,
             syncConnectedCount: 2,
             offlineModeChosen: false,

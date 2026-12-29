@@ -4594,3 +4594,126 @@ fn enrich_contact_with_wot_sets_mutual_contact_only_when_self_did_is_disclosed()
     super::contacts_repo::enrich_contact_with_wot(&mut self_c, Some(&reg));
     assert!(!self_c.is_mutual_contact);
 }
+
+#[test]
+fn test_evaluate_voucher_trust_direct_verified_human_and_priorities() {
+    use human_money_core::models::conflict::{ConflictRole, ProofOfDoubleSpend, ProofStoreEntry};
+
+    let temp_dir = TempDirGuard(
+        std::env::temp_dir().join(format!("humoco_trust_l0_{}", uuid::Uuid::new_v4())),
+    );
+    let pw = "test-password-123";
+    let alice_service = crate::test_support::setup_test_app(
+        &temp_dir.0.join("alice"),
+        "Alice",
+        crate::test_support::ALICE_PHRASE,
+        pw,
+    );
+    let bob_service = crate::test_support::setup_test_app(
+        &temp_dir.0.join("bob"),
+        "Bob",
+        crate::test_support::BOB_PHRASE,
+        pw,
+    );
+    let carol_service = crate::test_support::setup_test_app(
+        &temp_dir.0.join("carol"),
+        "Carol",
+        crate::test_support::CHARLIE_PHRASE,
+        pw,
+    );
+
+    let alice_did = alice_service
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    let bob_did = bob_service
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    let carol_did = carol_service
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+
+    let state = crate::test_support::create_test_state(alice_service);
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let mut reg =
+        humoco_wot::TrustRegister::new(&alice_did, humoco_wot::WotPolicy::default()).unwrap();
+    // Bob = Level 0 ("Echter Mensch"), Carol = Level 1 ("Grundvertrauen" = 30%)
+    reg.set_contact_trust(&bob_did, 0, 2, now).unwrap();
+    reg.set_contact_trust(&carol_did, 1, 2, now).unwrap();
+
+    let mut s = state.lock_service().unwrap();
+    state.save_wot_register(&mut s, &reg, Some(pw)).unwrap();
+
+    // 1. Own voucher takes precedence
+    let own_dto = s
+        .with_wallet(|w| state.evaluate_voucher_trust_internal(w, &alice_did, &[]))
+        .unwrap();
+    assert!(own_dto.is_own_voucher);
+    assert_eq!(own_dto.trust_percent, 100);
+    assert!(!own_dto.is_direct_verified_human);
+
+    // 2. Direct level-0 contact: trust_percent == 0 AND is_direct_verified_human == true
+    let bob_dto = s
+        .with_wallet(|w| state.evaluate_voucher_trust_internal(w, &bob_did, &[]))
+        .unwrap();
+    assert_eq!(bob_dto.trust_percent, 0);
+    assert!(!bob_dto.is_own_voucher);
+    assert!(!bob_dto.blocked_by_offender);
+    assert!(bob_dto.is_direct_verified_human);
+
+    // 3. Direct level-1 contact: trust_percent == 30, is_direct_verified_human == false
+    let carol_dto = s
+        .with_wallet(|w| state.evaluate_voucher_trust_internal(w, &carol_did, &[]))
+        .unwrap();
+    assert_eq!(carol_dto.trust_percent, 30);
+    assert!(!carol_dto.is_direct_verified_human);
+
+    // 4. Unknown DID (neither in own_contacts nor graph)
+    let unknown_dto = s
+        .with_wallet(|w| {
+            state.evaluate_voucher_trust_internal(
+                w,
+                "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+                &[],
+            )
+        })
+        .unwrap();
+    assert_eq!(unknown_dto.trust_percent, 0);
+    assert!(!unknown_dto.is_direct_verified_human);
+
+    // 5. KnownOffender on a direct level-0 contact MUST take precedence over level-0 flag
+    let (wallet, _) = s.get_unlocked_mut_for_test();
+    wallet.proof_store.proofs.insert(
+        "proof-level0-offender".to_string(),
+        ProofStoreEntry {
+            proof: ProofOfDoubleSpend {
+                schema_version: 1,
+                proof_id: "proof-level0-offender".to_string(),
+                offender_id: bob_did.clone(),
+                fork_point_prev_hash: "00".repeat(32),
+                ds_tag: "11".repeat(32),
+                conflicting_transactions: Vec::new(),
+                fingerprints: Vec::new(),
+                relay_evidence: None,
+                deletable_at: "2099-01-01T00:00:00Z".to_string(),
+                reporter_id: alice_did.clone(),
+                report_timestamp: "2026-01-01T00:00:00Z".to_string(),
+                reporter_signature: "sig".to_string(),
+                affected_voucher_name: None,
+                voucher_standard_uuid: None,
+                resolutions: None,
+                non_redeemable_test_voucher: false,
+            },
+            local_override: false,
+            local_note: None,
+            conflict_role: ConflictRole::default(),
+            origin: Default::default(),
+        },
+    );
+
+    let bob_offender_dto = s
+        .with_wallet(|w| state.evaluate_voucher_trust_internal(w, &bob_did, &[]))
+        .unwrap();
+    assert!(bob_offender_dto.blocked_by_offender);
+    assert_eq!(bob_offender_dto.trust_percent, 0);
+    assert!(!bob_offender_dto.is_direct_verified_human);
+}

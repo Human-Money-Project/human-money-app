@@ -145,11 +145,15 @@ impl AppState {
         Ok(())
     }
 
-    pub fn evaluate_voucher_trust_internal(
-        &self,
+    /// Pure, lock-free voucher/identity trust evaluator shared by voucher, transfer, and market flows.
+    pub(crate) fn build_voucher_trust_dto(
         wallet: &human_money_core::wallet::Wallet,
+        reg: Option<&humoco_wot::TrustRegister>,
+        contacts_ref: Option<&crate::models::FrontendAddressBook>,
+        card_store_ref: Option<&humoco_market::CardStore>,
         creator_id: &str,
         guarantor_ids: &[&str],
+        now_secs: u64,
     ) -> crate::models::FrontendVoucherTrustDto {
         use crate::models::FrontendVoucherTrustDto;
         use human_money_core::models::conflict::TrustStatus;
@@ -183,6 +187,10 @@ impl AppState {
             };
         }
 
+        let Some(reg) = reg else {
+            return FrontendVoucherTrustDto::default();
+        };
+
         let valid_guarantors: Vec<&str> = guarantor_ids
             .iter()
             .copied()
@@ -194,65 +202,52 @@ impl AppState {
             .filter_map(|gid| canonicalize_did(gid).ok())
             .collect();
 
-        let (eval, provider_filter_names, contacts_cache, card_store_cache) = {
-            let current_gen = self.current_session_generation();
-            let caches_guard = self.profile_caches.lock().unwrap();
-            let current_caches = caches_guard
-                .as_ref()
-                .filter(|c| c.generation == current_gen);
-            let reg = match current_caches.and_then(|c| c.wot.as_ref()) {
-                Some(r) => r,
-                None => return FrontendVoucherTrustDto::default(),
-            };
+        let creator_canonical = creator_can.as_deref().unwrap_or(creator_id);
+        let is_direct_level_0 = reg
+            .own_contacts
+            .get(creator_canonical)
+            .is_some_and(|e| e.level == 0);
 
-            let creator_canonical = creator_can.as_deref().unwrap_or(creator_id);
-            let valid_guarantor_canonicals: Vec<String> = valid_guarantors
-                .iter()
-                .map(|gid| canonicalize_did(gid).unwrap_or_else(|_| gid.to_string()))
-                .collect();
-            let valid_guarantor_refs: Vec<&str> = valid_guarantor_canonicals
-                .iter()
-                .map(|s| s.as_str())
-                .collect();
+        let valid_guarantor_canonicals: Vec<String> = valid_guarantors
+            .iter()
+            .map(|gid| canonicalize_did(gid).unwrap_or_else(|_| gid.to_string()))
+            .collect();
+        let valid_guarantor_refs: Vec<&str> = valid_guarantor_canonicals
+            .iter()
+            .map(|s| s.as_str())
+            .collect();
 
-            let now_secs = Utc::now().timestamp().max(0) as u64;
-            let eval = match reg.evaluate_voucher(
-                creator_canonical,
-                &valid_guarantor_refs,
-                false,
-                Some(now_secs),
-            ) {
-                Ok(e) => e,
-                Err(_) => return FrontendVoucherTrustDto::default(),
-            };
+        let eval = match reg.evaluate_voucher(
+            creator_canonical,
+            &valid_guarantor_refs,
+            false,
+            Some(now_secs),
+        ) {
+            Ok(e) => e,
+            Err(_) => {
+                return FrontendVoucherTrustDto {
+                    is_direct_verified_human: is_direct_level_0,
+                    ..Default::default()
+                }
+            }
+        };
 
-            let mut provider_filter_names = std::collections::HashMap::new();
-            if let Some(best_path) = eval.paths.first() {
-                for hop in &best_path.hops {
-                    if let Ok(can) = canonicalize_did(hop) {
-                        if let Some(pf) = reg.provider_filters.get(&can) {
-                            provider_filter_names.insert(can, pf.payload.name.clone());
-                        }
+        let mut provider_filter_names = std::collections::HashMap::new();
+        if let Some(best_path) = eval.paths.first() {
+            for hop in &best_path.hops {
+                if let Ok(can) = canonicalize_did(hop) {
+                    if let Some(pf) = reg.provider_filters.get(&can) {
+                        provider_filter_names.insert(can, pf.payload.name.clone());
                     }
                 }
             }
-            let contacts_cache = current_caches.and_then(|c| c.contacts.clone());
-            let card_store_cache = current_caches.and_then(|c| c.card_store.clone());
-            (
-                eval,
-                provider_filter_names,
-                contacts_cache,
-                card_store_cache,
-            )
-        };
+        }
 
         let score = eval.score;
         let trust_percent = (score * 100.0).round().clamp(0.0, 100.0) as u8;
+        let is_direct_verified_human = trust_percent == 0 && is_direct_level_0;
         let shortest_hops = eval.shortest_hops;
         let additional_paths_count = eval.paths.len().saturating_sub(1);
-
-        let contacts_ref = contacts_cache.as_ref();
-        let card_store_ref = card_store_cache.as_ref();
 
         let mut primary_bridge_did = None;
         let mut primary_bridge_name = None;
@@ -310,7 +305,35 @@ impl AppState {
             via_guarantor,
             primary_bridge_is_provider,
             best_path_names,
+            is_direct_verified_human,
         }
+    }
+
+    pub fn evaluate_voucher_trust_internal(
+        &self,
+        wallet: &human_money_core::wallet::Wallet,
+        creator_id: &str,
+        guarantor_ids: &[&str],
+    ) -> crate::models::FrontendVoucherTrustDto {
+        let now_secs = Utc::now().timestamp().max(0) as u64;
+        let current_gen = self.current_session_generation();
+        let caches_guard = self.profile_caches.lock().unwrap();
+        let current_caches = caches_guard
+            .as_ref()
+            .filter(|c| c.generation == current_gen);
+        let reg = current_caches.and_then(|c| c.wot.as_ref());
+        let contacts_ref = current_caches.and_then(|c| c.contacts.as_ref());
+        let card_store_ref = current_caches.and_then(|c| c.card_store.as_ref());
+
+        Self::build_voucher_trust_dto(
+            wallet,
+            reg,
+            contacts_ref,
+            card_store_ref,
+            creator_id,
+            guarantor_ids,
+            now_secs,
+        )
     }
 
     pub fn evaluate_voucher_trust(

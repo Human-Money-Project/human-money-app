@@ -145,7 +145,7 @@ function useTrustCircleData(wotSummary: WotSummaryDto | null, contactsCount: num
             parts.push(
                 t(
                     'contacts.trustCircleBuildHint',
-                    'Bewerte Kontakte ab Bekannt, damit weitere Menschen über dein Netz erreichbar werden.',
+                    'Stufe Kontakte ab Grundvertrauen ein, damit weitere Menschen über dein Netz erreichbar werden.',
                 ),
             );
         }
@@ -234,11 +234,21 @@ const TrustCircleBody: React.FC<{
                             defaultValue: `+${extendedReachable} über Kontakte erreichbar`,
                         })}
                     </span>
+                ) : data.directTrusted === 0 ? (
+                    <p
+                        data-testid="wot-trust-circle-empty-example"
+                        className="text-[11px] text-theme-secondary/90 leading-relaxed bg-slate-50/90 border border-slate-200/80 rounded-xl px-3 py-2"
+                    >
+                        {t(
+                            'contacts.trustCircleEmptyExample',
+                            'Beispiel: Du bekommst einen Gutschein von einem Bäcker, den du nicht kennst. Wenn du Anna als „Verlässlicher Kontakt“ eingestuft hast – und Anna den Bäcker kennt – siehst du sofort: Über Anna verbunden. Ohne Einstufungen bleibt fast jeder fremd.',
+                        )}
+                    </p>
                 ) : (
                     <span className="text-[11px] text-theme-light">
                         {t(
                             'contacts.trustCircleBuildHint',
-                            'Bewerte Kontakte ab Bekannt, damit weitere Menschen über dein Netz erreichbar werden.',
+                            'Stufe Kontakte ab Grundvertrauen ein, damit weitere Menschen über dein Netz erreichbar werden.',
                         )}
                     </span>
                 )}

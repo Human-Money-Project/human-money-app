@@ -54,10 +54,10 @@ export const TrustLevelRadioCards: React.FC<TrustLevelRadioCardsProps> = ({
             level: 0,
             labelKey: 'contacts.trustLevel0',
             descKey: 'contacts.trustLevel0Desc',
-            cardClass: 'border-sky-200 hover:border-sky-300 bg-white',
-            activeCardClass: 'border-sky-500 bg-sky-50/70 text-sky-950 ring-2 ring-sky-400/20 shadow-sm',
-            radioBorderClass: 'border-sky-300',
-            activeRadioBg: 'bg-sky-600',
+            cardClass: 'border-slate-200 hover:border-slate-300 bg-white',
+            activeCardClass: 'border-slate-400 bg-slate-50/80 text-slate-900 ring-2 ring-slate-400/20 shadow-sm',
+            radioBorderClass: 'border-slate-300',
+            activeRadioBg: 'bg-slate-600',
         },
         {
             level: 1,
@@ -173,9 +173,9 @@ export const TrustLevelRadioCards: React.FC<TrustLevelRadioCardsProps> = ({
                         {isSelected && opt.level === 0 && (
                             <div
                                 data-testid="trust-hint-level-0"
-                                className="mt-1 ml-6.5 p-2.5 rounded-xl bg-sky-100/70 border border-sky-200 text-sky-900 text-[11px] leading-relaxed flex items-start gap-2 animate-in fade-in duration-150"
+                                className="mt-1 ml-6.5 p-2.5 rounded-xl bg-slate-100/80 border border-slate-200 text-slate-700 text-[11px] leading-relaxed flex items-start gap-2 animate-in fade-in duration-150"
                             >
-                                <Info size={14} className="text-sky-700 shrink-0 mt-0.5" />
+                                <Info size={14} className="text-slate-600 shrink-0 mt-0.5" />
                                 <span>{t('contacts.trustLevel0SelectedHint')}</span>
                             </div>
                         )}
@@ -183,18 +183,23 @@ export const TrustLevelRadioCards: React.FC<TrustLevelRadioCardsProps> = ({
                         {isSelected && opt.level !== null && opt.level >= 1 && (
                             <>
                                 <div
-                                    data-testid="trust-hint-levels-1-to-3"
-                                    className="mt-1 ml-6.5 p-2.5 rounded-xl bg-amber-100/70 border border-amber-200 text-amber-950 text-[11px] leading-relaxed flex items-start gap-2 animate-in fade-in duration-150"
-                                >
-                                    <Info size={14} className="text-amber-700 shrink-0 mt-0.5" />
-                                    <span>{t('contacts.trustLevels1To3Hint')}</span>
-                                </div>
-                                <div
-                                    data-testid="trust-privacy-disclosure-note"
+                                    data-testid="trust-benefit-levels-1-to-3"
                                     className="mt-1 ml-6.5 p-2.5 rounded-xl bg-emerald-50/80 border border-emerald-200/80 text-emerald-950 text-[11px] leading-relaxed flex items-start gap-2 animate-in fade-in duration-150"
                                 >
                                     <ShieldCheck size={14} className="text-emerald-700 shrink-0 mt-0.5" />
-                                    <span>{t('contacts.trustPrivacyDisclaimer')}</span>
+                                    <span>{t('contacts.trustLevels1To3Benefit')}</span>
+                                </div>
+                                <div
+                                    data-testid="trust-hint-levels-1-to-3"
+                                    className="mt-1 ml-6.5 p-2.5 rounded-xl bg-slate-100/80 border border-slate-200 text-slate-700 text-[11px] leading-relaxed flex items-start gap-2 animate-in fade-in duration-150"
+                                >
+                                    <Info size={14} className="text-slate-600 shrink-0 mt-0.5" />
+                                    <span>
+                                        {t('contacts.trustLevels1To3Hint')}{' '}
+                                        <span data-testid="trust-privacy-disclosure-note" className="text-slate-600">
+                                            {t('contacts.trustPrivacyDisclaimer')}
+                                        </span>
+                                    </span>
                                 </div>
                             </>
                         )}

@@ -14,6 +14,8 @@ pub struct FrontendVoucherTrustDto {
     pub via_guarantor: bool,
     pub primary_bridge_is_provider: bool,
     pub best_path_names: Vec<String>,
+    #[serde(default)]
+    pub is_direct_verified_human: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]

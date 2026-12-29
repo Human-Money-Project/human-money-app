@@ -6,10 +6,10 @@ import type { ResolvedCreatorBalance } from '../../hooks/useCreatorBalances';
 import { formatAdPricing } from '../../utils/adPricing';
 import { getAdKindBadgeClass } from '../../utils/adEventFormat';
 import type { PermanentOfferItem } from '../../utils/boardSkills';
+import { resolveMarketTrustDto } from '../../utils/trustPresentation';
 import { CreatorBalanceBadge } from '../common/CreatorBalanceBadge';
 import { TrustBadge } from '../ui/TrustBadge';
 import { UserAvatar } from '../ui/UserAvatar';
-import type { AdTrustDto } from './AdDetailModal';
 
 export interface PermanentOfferCardProps {
     item: PermanentOfferItem;
@@ -27,7 +27,7 @@ export const PermanentOfferCard: React.FC<PermanentOfferCardProps> = ({
     onOwnerClick,
 }) => {
     const { t } = useTranslation();
-    const { skill, isOwn, ownerDid, ownerName, ownerPictureUrl, ownerCity, trust } = item;
+    const { skill, isOwn, ownerDid, ownerName, ownerPictureUrl, ownerCity, trust, wotTrust } = item;
 
     const trimmedName = ownerName.trim();
     const displayName =
@@ -47,18 +47,10 @@ export const PermanentOfferCard: React.FC<PermanentOfferCardProps> = ({
             ? `${trimmedCity} · ${formattedDistance}`
             : trimmedCity || formattedDistance;
 
-    const trustDto = useMemo<AdTrustDto | null>(() => {
-        if (!trust) return null;
-        return {
-            score: trust === 'trusted' ? 0.85 : 0,
-            trustPercent: trust === 'trusted' ? 85 : 0,
-            isOwnVoucher: false,
-            blockedByOffender: false,
-            additionalPathsCount: 0,
-            viaGuarantor: false,
-            bestPathNames: [],
-        };
-    }, [trust]);
+    const trustDto = useMemo(
+        () => resolveMarketTrustDto(wotTrust, trust),
+        [wotTrust, trust],
+    );
 
     const hasActiveCreatorBalance = Boolean(!isOwn && creatorBalance && creatorBalance.activeCount > 0);
     const hasTagsRow = Boolean(skill.pricing || skill.isRemote || locationLabel || hasActiveCreatorBalance);
@@ -162,7 +154,7 @@ export const PermanentOfferCard: React.FC<PermanentOfferCardProps> = ({
                     <span className="text-[11px] font-semibold text-theme-secondary truncate">
                         {displayName}
                     </span>
-                    {!isOwn && <TrustBadge trust={trustDto} size="sm" binaryTrust compact />}
+                    {!isOwn && <TrustBadge trust={trustDto} size="sm" interactive={false} compact />}
                 </div>
                 <ChevronRight size={14} className="text-theme-light shrink-0" aria-hidden="true" />
             </div>

@@ -950,6 +950,32 @@ describe('ReceiveSuccessView payment evidence', () => {
     );
     expect(screen.queryByTestId('receive-issuer-all-trusted')).not.toBeInTheDocument();
 
+    // Direct level-0 verified-human issuer MUST NOT trigger unknown-issuer warning
+    rerender(
+      <UiModeProvider initialMode="simple">
+        <ReceiveSuccessView
+          payload={{
+            ...payload,
+            senderId: 'did:key:sender',
+            involvedVouchersDetails: [
+              {
+                ...baseDetail,
+                creatorId: 'did:key:level0',
+                creatorName: 'LevelZeroBob',
+                trust: { ...unknown, isDirectVerifiedHuman: true },
+              },
+            ],
+          }}
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+    expect(screen.queryByTestId('receive-issuer-warning')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('receive-issuer-all-trusted')).not.toBeInTheDocument();
+    const verifiedHumanBox = screen.getByTestId('receive-issuer-verified-human');
+    expect(verifiedHumanBox).toHaveTextContent('LevelZeroBob');
+    expect(verifiedHumanBox).toHaveTextContent(/Real person · not rated yet|Echter Mensch · noch ohne Vertrauen/i);
+
     // Missing trust (undefined during fallback load) MUST NOT flash warning or all-trusted
     rerender(
       <UiModeProvider initialMode="simple">
@@ -967,5 +993,6 @@ describe('ReceiveSuccessView payment evidence', () => {
     );
     expect(screen.queryByTestId('receive-issuer-warning')).not.toBeInTheDocument();
     expect(screen.queryByTestId('receive-issuer-all-trusted')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('receive-issuer-verified-human')).not.toBeInTheDocument();
   });
 });

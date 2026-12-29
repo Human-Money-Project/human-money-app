@@ -547,7 +547,7 @@ describe('ContactDialog Component', () => {
     // Starts collapsed showing only selected trust level summary
     const summaryBtn = screen.getByTestId('trust-level-collapsed-summary');
     expect(summaryBtn).toBeInTheDocument();
-    expect(summaryBtn).toHaveTextContent(/contacts\.trustLevel2|Freund|Friend/i);
+    expect(summaryBtn).toHaveTextContent(/contacts\.trustLevel2|Verlässlicher Kontakt|Reliable contact/i);
     expect(screen.queryByTestId('trust-level-0')).not.toBeInTheDocument();
     expect(screen.queryByTestId('trust-level-collapse-btn')).not.toBeInTheDocument();
 
@@ -566,7 +566,7 @@ describe('ContactDialog Component', () => {
 
     // Manual collapse collapses to the newly selected level
     fireEvent.click(screen.getByTestId('trust-level-collapse-btn'));
-    expect(screen.getByTestId('trust-level-collapsed-summary')).toHaveTextContent(/contacts\.trustLevel3|Enger Vertrauter|Close confidant/i);
+    expect(screen.getByTestId('trust-level-collapsed-summary')).toHaveTextContent(/contacts\.trustLevel3|Volles Vertrauen|Full trust/i);
 
     // Expand again, then switch to another rated contact -> resets to collapsed
     fireEvent.click(screen.getByTestId('trust-level-collapsed-summary'));
@@ -580,7 +580,7 @@ describe('ContactDialog Component', () => {
         existingContact={ratedBob}
       />
     );
-    expect(screen.getByTestId('trust-level-collapsed-summary')).toHaveTextContent(/contacts\.trustLevel1|Bekannt|Acquaintance/i);
+    expect(screen.getByTestId('trust-level-collapsed-summary')).toHaveTextContent(/contacts\.trustLevel1|Grundvertrauen|Basic trust/i);
     expect(screen.queryByTestId('trust-level-0')).not.toBeInTheDocument();
   });
 

@@ -387,6 +387,34 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
         ).toBeInTheDocument();
     });
 
+    it('shows verified-human note instead of no-path hint for a direct level-0 contact issuer', async () => {
+        vi.mocked(voucherService.getDetails).mockResolvedValue({
+            ...mockAnchoredDetails,
+            trust: {
+                score: 0,
+                trustPercent: 0,
+                shortestHops: null,
+                primaryBridgeName: null,
+                bestPathNames: [],
+                additionalPathsCount: 0,
+                viaGuarantor: false,
+                isOwnVoucher: false,
+                blockedByOffender: false,
+                isDirectVerifiedHuman: true,
+            },
+        });
+
+        render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+
+        const hint = await screen.findByTestId('voucher-trust-verified-human-hint');
+        expect(hint).toHaveTextContent(/real person without a trust rating|echten Menschen vermerkt/i);
+        expect(screen.queryByText(/No connection known through your rated contacts|Noch keine Verbindung über deine eingestuften Kontakte/i)).not.toBeInTheDocument();
+    });
+
     it('keeps redeem-at-issuer visible on expired vouchers, hides guarantor claim, shows courtesy banner and creator marketplace link', async () => {
         vi.mocked(voucherService.getDetails).mockResolvedValue({
             ...mockAnchoredDetails,

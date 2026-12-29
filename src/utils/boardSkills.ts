@@ -6,6 +6,7 @@ import type {
     FrontendMarketSkill,
     FrontendMyMarketProfile,
     FrontendTrustTier,
+    VoucherTrustDto,
 } from '../types';
 import { calculateDistanceKm } from './geoUtils';
 import { isExactSameUserId } from './userIdHelper';
@@ -25,6 +26,7 @@ export interface PermanentOfferItem {
     ownerCity?: string | null;
     ownerCoordinates?: string | null;
     trust?: FrontendTrustTier;
+    wotTrust?: VoucherTrustDto | null;
     authorHops: number;
     isOwn: boolean;
     skill: FrontendMarketSkill;
@@ -139,6 +141,7 @@ export function buildPermanentOfferItems(
                     ownerCity,
                     ownerCoordinates,
                     trust: person.trust,
+                    wotTrust: person.wotTrust,
                     authorHops,
                     isOwn: false,
                     skill,

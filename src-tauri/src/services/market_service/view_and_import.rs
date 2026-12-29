@@ -93,6 +93,7 @@ fn append_own_ads_and_sort_board(
                         owner_did: canonical_own_did.to_string(),
                         owner_name: wallet_owner_name.to_string(),
                         trust: FrontendTrustTier::Trusted,
+                        wot_trust: None,
                         ad: entry.ad.clone(),
                         days_left,
                         is_own: true,
@@ -192,7 +193,7 @@ pub fn get_market_view_impl(
         .filter(|d| !d.is_empty())
         .collect();
 
-    let (raw_persons, own_did, wallet_owner_name) = service
+    let (raw_persons, own_did, wallet_owner_name, trust_by_did) = service
         .with_wallet(|wallet| {
             let own_did = wallet.get_user_id().to_string();
             let can_own =
@@ -234,7 +235,28 @@ pub fn get_market_view_impl(
 
             let persons =
                 humoco_market::build_market_view(vouchers, &cards_vec, &own_did, &classify, now);
-            (persons, own_did, owner_name)
+
+            let mut trust_by_did = std::collections::HashMap::new();
+            for p in &persons {
+                if p.trust == humoco_market::TrustTier::Hidden {
+                    continue;
+                }
+                let can_did =
+                    crate::state::canonicalize_did(&p.did).unwrap_or_else(|_| p.did.clone());
+                trust_by_did.entry(can_did).or_insert_with(|| {
+                    AppState::build_voucher_trust_dto(
+                        wallet,
+                        reg.as_ref(),
+                        Some(&address_book),
+                        Some(&store),
+                        &p.did,
+                        &[],
+                        now,
+                    )
+                });
+            }
+
+            (persons, own_did, owner_name, trust_by_did)
         })
         .map_err(FrontendError::from)?;
 
@@ -246,6 +268,9 @@ pub fn get_market_view_impl(
         .filter(|bi| ui_prefs.market_show_unknown || bi.trust == humoco_market::TrustTier::Trusted)
         .map(|bi| {
             let mut item = FrontendBoardItem::from_board_item(bi, now);
+            let can_did = crate::state::canonicalize_did(&item.owner_did)
+                .unwrap_or_else(|_| item.owner_did.clone());
+            item.wot_trust = trust_by_did.get(&can_did).cloned();
             if let Some(contact_name) =
                 crate::state::lookup_contact_name(Some(&address_book), &item.owner_did)
             {
@@ -278,6 +303,9 @@ pub fn get_market_view_impl(
         })
         .map(|p| {
             let mut fp = FrontendMarketPerson::from(p);
+            let can_did =
+                crate::state::canonicalize_did(&fp.did).unwrap_or_else(|_| fp.did.clone());
+            fp.wot_trust = trust_by_did.get(&can_did).cloned();
             if let Some(contact) = crate::state::find_contact_in_book(&address_book, &fp.did) {
                 fp.is_in_address_book = true;
                 let has_contact_name = contact

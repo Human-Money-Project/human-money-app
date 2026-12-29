@@ -14,6 +14,7 @@ export interface VoucherTrustDto {
     viaGuarantor: boolean;
     primaryBridgeIsProvider?: boolean;
     bestPathNames: string[];
+    isDirectVerifiedHuman?: boolean;
 }
 
 export interface WotSummaryDto {

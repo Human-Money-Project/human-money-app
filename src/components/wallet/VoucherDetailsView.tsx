@@ -567,6 +567,13 @@ export function VoucherDetailsView() {
                                                 ))}
                                             </p>
                                         </div>
+                                    ) : details.trust?.isDirectVerifiedHuman ? (
+                                        <p
+                                            data-testid="voucher-trust-verified-human-hint"
+                                            className="text-theme-secondary text-xs leading-relaxed"
+                                        >
+                                            {t('voucher.trustBadgeVerifiedHumanNote')}
+                                        </p>
                                     ) : (
                                         <p className="text-theme-light italic text-xs leading-relaxed">
                                             {t('voucher.trustNoPathHint')}

@@ -317,12 +317,14 @@ pub struct FrontendAdInput {
     pub published: Option<bool>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct FrontendBoardItem {
     pub owner_did: String,
     pub owner_name: String,
     pub trust: FrontendTrustTier,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wot_trust: Option<crate::models::FrontendVoucherTrustDto>,
     pub ad: humoco_market::Ad,
     pub days_left: u64,
     pub is_own: bool,
@@ -339,6 +341,7 @@ impl FrontendBoardItem {
             owner_did: bi.owner_did,
             owner_name: bi.owner_name,
             trust: bi.trust.into(),
+            wot_trust: None,
             ad: bi.ad,
             days_left,
             is_own: false,
@@ -569,6 +572,8 @@ pub struct FrontendMarketPerson {
     pub as_of: u64,
     pub standards: Vec<FrontendStandardRef>,
     pub trust: FrontendTrustTier,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wot_trust: Option<crate::models::FrontendVoucherTrustDto>,
     pub can_forward: bool,
     pub card_syncs: Vec<FrontendSyncDescriptor>,
     #[serde(default)]
@@ -602,6 +607,7 @@ impl From<humoco_market::MarketPerson> for FrontendMarketPerson {
             as_of: p.as_of,
             standards: p.standards.into_iter().map(Into::into).collect(),
             trust: p.trust.into(),
+            wot_trust: None,
             can_forward: p.can_forward,
             card_syncs: p.card_drops.into_iter().map(Into::into).collect(),
             is_in_address_book: false,

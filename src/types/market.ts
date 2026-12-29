@@ -1,6 +1,7 @@
 // src/types/market.ts
 
 import { FrontendUserProfile } from './profile';
+import type { VoucherTrustDto } from './wot';
 
 export type FieldAudience = 'everyone' | 'contacts' | 'nobody';
 
@@ -138,6 +139,7 @@ export interface FrontendBoardItem {
     ownerDid: string;
     ownerName: string;
     trust: FrontendTrustTier;
+    wotTrust?: VoucherTrustDto | null;
     ad: Ad;
     daysLeft: number;
     isOwn?: boolean;
@@ -207,6 +209,7 @@ export interface FrontendMarketPerson {
     asOf: number; // unix seconds
     standards: FrontendStandardRef[];
     trust: FrontendTrustTier;
+    wotTrust?: VoucherTrustDto | null;
     canForward: boolean;
     cardSyncs: FrontendSyncDescriptor[];
     isInAddressBook?: boolean;

@@ -6,8 +6,6 @@ import {
     Send,
     UserPlus,
     UserCheck,
-    CheckCircle2,
-    HelpCircle,
     Ticket,
     CreditCard,
     Box,
@@ -57,6 +55,8 @@ import { Button } from '../ui/Button';
 import { TechId } from '../ui/TechId';
 import { ExternalContactLink } from '../ui/ExternalContactLink';
 import { PageLayout } from '../ui/PageLayout';
+import { TrustBadge } from '../ui/TrustBadge';
+import { resolveMarketTrustDto } from '../../utils/trustPresentation';
 
 export interface MarketPersonViewProps {
     person: FrontendMarketPerson;
@@ -431,17 +431,11 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                             </h2>
 
                             {/* Trust Badge */}
-                            {currentPerson.trust === 'trusted' ? (
-                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 shadow-xs">
-                                    <CheckCircle2 size={13} className="text-emerald-600" />
-                                    {t('marketplace.trustTrusted', 'Aus deinem Vertrauensnetz')}
-                                </span>
-                            ) : (
-                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-700 border border-slate-200 shadow-xs">
-                                    <HelpCircle size={13} className="text-slate-500" />
-                                    {t('marketplace.trustUnknown', 'Unbekannter Kontakt')}
-                                </span>
-                            )}
+                            <TrustBadge
+                                trust={resolveMarketTrustDto(currentPerson.wotTrust, currentPerson.trust)}
+                                size="md"
+                                subject="person"
+                            />
 
                             <CreatorBalanceBadge
                                 balance={getActiveBalanceForDid(currentPerson.did)}
@@ -745,6 +739,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                                     ownerName={displayName}
                                     ownerPictureUrl={currentPerson.profile.pictureUrl}
                                     trust={currentPerson.trust}
+                                    wotTrust={currentPerson.wotTrust}
                                     daysLeft={daysLeft}
                                     allowInquiries={currentPerson.allowInquiries}
                                     authorHops={authorHops}

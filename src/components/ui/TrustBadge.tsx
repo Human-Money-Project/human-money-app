@@ -4,23 +4,26 @@ import { useTranslation } from 'react-i18next';
 import { Shield, ShieldCheck, ShieldAlert, BadgeCheck, ArrowRight } from 'lucide-react';
 import { useUiMode } from '../../context/UiModeContext';
 import { VoucherTrustDto } from '../../types';
+import { classifyTrustVisual } from '../../utils/trustPresentation';
 
 export interface TrustBadgeProps {
   trust?: VoucherTrustDto | null;
   size?: 'sm' | 'md';
   className?: string;
-  binaryTrust?: boolean;
+  interactive?: boolean;
   compact?: boolean;
   voucherStatus?: string;
+  subject?: 'voucher' | 'person';
 }
 
 export const TrustBadge: React.FC<TrustBadgeProps> = ({
   trust,
   size = 'md',
   className = '',
-  binaryTrust = false,
+  interactive = true,
   compact = false,
   voucherStatus,
+  subject = 'voucher',
 }) => {
   const { t } = useTranslation();
   const { isExpert } = useUiMode();
@@ -163,83 +166,123 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
     return null;
   }
 
-  let colorClasses = '';
+  const { kind, badgeClasses } = classifyTrustVisual(trust);
+  const isSealBridge = Boolean(
+    trust.primaryBridgeIsProvider && !(trust.shortestHops === 1 && !trust.viaGuarantor)
+  );
+
   let Icon = Shield;
   let label = '';
-  let isCompactBinaryLabel = false;
+  let fullCompactTooltip: string | undefined;
+  let isCompactLeadOnly = false;
 
-  if (trust.blockedByOffender) {
-    colorClasses = 'bg-rose-100 text-rose-800 border-rose-200';
+  if (kind === 'offender') {
     Icon = ShieldAlert;
     label = t('voucher.trustOffender');
-  } else if (trust.isOwnVoucher) {
-    colorClasses = 'bg-sky-50 text-sky-700 border-sky-200';
+  } else if (kind === 'own') {
     Icon = ShieldCheck;
     label = t('voucher.trustOwn');
-  } else if (typeof trust.trustPercent !== 'number' || trust.trustPercent <= 0) {
-    colorClasses = 'bg-slate-100 text-slate-600 border-slate-200';
+  } else if (kind === 'verifiedHuman') {
+    Icon = Shield;
+    const fullLabel = t('voucher.trustVerifiedHuman', 'Echter Mensch · noch ohne Vertrauen');
+    if (compact) {
+      isCompactLeadOnly = true;
+      label = t('voucher.trustVerifiedHumanCompact', 'Echter Mensch');
+      fullCompactTooltip = fullLabel;
+    } else {
+      label = fullLabel;
+    }
+  } else if (kind === 'unknown') {
     Icon = Shield;
     label = t('voucher.trustUnknown');
-  } else if (binaryTrust) {
-    colorClasses = 'bg-emerald-50 text-emerald-800 border-emerald-200';
-    Icon = ShieldCheck;
-    isCompactBinaryLabel = Boolean(compact);
-    label = compact
-      ? t('marketplace.trustTrustedCompact', 'Vertraut')
-      : t('marketplace.trustTrusted');
   } else {
-    // Score colors when trustPercent > 0
-    if (trust.trustPercent >= 60) {
-      colorClasses = 'bg-emerald-50 text-emerald-800 border-emerald-200';
-      Icon = ShieldCheck;
-    } else if (trust.trustPercent >= 25) {
-      colorClasses = 'bg-amber-50 text-amber-800 border-amber-200';
-      Icon = Shield;
-    } else {
-      colorClasses = 'bg-slate-100 text-slate-600 border-slate-200';
-      Icon = Shield;
-    }
+    Icon = isSealBridge ? BadgeCheck : kind === 'strong' ? ShieldCheck : Shield;
 
     const extra =
       trust.additionalPathsCount && trust.additionalPathsCount > 0
         ? ` ${t('voucher.trustAdditionalPaths', { count: trust.additionalPathsCount })}`
         : '';
 
-    if (trust.shortestHops === 1 && !trust.viaGuarantor) {
-      label = t('voucher.trustDirect', { percent: trust.trustPercent }) + extra;
-    } else if (trust.primaryBridgeIsProvider && trust.primaryBridgeName) {
-      Icon = BadgeCheck;
-      label =
-        (trust.viaGuarantor
-          ? t('voucher.trustViaSealGuarantor', {
-              percent: trust.trustPercent,
+    const signalLead =
+      kind === 'strong'
+        ? t('voucher.trustSignalStrong', 'Starke Verbindung')
+        : kind === 'good'
+          ? t('voucher.trustSignalGood', 'Gute Verbindung')
+          : t('voucher.trustSignalFirst', 'Erste Verbindung');
+
+    const sourceLabel = (() => {
+      if (trust.shortestHops === 1 && !trust.viaGuarantor) {
+        return t('voucher.trustSourceDirect', 'Direkter Kontakt');
+      }
+      if (trust.primaryBridgeIsProvider && trust.primaryBridgeName) {
+        return trust.viaGuarantor
+          ? t('voucher.trustSourceSealGuarantor', {
               name: trust.primaryBridgeName,
+              defaultValue: `Bürge über Prüfsiegel ${trust.primaryBridgeName}`,
             })
-          : t('voucher.trustViaSeal', {
-              percent: trust.trustPercent,
+          : t('voucher.trustSourceSeal', {
               name: trust.primaryBridgeName,
-            })) + extra;
-    } else if (trust.viaGuarantor && trust.primaryBridgeName) {
-      label =
-        t('voucher.trustViaGuarantor', {
-          percent: trust.trustPercent,
+              defaultValue: `Prüfsiegel: ${trust.primaryBridgeName}`,
+            });
+      }
+      if (trust.viaGuarantor && trust.primaryBridgeName) {
+        return t('voucher.trustSourceGuarantor', {
           name: trust.primaryBridgeName,
-        }) + extra;
-    } else if (trust.primaryBridgeName) {
-      label =
-        t('voucher.trustViaContact', {
-          percent: trust.trustPercent,
+          defaultValue: `Verbürgt von ${trust.primaryBridgeName}`,
+        });
+      }
+      if (trust.primaryBridgeName) {
+        return t('voucher.trustSourceContact', {
           name: trust.primaryBridgeName,
-        }) + extra;
+          defaultValue: `über ${trust.primaryBridgeName}`,
+        });
+      }
+      return t('voucher.trustSourceNetwork', 'Vertrauensnetz');
+    })();
+
+    let fullLabel = '';
+    if (isExpert) {
+      if (trust.shortestHops === 1 && !trust.viaGuarantor) {
+        fullLabel = t('voucher.trustDirect', { percent: trust.trustPercent }) + extra;
+      } else if (trust.primaryBridgeIsProvider && trust.primaryBridgeName) {
+        fullLabel =
+          (trust.viaGuarantor
+            ? t('voucher.trustViaSealGuarantor', {
+                percent: trust.trustPercent,
+                name: trust.primaryBridgeName,
+              })
+            : t('voucher.trustViaSeal', {
+                percent: trust.trustPercent,
+                name: trust.primaryBridgeName,
+              })) + extra;
+      } else if (trust.viaGuarantor && trust.primaryBridgeName) {
+        fullLabel =
+          t('voucher.trustViaGuarantor', {
+            percent: trust.trustPercent,
+            name: trust.primaryBridgeName,
+          }) + extra;
+      } else if (trust.primaryBridgeName) {
+        fullLabel =
+          t('voucher.trustViaContact', {
+            percent: trust.trustPercent,
+            name: trust.primaryBridgeName,
+          }) + extra;
+      } else {
+        fullLabel =
+          t('voucher.trustViaNetwork', { percent: trust.trustPercent }) + extra;
+      }
     } else {
-      label =
-        t('voucher.trustViaNetwork', { percent: trust.trustPercent }) + extra;
+      fullLabel = `${signalLead} · ${sourceLabel}${extra}`;
+    }
+
+    if (compact) {
+      isCompactLeadOnly = true;
+      label = isExpert ? `${trust.trustPercent}%` : signalLead;
+      fullCompactTooltip = fullLabel;
+    } else {
+      label = fullLabel;
     }
   }
-
-  const isSealBridge = Boolean(
-    trust.primaryBridgeIsProvider && !(trust.shortestHops === 1 && !trust.viaGuarantor)
-  );
 
   const sizeClasses =
     size === 'sm'
@@ -247,33 +290,31 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
       : 'text-xs px-2.5 py-1 gap-1.5';
   const iconSize = size === 'sm' ? 12 : 14;
 
-  const fullBinaryTooltip = isCompactBinaryLabel ? t('marketplace.trustTrusted') : undefined;
-
   return (
     <div
       className={`relative inline-flex items-center max-w-full ${
-        isCompactBinaryLabel ? 'shrink-0' : 'min-w-0'
+        isCompactLeadOnly ? 'shrink-0' : 'min-w-0'
       }`}
     >
       <span
         ref={badgeRef}
         data-testid="trust-badge"
-        title={fullBinaryTooltip}
-        aria-label={fullBinaryTooltip}
-        onClick={binaryTrust ? undefined : handleClick}
-        onKeyDown={binaryTrust ? undefined : handleKeyDown}
-        onMouseEnter={binaryTrust ? undefined : handleMouseEnter}
-        onMouseLeave={binaryTrust ? undefined : handleMouseLeave}
-        className={`inline-flex items-center max-w-full ${isCompactBinaryLabel ? 'shrink-0' : 'min-w-0'} font-bold rounded-full border select-none transition-colors ${binaryTrust ? '' : 'cursor-pointer '} ${sizeClasses} ${colorClasses} ${className}`}
-        role={binaryTrust ? undefined : "button"}
-        tabIndex={binaryTrust ? undefined : 0}
-        aria-expanded={binaryTrust ? undefined : showPopover}
+        title={fullCompactTooltip}
+        aria-label={fullCompactTooltip}
+        onClick={interactive ? handleClick : undefined}
+        onKeyDown={interactive ? handleKeyDown : undefined}
+        onMouseEnter={interactive ? handleMouseEnter : undefined}
+        onMouseLeave={interactive ? handleMouseLeave : undefined}
+        className={`inline-flex items-center max-w-full ${isCompactLeadOnly ? 'shrink-0' : 'min-w-0'} font-bold rounded-full border select-none transition-colors ${interactive ? 'cursor-pointer ' : ''}${sizeClasses} ${badgeClasses} ${className}`}
+        role={interactive ? 'button' : undefined}
+        tabIndex={interactive ? 0 : undefined}
+        aria-expanded={interactive ? showPopover : undefined}
       >
         <Icon size={iconSize} className="shrink-0" />
         <span className="truncate">{label}</span>
       </span>
 
-      {!binaryTrust && showPopover && createPortal(
+      {interactive && showPopover && createPortal(
         <div
           ref={popoverRef}
           data-testid="trust-badge-popover"
@@ -290,19 +331,50 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
         >
           <div className="font-bold border-b border-white/10 pb-1 flex items-center justify-between text-white/90">
             <span>{t('voucher.trustBadgeModalTitle')}</span>
-            <span className="font-mono text-emerald-400">{trust.trustPercent}%</span>
+            {isExpert && (
+              <span data-testid="trust-badge-popover-percent" className="font-mono text-emerald-400">
+                {trust.trustPercent}%
+              </span>
+            )}
           </div>
 
           <p className="text-white/80 leading-relaxed text-[11px]">
             {trust.blockedByOffender || voucherStatus?.toLowerCase() === 'quarantined'
               ? t('voucher.trustBadgeBlockedWarning')
-              : voucherStatus?.toLowerCase() === 'incomplete'
+              : kind === 'verifiedHuman'
                 ? t(
-                    'voucher.trustBadgeExplanationIncomplete',
-                    'Die Vertrauensberechnung bezieht sich auf den Aussteller. Die Pflicht-Signaturen dieses Gutscheins sind noch unvollständig.',
+                    'voucher.trustBadgeVerifiedHumanNote',
+                    'Du hast diese Person lokal als echten Menschen bestätigt, aber noch kein Vertrauen eingestuft. Falls du sie im Alltag einschätzen kannst, kannst du sie im Adressbuch jederzeit höher einstufen.',
                   )
-                : t('voucher.trustBadgeExplanation')}
+                : subject === 'person'
+                  ? t(
+                      'voucher.trustBadgeExplanationPerson',
+                      'Diese Anzeige beschreibt deine persönliche Vertrauensnähe zu dieser Person über dein eigenes Netzwerk.',
+                    )
+                  : voucherStatus?.toLowerCase() === 'incomplete'
+                    ? t(
+                        'voucher.trustBadgeExplanationIncomplete',
+                        'Die Vertrauensberechnung bezieht sich auf den Aussteller. Die Pflicht-Signaturen dieses Gutscheins sind noch unvollständig.',
+                      )
+                    : isExpert
+                      ? t('voucher.trustBadgeExplanation')
+                      : t(
+                          'voucher.trustBadgeExplanationSimple',
+                          'Dieser Gutschein ist mathematisch zu 100 % echt. Die Anzeige beschreibt deine persönliche Vertrauensnähe zum Aussteller über dein eigenes Netzwerk.',
+                        )}
           </p>
+
+          {(kind === 'first' || kind === 'good' || kind === 'strong') && (
+            <p
+              data-testid="trust-badge-subjective-note"
+              className="text-white/75 leading-relaxed text-[11px] bg-white/5 border border-white/10 rounded-xl p-2"
+            >
+              {t(
+                'voucher.trustBadgeSubjectiveNote',
+                'Dieser Wert ist nur deine eigene Sicht über deine Kontakte. Selbst eine kleine Verbindung ist ein erster Hinweis – nicht „unzuverlässig“.',
+              )}
+            </p>
+          )}
 
           {isSealBridge && (
             <p className="text-sky-200 leading-relaxed text-[11px] bg-sky-500/15 border border-sky-400/30 rounded-xl p-2">

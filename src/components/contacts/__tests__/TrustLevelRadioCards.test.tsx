@@ -8,11 +8,15 @@ describe('TrustLevelRadioCards Component', () => {
     const onChange = vi.fn();
     render(<TrustLevelRadioCards value={null} onChange={onChange} allowUnrated={true} />);
 
-    expect(screen.getByText(/contacts\.trustLevelUnrated|Noch nicht eingestuft|Not rated yet/i)).toBeInTheDocument();
-    expect(screen.getByText(/contacts\.trustLevel0|Als Mensch bestätigt|Verified as human/i)).toBeInTheDocument();
-    expect(screen.getByText(/contacts\.trustLevel1|Bekannt|Acquaintance/i)).toBeInTheDocument();
-    expect(screen.getByText(/contacts\.trustLevel2|Freund|Friend/i)).toBeInTheDocument();
-    expect(screen.getByText(/contacts\.trustLevel3|Enger Vertrauter|Close confidant/i)).toBeInTheDocument();
+    expect(screen.getByTestId('trust-level-unrated')).toBeInTheDocument();
+    expect(screen.getByTestId('trust-level-0')).toBeInTheDocument();
+    expect(screen.getByTestId('trust-level-1')).toBeInTheDocument();
+    expect(screen.getByTestId('trust-level-2')).toBeInTheDocument();
+    expect(screen.getByTestId('trust-level-3')).toBeInTheDocument();
+    expect(screen.getByText(/contacts\.trustLevel0|Echter Mensch \(noch offen\)|Real person \(not rated yet\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/contacts\.trustLevel1|Grundvertrauen|Basic trust/i)).toBeInTheDocument();
+    expect(screen.getByText(/contacts\.trustLevel2|Verlässlicher Kontakt|Reliable contact/i)).toBeInTheDocument();
+    expect(screen.getByText(/contacts\.trustLevel3|Volles Vertrauen|Full trust/i)).toBeInTheDocument();
   });
 
   it('calls onChange with selected level when clicking a radio card', () => {
@@ -37,15 +41,23 @@ describe('TrustLevelRadioCards Component', () => {
     expect(hint0).toBeInTheDocument();
     expect(hint0.textContent).toMatch(/Bleibt privat auf deinem Gerät|Stays private on your device/i);
     expect(hint0.textContent).not.toMatch(/Deine Kontakte sehen|Your contacts see/i);
+    expect(screen.getByTestId('trust-level-0').className).toContain('slate');
   });
 
-  it('displays mutual responsibility hint for levels 1 to 3 when selected, without bürgen or haften', () => {
+  it('displays everyday benefit before calm consequence and privacy for levels 1 to 3, without bürgen or haften', () => {
     const onChange = vi.fn();
     const { rerender } = render(<TrustLevelRadioCards value={2} onChange={onChange} allowUnrated={true} />);
 
+    const benefitContainer = screen.getByTestId('trust-benefit-levels-1-to-3');
     const hintContainer = screen.getByTestId('trust-hint-levels-1-to-3');
+    expect(benefitContainer).toBeInTheDocument();
     expect(hintContainer).toBeInTheDocument();
+    expect(
+      Boolean(benefitContainer.compareDocumentPosition(hintContainer) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
     expect(hintContainer.textContent).toMatch(/Du stehst freiwillig ein Stück weit für diese Person ein|You voluntarily stand up for this person/i);
+    expect(hintContainer.className).toContain('slate');
+    expect(hintContainer.className).not.toContain('amber');
 
     // Strict rule: no bürgen or haften!
     expect(hintContainer.textContent?.toLowerCase()).not.toContain('bürgen');
@@ -69,17 +81,17 @@ describe('TrustLevelRadioCards Component', () => {
     const onChange = vi.fn();
     render(<TrustLevelRadioCards value={1} onChange={onChange} allowUnrated={false} />);
 
-    expect(screen.queryByText(/contacts\.trustLevelUnrated|Noch nicht eingestuft|Not rated yet/i)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('trust-level-unrated')).not.toBeInTheDocument();
   });
 
   it('restricts options when allowedLevels is provided', () => {
     const onChange = vi.fn();
     render(<TrustLevelRadioCards value={0} onChange={onChange} allowUnrated={false} allowedLevels={[0, 1]} />);
 
-    expect(screen.getByText(/contacts\.trustLevel0|Als Mensch bestätigt|Verified as human/i)).toBeInTheDocument();
-    expect(screen.getByText(/contacts\.trustLevel1|Bekannt|Acquaintance/i)).toBeInTheDocument();
-    expect(screen.queryByText(/contacts\.trustLevel2|Freund|Friend/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/contacts\.trustLevel3|Enger Vertrauter|Close confidant/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/contacts\.trustLevel0|Echter Mensch \(noch offen\)|Real person \(not rated yet\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/contacts\.trustLevel1|Grundvertrauen|Basic trust/i)).toBeInTheDocument();
+    expect(screen.queryByText(/contacts\.trustLevel2|Verlässlicher Kontakt|Reliable contact/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/contacts\.trustLevel3|Volles Vertrauen|Full trust/i)).not.toBeInTheDocument();
   });
 
   it('exposes radiogroup semantics, exact aria-checked states, custom idPrefix, and unrated selection callback', () => {
@@ -135,8 +147,8 @@ describe('TrustLevelRadioCards Component', () => {
 
     const summaryBtn = screen.getByTestId('trust-level-collapsed-summary');
     expect(summaryBtn).toHaveAttribute('aria-expanded', 'false');
-    expect(summaryBtn).toHaveTextContent(/contacts\.trustLevel2|Freund|Friend/i);
-    expect(summaryBtn).toHaveTextContent(/contacts\.trustLevel2Desc|Ich kenne die Person gut|I know this person well/i);
+    expect(summaryBtn).toHaveTextContent(/contacts\.trustLevel2|Verlässlicher Kontakt|Reliable contact/i);
+    expect(summaryBtn).toHaveTextContent(/contacts\.trustLevel2Desc|Ich halte sie für verlässlich|I consider them reliable/i);
     expect(summaryBtn).toHaveTextContent(/contacts\.changeTrustLevelBtn|Ändern|Change/i);
 
     expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument();

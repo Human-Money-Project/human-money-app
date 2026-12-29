@@ -12,13 +12,14 @@ import {
     Tag,
 } from 'lucide-react';
 import { UserAvatar } from '../ui/UserAvatar';
-import { AD_CATEGORY_LABEL_KEYS, Ad, FrontendEntrySource, FrontendTrustTier } from '../../types';
+import { AD_CATEGORY_LABEL_KEYS, Ad, FrontendEntrySource, FrontendTrustTier, VoucherTrustDto } from '../../types';
 import { TrustBadge } from '../ui/TrustBadge';
 import { formatEventDateTime, getAdKindBadgeClass, resolveAdPlace } from '../../utils/adEventFormat';
 import { formatAdPricing } from '../../utils/adPricing';
+import { resolveMarketTrustDto } from '../../utils/trustPresentation';
 import type { ResolvedCreatorBalance } from '../../hooks/useCreatorBalances';
 import { CreatorBalanceBadge } from '../common/CreatorBalanceBadge';
-import { AdDetailModal, type AdTrustDto } from './AdDetailModal';
+import { AdDetailModal } from './AdDetailModal';
 import { clearAdImageCache, useAdImage } from './useAdImage';
 
 export { clearAdImageCache };
@@ -36,6 +37,7 @@ export interface AdCardProps {
     ownerName: string;
     ownerPictureUrl?: string | null;
     trust?: FrontendTrustTier;
+    wotTrust?: VoucherTrustDto | null;
     daysLeft?: number;
     allowInquiries?: boolean;
     isOwn?: boolean;
@@ -57,6 +59,7 @@ export const AdCard: React.FC<AdCardProps> = ({
     ownerName,
     ownerPictureUrl,
     trust,
+    wotTrust,
     daysLeft,
     allowInquiries,
     isOwn,
@@ -132,18 +135,10 @@ export const AdCard: React.FC<AdCardProps> = ({
             ? `${trimmedCity} · ${formattedDistance}`
             : trimmedCity || formattedDistance;
 
-    const trustDto = useMemo<AdTrustDto | null>(() => {
-        if (!trust) return null;
-        return {
-            score: trust === 'trusted' ? 0.85 : 0,
-            trustPercent: trust === 'trusted' ? 85 : 0,
-            isOwnVoucher: false,
-            blockedByOffender: false,
-            additionalPathsCount: 0,
-            viaGuarantor: false,
-            bestPathNames: [],
-        };
-    }, [trust]);
+    const trustDto = useMemo(
+        () => resolveMarketTrustDto(wotTrust, trust),
+        [wotTrust, trust],
+    );
 
     const hasActiveCreatorBalance = Boolean(!isOwn && creatorBalance && creatorBalance.activeCount > 0);
     const hasTagsRow = Boolean(
@@ -339,7 +334,7 @@ export const AdCard: React.FC<AdCardProps> = ({
                         <span className="text-[11px] font-semibold text-theme-secondary truncate">
                             {displayName}
                         </span>
-                        {!isOwn && <TrustBadge trust={trustDto} size="sm" binaryTrust compact />}
+                        {!isOwn && <TrustBadge trust={trustDto} size="sm" interactive={false} compact />}
                     </div>
                     <ChevronRight size={14} className="text-theme-light shrink-0" aria-hidden="true" />
                 </div>
