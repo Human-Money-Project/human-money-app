@@ -326,18 +326,11 @@ pub(crate) fn merge_btree_map_3way<K: Ord + Clone, V: Eq + Clone>(
     }
 }
 
-fn merge_set_3way<C>(baseline: &C, working: &mut C, latest: &C)
-where
-    C: Extend<String> + Clone,
-    for<'a> &'a C: IntoIterator<Item = &'a String>,
-    C: SetOps,
-{
-    let all_items: std::collections::HashSet<String> = baseline
-        .into_iter()
-        .chain(working.into_iter())
-        .chain(latest.into_iter())
-        .cloned()
-        .collect();
+fn merge_set_3way<C: SetOps>(baseline: &C, working: &mut C, latest: &C) {
+    let mut all_items = std::collections::HashSet::new();
+    baseline.extend_into(&mut all_items);
+    working.extend_into(&mut all_items);
+    latest.extend_into(&mut all_items);
     for item in all_items {
         let in_b = baseline.contains_str(&item);
         let in_w = working.contains_str(&item);
@@ -352,12 +345,16 @@ where
 }
 
 trait SetOps {
+    fn extend_into(&self, out: &mut std::collections::HashSet<String>);
     fn contains_str(&self, value: &str) -> bool;
     fn insert_str(&mut self, value: String);
     fn remove_str(&mut self, value: &str);
 }
 
 impl SetOps for std::collections::HashSet<String> {
+    fn extend_into(&self, out: &mut std::collections::HashSet<String>) {
+        out.extend(self.iter().cloned());
+    }
     fn contains_str(&self, value: &str) -> bool {
         self.contains(value)
     }
@@ -370,6 +367,9 @@ impl SetOps for std::collections::HashSet<String> {
 }
 
 impl SetOps for std::collections::BTreeSet<String> {
+    fn extend_into(&self, out: &mut std::collections::HashSet<String>) {
+        out.extend(self.iter().cloned());
+    }
     fn contains_str(&self, value: &str) -> bool {
         self.contains(value)
     }
