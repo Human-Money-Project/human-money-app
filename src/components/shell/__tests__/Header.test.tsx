@@ -1,9 +1,16 @@
-import { render, screen, act } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+import { render, screen, act, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Header, resolveHeaderTitleKey } from '../Header';
 import { openQuickContactModal } from '../../../utils/syncEvents';
 
 let mockView = 'logged_in';
+let mockFolderName = 'profile-alice';
+let mockProfileName = 'Alice';
+let mockContactsState: { contacts: unknown[]; isLoading: boolean; hasLoaded: boolean } = {
+    contacts: [{ did: 'did:key:zExisting' }],
+    isLoading: false,
+    hasLoaded: true,
+};
 const mockQuickModalRender = vi.fn();
 
 vi.mock('../../../context/NavigationContext', () => ({
@@ -17,7 +24,13 @@ vi.mock('../../../context/NavigationContext', () => ({
 vi.mock('../../../context/SessionContext', () => ({
     useSession: () => ({
         isAuthenticated: true,
+        folderName: mockFolderName,
+        profileName: mockProfileName,
     }),
+}));
+
+vi.mock('../../../hooks/useContactResolver', () => ({
+    useContactResolver: () => mockContactsState,
 }));
 
 vi.mock('../NotificationBell', () => ({
@@ -42,6 +55,18 @@ vi.mock('react-i18next', () => ({
 }));
 
 describe('Header Component', () => {
+    beforeEach(() => {
+        localStorage.clear();
+        mockView = 'logged_in';
+        mockFolderName = 'profile-alice';
+        mockProfileName = 'Alice';
+        mockContactsState = {
+            contacts: [{ did: 'did:key:zExisting' }],
+            isLoading: false,
+            hasLoaded: true,
+        };
+    });
+
     it('renders localized messages title instead of appName fallback for messages view', () => {
         mockView = 'messages';
         render(<Header />);
@@ -106,5 +131,54 @@ describe('Header Component', () => {
         const modal = screen.getByTestId('mock-quick-contact-modal');
         expect(modal).toBeInTheDocument();
         expect(modal).toHaveAttribute('data-mode', 'share');
+    });
+
+    it('highlights share button and shows one-time hint on dashboard only when contacts loaded empty', () => {
+        mockView = 'logged_in';
+        mockContactsState = { contacts: [], isLoading: false, hasLoaded: true };
+
+        const { unmount } = render(<Header />);
+        const shareBtn = screen.getByTestId('header-paste-link-btn');
+        expect(shareBtn).toHaveClass('bg-theme-primary', 'text-white');
+        expect(screen.getByTestId('header-share-onboarding-hint')).toBeInTheDocument();
+
+        // Dismiss via OK persists per profile
+        fireEvent.click(screen.getByTestId('header-share-onboarding-dismiss-btn'));
+        expect(screen.queryByTestId('header-share-onboarding-hint')).not.toBeInTheDocument();
+        unmount();
+
+        // Same profile remount stays dismissed
+        const second = render(<Header />);
+        expect(screen.queryByTestId('header-share-onboarding-hint')).not.toBeInTheDocument();
+        second.unmount();
+
+        // Second profile still sees the hint
+        mockFolderName = 'profile-bob';
+        mockProfileName = 'Bob';
+        const third = render(<Header />);
+        expect(screen.getByTestId('header-share-onboarding-hint')).toBeInTheDocument();
+
+        // Clicking share button dismisses hint and opens modal
+        fireEvent.click(screen.getByTestId('header-paste-link-btn'));
+        expect(screen.queryByTestId('header-share-onboarding-hint')).not.toBeInTheDocument();
+        expect(screen.getByTestId('mock-quick-contact-modal')).toBeInTheDocument();
+        third.unmount();
+    });
+
+    it('suppresses onboarding hint outside dashboard and when contact fetch has not succeeded', () => {
+        // Not on dashboard (e.g. settings): highlight stays subtle if empty, no popover hint
+        mockView = 'settings';
+        mockContactsState = { contacts: [], isLoading: false, hasLoaded: true };
+        const settingsRender = render(<Header />);
+        expect(screen.queryByTestId('header-share-onboarding-hint')).not.toBeInTheDocument();
+        settingsRender.unmount();
+
+        // Fetch failed (hasLoaded: false, contacts: []): neither strong highlight nor hint
+        mockView = 'logged_in';
+        mockContactsState = { contacts: [], isLoading: false, hasLoaded: false };
+        render(<Header />);
+        const shareBtn = screen.getByTestId('header-paste-link-btn');
+        expect(shareBtn).toHaveClass('bg-theme-primary/10', 'text-theme-primary');
+        expect(screen.queryByTestId('header-share-onboarding-hint')).not.toBeInTheDocument();
     });
 });

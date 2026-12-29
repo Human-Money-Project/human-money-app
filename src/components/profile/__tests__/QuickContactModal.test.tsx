@@ -1,8 +1,8 @@
 // src/components/__tests__/QuickContactModal.test.tsx
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { open, save } from '@tauri-apps/plugin-dialog';
-import { readFile, writeFile } from '@tauri-apps/plugin-fs';
+import { open } from '@tauri-apps/plugin-dialog';
+import { readFile } from '@tauri-apps/plugin-fs';
 import { normalizeShareLink } from '../../../utils/humocoUri';
 import { QuickContactModal } from '../QuickContactModal';
 import { UiModeProvider } from '../../../context/UiModeContext';
@@ -47,13 +47,12 @@ describe('QuickContactModal Component', () => {
             async (action: (pw: string) => Promise<unknown>) => action('pw')
         );
         localStorage.clear();
-        vi.mocked(writeFile).mockResolvedValue(undefined);
         vi.mocked(marketService.getMyMarketProfile).mockResolvedValue(
             null as unknown as Awaited<ReturnType<typeof marketService.getMyMarketProfile>>
         );
     });
 
-    it('renders loading state initially and displays shortened ID in Simple mode and full DID in Expert mode', async () => {
+    it('renders loading state initially and never displays raw DID key in Simple or Expert mode', async () => {
         let resolveQuickContact!: (val: Awaited<ReturnType<typeof profileService.getMyQuickContact>>) => void;
         vi.mocked(profileService.getMyQuickContact).mockImplementationOnce(
             () =>
@@ -86,7 +85,8 @@ describe('QuickContactModal Component', () => {
         expect(screen.queryByText('Loading...')).not.toBeInTheDocument();
         expect(screen.getByText('Sync available')).toBeInTheDocument();
         expect(screen.getByTestId('quick-contact-qr-svg')).toBeInTheDocument();
-        expect(screen.getByText('did:…oMrY')).toBeInTheDocument();
+        expect(screen.queryByTestId('tech-id-value')).not.toBeInTheDocument();
+        expect(screen.queryByText(/did:…oMrY/)).not.toBeInTheDocument();
         expect(screen.queryByText(/did:key:z6MkpTHR8VNs/)).not.toBeInTheDocument();
         expect(screen.getByTestId('quick-contact-copy-button')).toBeInTheDocument();
         unmount();
@@ -109,10 +109,10 @@ describe('QuickContactModal Component', () => {
         );
 
         await waitFor(() => {
-            const valueEl = screen.getByTestId('tech-id-value');
-            expect(valueEl).toHaveTextContent('did:key:z6MkpTHR…oMrY');
-            expect(valueEl).toHaveAttribute('title', 'did:key:z6MkpTHR8VNsBxYqzFoH1oMrY');
+            expect(screen.getByText('Alice Example')).toBeInTheDocument();
         });
+        expect(screen.queryByTestId('tech-id-value')).not.toBeInTheDocument();
+        expect(screen.queryByText(/did:key:z6MkpTHR8VNs/)).not.toBeInTheDocument();
     });
 
     it('copies contact text with URI to clipboard when clicking copy button', async () => {
@@ -148,7 +148,7 @@ describe('QuickContactModal Component', () => {
         );
     });
 
-    it('switches to business card tab and lets unpublished users publish deliberately', async () => {
+    it('omits the second business card tab and routes the subtle marketplace link to own card', async () => {
         vi.mocked(profileService.getMyQuickContact).mockResolvedValueOnce({
             did: 'did:key:z6MkpTHR8VNsBxYqzFoH1oMrY',
             name: 'Charlie',
@@ -156,47 +156,28 @@ describe('QuickContactModal Component', () => {
             uri: 'humoco://contact?did=did%3Akey%3Az6MkpTHR8VNsBxYqzFoH1oMrY',
             qrSvg: '<svg></svg>',
         });
-        vi.mocked(marketService.getMyMarketProfile).mockResolvedValueOnce({
-            did: 'did:key:z6MkpTHR8VNsBxYqzFoH1oMrY',
-            published: false,
-            shareUri: undefined,
-            fileWire: undefined,
-            qrSvg: undefined,
-        } as unknown as Awaited<ReturnType<typeof marketService.getMyMarketProfile>>);
-        vi.mocked(marketService.setCardPublished).mockResolvedValueOnce({
-            did: 'did:key:z6MkpTHR8VNsBxYqzFoH1oMrY',
-            published: true,
-            shareUri: 'humoco://card?v=1',
-            fileWire: '{"signed":"wire"}',
-            qrSvg: '<svg data-testid="published-card-qr"></svg>',
-        } as unknown as Awaited<ReturnType<typeof marketService.setCardPublished>>);
+        const onClose = vi.fn();
+        const onNavigate = vi.fn();
 
         render(
             <QuickContactModal
                 isOpen={true}
-                onClose={vi.fn()}
+                onClose={onClose}
+                onNavigate={onNavigate}
             />
         );
 
-        await waitFor(() => {
-            expect(screen.getByTestId('share-tab-card')).toBeInTheDocument();
-        });
+        await screen.findByTestId('quick-contact-qr-svg');
+        expect(screen.queryByTestId('share-tab-card')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('share-tab-qr')).not.toBeInTheDocument();
+        expect(screen.getByTestId('quick-contact-copy-button')).toBeInTheDocument();
 
-        fireEvent.click(screen.getByTestId('share-tab-card'));
-
-        const publishBtn = await screen.findByTestId('publish-card-in-share-btn');
-        expect(screen.queryByTestId('share-card-save-file-button')).not.toBeInTheDocument();
-
-        fireEvent.click(publishBtn);
-
-        await waitFor(() => {
-            expect(marketService.setCardPublished).toHaveBeenCalledWith(true, 'pw');
-            expect(screen.getByTestId('share-card-save-file-button')).toBeInTheDocument();
-            expect(screen.getByTestId('share-card-qr-img')).toBeInTheDocument();
-        });
+        fireEvent.click(screen.getByTestId('quick-contact-share-card-marketplace-link'));
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(onNavigate).toHaveBeenCalledWith({ view: 'marketplace', initialTab: 'mine' });
     });
 
-    it('allows copying shareUri and saving .hmcard file when card is already published', async () => {
+    it('opens wotNetwork help modal cleanly: Escape closes only help, Help Center button closes both', async () => {
         vi.mocked(profileService.getMyQuickContact).mockResolvedValueOnce({
             did: 'did:key:z6MkpTHR8VNsBxYqzFoH1oMrY',
             name: 'Charlie',
@@ -204,46 +185,45 @@ describe('QuickContactModal Component', () => {
             uri: 'humoco://contact?did=did%3Akey%3Az6MkpTHR8VNsBxYqzFoH1oMrY',
             qrSvg: '<svg></svg>',
         });
-        vi.mocked(marketService.getMyMarketProfile).mockResolvedValueOnce({
-            did: 'did:key:z6MkpTHR8VNsBxYqzFoH1oMrY',
-            published: true,
-            shareUri: 'humoco://card?abc',
-            fileWire: '{"signed":"wire"}',
-            qrSvg: '<svg></svg>',
-        } as unknown as Awaited<ReturnType<typeof marketService.getMyMarketProfile>>);
-        vi.mocked(save).mockResolvedValueOnce('/tmp/charlie.hmcard');
+        const onClose = vi.fn();
+        const helpNavEvents: Array<{ topic: string }> = [];
+        const listener = (ev: Event) => {
+            helpNavEvents.push((ev as CustomEvent<{ topic: string }>).detail);
+        };
+        window.addEventListener('humoco:navigate-help-center', listener);
 
-        render(
-            <QuickContactModal
-                isOpen={true}
-                onClose={vi.fn()}
-            />
-        );
+        try {
+            render(
+                <QuickContactModal
+                    isOpen={true}
+                    onClose={onClose}
+                />
+            );
 
-        await waitFor(() => {
-            expect(screen.getByTestId('share-tab-card')).toBeInTheDocument();
-        });
+            await screen.findByTestId('quick-contact-qr-svg');
+            fireEvent.click(screen.getByTestId('quick-contact-why-important-btn'));
+            expect(await screen.findByText('Personal Web of Trust')).toBeInTheDocument();
 
-        fireEvent.click(screen.getByTestId('share-tab-card'));
+            // Pressing Escape while HelpModal is open must NOT close QuickContactModal underneath.
+            fireEvent.keyDown(window, { key: 'Escape' });
+            await waitFor(() => {
+                expect(screen.queryByText('Personal Web of Trust')).not.toBeInTheDocument();
+            });
+            expect(onClose).not.toHaveBeenCalled();
 
-        const copyCardBtn = await screen.findByTestId('share-card-copy-link-button');
-        fireEvent.click(copyCardBtn);
+            // Opening help again and clicking "Open in Help Center" closes both modals and dispatches topic navigation.
+            fireEvent.click(screen.getByTestId('quick-contact-why-important-btn'));
+            const openCenterBtn = await screen.findByText('Open in Help Center');
+            fireEvent.click(openCenterBtn);
 
-        await waitFor(() => {
-            expect(clipboard.copyToClipboard).toHaveBeenCalledWith('humoco://card?abc');
-        });
-
-        fireEvent.click(screen.getByTestId('share-card-save-file-button'));
-
-        await waitFor(() => {
-            expect(save).toHaveBeenCalled();
-            expect(writeFile).toHaveBeenCalledTimes(1);
-        });
-        const [writtenPath, writtenBytes] = vi.mocked(writeFile).mock.calls[0];
-        expect(writtenPath).toBe('/tmp/charlie.hmcard');
-        expect(Array.from(writtenBytes as Uint8Array)).toEqual(
-            Array.from(new TextEncoder().encode('{"signed":"wire"}'))
-        );
+            await waitFor(() => {
+                expect(screen.queryByText('Personal Web of Trust')).not.toBeInTheDocument();
+                expect(onClose).toHaveBeenCalledTimes(1);
+            });
+            expect(helpNavEvents).toEqual([{ topic: 'wotNetwork' }]);
+        } finally {
+            window.removeEventListener('humoco:navigate-help-center', listener);
+        }
     });
 
     it('translates structured BackendError codes when loading quick contact fails', async () => {
@@ -277,47 +257,6 @@ describe('QuickContactModal Component', () => {
 
         expect(profileService.getMyQuickContact).not.toHaveBeenCalled();
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    });
-
-    it('renders translated publishError and keeps card unpublished when setCardPublished fails', async () => {
-        vi.mocked(profileService.getMyQuickContact).mockResolvedValueOnce({
-            did: 'did:key:z6MkpTHR8VNsBxYqzFoH1oMrY',
-            name: 'Charlie',
-            syncUrls: [],
-            uri: 'humoco://contact?did=did%3Akey%3Az6MkpTHR8VNsBxYqzFoH1oMrY',
-            qrSvg: '<svg></svg>',
-        });
-        vi.mocked(marketService.getMyMarketProfile).mockResolvedValueOnce({
-            did: 'did:key:z6MkpTHR8VNsBxYqzFoH1oMrY',
-            published: false,
-            shareUri: undefined,
-            fileWire: undefined,
-            qrSvg: undefined,
-        } as unknown as Awaited<ReturnType<typeof marketService.getMyMarketProfile>>);
-        vi.mocked(marketService.setCardPublished).mockRejectedValueOnce({
-            code: 'error.auth.sessionTimeout',
-            message: 'raw publish timeout',
-        });
-
-        render(
-            <QuickContactModal
-                isOpen={true}
-                onClose={vi.fn()}
-            />
-        );
-
-        fireEvent.click(await screen.findByTestId('share-tab-card'));
-        const publishBtn = await screen.findByTestId('publish-card-in-share-btn');
-        fireEvent.click(publishBtn);
-
-        await waitFor(() => {
-            expect(
-                screen.getByText('Session timed out. Please provide your password.')
-            ).toBeInTheDocument();
-            expect(publishBtn).not.toBeDisabled();
-        });
-        expect(screen.queryByText('raw publish timeout')).not.toBeInTheDocument();
-        expect(screen.queryByTestId('share-card-save-file-button')).not.toBeInTheDocument();
     });
 
     it('omits Sync available badge when syncUrls is empty', async () => {
@@ -529,39 +468,6 @@ describe('QuickContactModal Component', () => {
             });
             expect(onClose).toHaveBeenCalledTimes(1);
         });
-    });
-
-    it('renders edit-card button when publishing fails with error.market.emptyCard', async () => {
-        vi.mocked(profileService.getMyQuickContact).mockResolvedValueOnce({
-            did: 'did:key:z6MkpTHR8VNsBxYqzFoH1oMrY',
-            name: 'Alice',
-            syncUrls: [],
-            uri: 'humoco://contact?did=did%3Akey%3Az6MkpTHR8VNsBxYqzFoH1oMrY',
-            qrSvg: '<svg></svg>',
-        });
-        vi.mocked(marketService.setCardPublished).mockRejectedValueOnce({
-            code: 'error.market.emptyCard',
-            message: 'Empty card',
-        });
-        const onClose = vi.fn();
-        const onNavigate = vi.fn();
-
-        render(
-            <QuickContactModal
-                isOpen={true}
-                onClose={onClose}
-                onNavigate={onNavigate}
-            />
-        );
-
-        fireEvent.click(await screen.findByTestId('share-tab-card'));
-        fireEvent.click(await screen.findByTestId('publish-card-in-share-btn'));
-
-        const editBtn = await screen.findByTestId('quick-contact-edit-card-btn');
-        fireEvent.click(editBtn);
-
-        expect(onClose).toHaveBeenCalledTimes(1);
-        expect(onNavigate).toHaveBeenCalledWith({ view: 'marketplace', initialTab: 'mine' });
     });
 
     it('shows compact postbox warning banner when sharing without own postbox and lets user navigate to sync settings or still share QR', async () => {

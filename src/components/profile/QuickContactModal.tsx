@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Loader2, AlertCircle, Globe, ClipboardPaste, UploadCloud } from 'lucide-react';
+import { Loader2, AlertCircle, HelpCircle, ClipboardPaste, UploadCloud } from 'lucide-react';
 import { UserAvatar } from '../ui/UserAvatar';
 import { ModalShell } from '../ui/ModalShell';
+import { HelpModal } from '../ui/HelpModal';
 import { Button } from '../ui/Button';
 import { CopyButton } from '../ui/CopyButton';
 import { QrCodeDisplay } from '../ui/QrCodeDisplay';
@@ -13,10 +14,8 @@ import {
 } from '../ui/QrScannerModal';
 import { Disclosure } from '../ui/Disclosure';
 import { SegmentedTabs, SegmentedTabItem } from '../ui/SegmentedTabs';
-import { TechId } from '../ui/TechId';
 import { Textarea } from '../ui/Textarea';
 import { AlertBanner } from '../ui/AlertBanner';
-import { ShareCardPanel } from './ShareCardPanel';
 import { AppState, FrontendQuickContact } from '../../types';
 import { FrontendMyMarketProfile } from '../../types/market';
 import { profileService } from '../../services/profileService';
@@ -32,8 +31,7 @@ import {
     formatCardImportStatusFeedback,
     getReceiveFileDialogFilters,
 } from '../../utils/humocoFileClassifier';
-import { logger } from '../../utils/log';
-import { isBackendError, stringifyError, translateError } from '../../utils/errorHelper';
+import { translateError } from '../../utils/errorHelper';
 
 export interface QuickContactModalProps {
     isOpen: boolean;
@@ -43,7 +41,6 @@ export interface QuickContactModalProps {
 }
 
 type ModalMode = 'share' | 'receive';
-type ShareTab = 'qr' | 'card';
 
 export const QuickContactModal: React.FC<QuickContactModalProps> = ({
     isOpen,
@@ -55,14 +52,11 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
     const session = useOptionalSession();
 
     const [modalMode, setModalMode] = useState<ModalMode>(initialMode);
-    const [activeTab, setActiveTab] = useState<ShareTab>('qr');
     const [quickContact, setQuickContact] = useState<FrontendQuickContact | null>(null);
     const [marketProfile, setMarketProfile] = useState<FrontendMyMarketProfile | null>(null);
     const [isLoading, setIsLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const [isPublishingCard, setIsPublishingCard] = useState(false);
-    const [publishError, setPublishError] = useState<string | null>(null);
-    const [publishEmptyCard, setPublishEmptyCard] = useState(false);
+    const [isHelpOpen, setIsHelpOpen] = useState(false);
 
     const [pasteInput, setPasteInput] = useState('');
     const [pasteError, setPasteError] = useState<string | null>(null);
@@ -74,11 +68,9 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
         let active = true;
         if (!isOpen) return;
         setModalMode(initialMode);
-        setActiveTab('qr');
         setIsLoading(true);
         setError(null);
-        setPublishError(null);
-        setPublishEmptyCard(false);
+        setIsHelpOpen(false);
         setPasteInput('');
         setPasteError(null);
         setIsProcessingReceive(false);
@@ -114,32 +106,6 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
 
     const runProtected = <T,>(fn: (pwd: string | null) => Promise<T>) =>
         session ? session.protectAction(fn) : fn(null);
-
-    const handlePublishCard = async () => {
-        if (typeof marketService?.setCardPublished !== 'function') return;
-        setIsPublishingCard(true);
-        setPublishError(null);
-        setPublishEmptyCard(false);
-        try {
-            const updated = await runProtected(async (pwd) =>
-                marketService.setCardPublished(true, pwd || undefined)
-            );
-            if (updated) {
-                setMarketProfile(updated);
-            }
-        } catch (err) {
-            logger.error(`Failed to publish market card from share dialog: ${stringifyError(err)}`);
-            const isEmptyCard =
-                (isBackendError(err) && err.code === 'error.market.emptyCard') ||
-                stringifyError(err).includes('error.market.emptyCard');
-            setPublishEmptyCard(isEmptyCard);
-            setPublishError(
-                translateError(err, t) || t('contacts.publishCardFailed', 'Veröffentlichen der Visitenkarte fehlgeschlagen.')
-            );
-        } finally {
-            setIsPublishingCard(false);
-        }
-    };
 
     const processIncomingText = async (rawText: string) => {
         const raw = rawText.trim();
@@ -316,19 +282,6 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
         },
     ];
 
-    const shareTabs: SegmentedTabItem<ShareTab>[] = [
-        {
-            id: 'qr',
-            label: t('contacts.shareTabQr', 'Nur Name & Kontakt'),
-            testId: 'share-tab-qr',
-        },
-        {
-            id: 'card',
-            label: t('contacts.shareTabCard', 'Mit meiner Visitenkarte'),
-            testId: 'share-tab-card',
-        },
-    ];
-
     const parsedQuickContactUri = quickContact?.uri ? parseContactCard(quickContact.uri) : null;
     const canonicalQuickContactUri = quickContact
         ? buildContactUri({
@@ -363,6 +316,7 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
             <ModalShell
                 isOpen={isOpen}
                 onClose={onClose}
+                closeOnEscape={!isHelpOpen}
                 maxWidth="md"
                 title={
                     modalMode === 'share'
@@ -370,9 +324,27 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
                         : t('common.scanAndPasteTab', 'Scannen & Einfügen')
                 }
                 description={
-                    modalMode === 'share'
-                        ? t('contacts.shareProfileModalDesc', 'Teile deinen Kontakt-Code vor Ort per QR oder gib deine Visitenkarte weiter.')
-                        : t('common.pasteModalDesc', 'Scanne einen QR-Code, öffne eine Datei oder füge einen humoco://-Link bzw. eine Nachricht direkt hier ein.')
+                    modalMode === 'share' ? (
+                        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <span>
+                                {t(
+                                    'contacts.shareProfileModalDesc',
+                                    'Verbinde dich per QR oder Link – so starten Zahlungen, Vertrauen und Angebote.'
+                                )}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => setIsHelpOpen(true)}
+                                data-testid="quick-contact-why-important-btn"
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-theme-primary hover:underline cursor-pointer whitespace-nowrap"
+                            >
+                                <HelpCircle size={13} className="shrink-0" />
+                                <span>{t('contacts.shareWhyImportantBtn', 'Warum ist das so wichtig?')}</span>
+                            </button>
+                        </span>
+                    ) : (
+                        t('common.pasteModalDesc', 'Scanne einen QR-Code, öffne eine Datei oder füge einen humoco://-Link bzw. eine Nachricht direkt hier ein.')
+                    )
                 }
             >
                 <div className="space-y-4 py-1">
@@ -419,7 +391,6 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
                                                 </span>
                                             )}
                                         </div>
-                                        <TechId value={quickContact.did} kind="did" />
                                     </div>
                                 </div>
 
@@ -459,117 +430,69 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
                                     </AlertBanner>
                                 )}
 
-                                <SegmentedTabs<ShareTab>
-                                    tabs={shareTabs}
-                                    activeTab={activeTab}
-                                    onChange={setActiveTab}
-                                    fullWidth
-                                />
-
-                                {activeTab === 'qr' ? (
-                                    <div className="space-y-4" data-testid="share-qr-panel">
-                                        <div className="flex flex-col items-center justify-center p-6 bg-white border border-theme-subtle rounded-3xl shadow-xs">
-                                            <QrCodeDisplay
-                                                svg={quickContact.qrSvg}
-                                                value={quickContact.uri}
-                                                size={256}
-                                                includeMargin={false}
-                                                renderAs="inline"
-                                                qrTestId="quick-contact-qr-svg"
-                                                ariaLabel={t('contacts.shareProfileModalTitle', 'Mein Profil teilen')}
-                                                caption={t('contacts.quickContactScanHint', 'Mit der Human Money App scannen, um den Kontakt direkt ins Adressbuch aufzunehmen.')}
-                                            />
-                                        </div>
-
-                                        {quickContact.syncUrls.length > 0 && (
-                                            <div className="space-y-1 px-1">
-                                                <label className="flex items-start gap-2.5 text-xs text-theme-secondary cursor-pointer select-none">
-                                                    <input
-                                                        type="checkbox"
-                                                        data-testid="quick-contact-allow-open-token"
-                                                        checked={allowOpenToken}
-                                                        onChange={(e) => void handleToggleAllowOpenToken(e.target.checked)}
-                                                        className="mt-0.5 rounded accent-theme-primary h-4 w-4 shrink-0"
-                                                    />
-                                                    <span className="font-medium leading-snug">
-                                                        {t('transfer.requestPayment.allowQrOpenToken')}
-                                                    </span>
-                                                </label>
-                                                <p className="text-[11px] text-theme-light pl-6 leading-snug">
-                                                    {t('transfer.requestPayment.allowQrOpenTokenHint')}
-                                                </p>
-                                            </div>
-                                        )}
-
-                                        <CopyButton
-                                            value={quickContactCopyText}
-                                            variant="primary"
-                                            size="md"
-                                            label={t('contacts.quickContactCopyBtn', 'Kontaktlink kopieren')}
-                                            copiedLabel={t('common.copied', 'Kopiert!')}
-                                            className="w-full py-2.5"
-                                            data-testid="quick-contact-copy-button"
+                                <div className="space-y-4" data-testid="share-qr-panel">
+                                    <div className="flex flex-col items-center justify-center p-6 bg-white border border-theme-subtle rounded-3xl shadow-xs">
+                                        <QrCodeDisplay
+                                            svg={quickContact.qrSvg}
+                                            value={quickContact.uri}
+                                            size={256}
+                                            includeMargin={false}
+                                            renderAs="inline"
+                                            qrTestId="quick-contact-qr-svg"
+                                            ariaLabel={t('contacts.shareProfileModalTitle', 'Mein Profil teilen')}
+                                            caption={t('contacts.quickContactScanHint', 'Mit der Human Money App scannen, um den Kontakt direkt ins Adressbuch aufzunehmen.')}
                                         />
                                     </div>
-                                ) : !marketProfile?.published ? (
-                                    <div className="space-y-4" data-testid="share-card-panel">
-                                        <div className="p-5 bg-amber-50/70 border border-amber-200 rounded-2xl space-y-3 text-center">
-                                            <div className="w-10 h-10 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
-                                                <Globe size={20} />
-                                            </div>
-                                            <div className="space-y-1">
-                                                <p className="text-sm font-bold text-amber-900">
-                                                    {t('contacts.shareCardNotPublishedTitle', 'Deine Visitenkarte ist noch nicht veröffentlicht')}
-                                                </p>
-                                                <p className="text-xs text-amber-800/90 leading-relaxed">
-                                                    {t('contacts.shareCardNotPublishedHint', 'Erst wenn du deine Visitenkarte veröffentlichst, wird sie als signierte Datei (.hmcard) und Link zum Teilen vorbereitet.')}
-                                                </p>
-                                            </div>
-                                            <Button
-                                                type="button"
-                                                variant="primary"
-                                                size="sm"
-                                                onClick={handlePublishCard}
-                                                disabled={isPublishingCard || typeof marketService?.setCardPublished !== 'function'}
-                                                className="gap-1.5"
-                                                data-testid="publish-card-in-share-btn"
-                                            >
-                                                {isPublishingCard ? <Loader2 size={14} className="animate-spin" /> : <Globe size={14} />}
-                                                <span>{t('contacts.publishCardNowBtn', 'Visitenkarte jetzt veröffentlichen')}</span>
-                                            </Button>
-                                            {publishError && (
-                                                <div className="text-xs p-2.5 rounded-xl border bg-rose-50 text-rose-800 border-rose-200 text-left space-y-2">
-                                                    <p>{publishError}</p>
-                                                    {publishEmptyCard && onNavigate && (
-                                                        <Button
-                                                            type="button"
-                                                            variant="outline"
-                                                            size="xs"
-                                                            onClick={() => {
-                                                                onClose();
-                                                                onNavigate({ view: 'marketplace', initialTab: 'mine' });
-                                                            }}
-                                                            data-testid="quick-contact-edit-card-btn"
-                                                        >
-                                                            {t('marketplace.editProfileCardBtn', 'Visitenkarte bearbeiten')}
-                                                        </Button>
-                                                    )}
-                                                </div>
-                                            )}
+
+                                    {quickContact.syncUrls.length > 0 && (
+                                        <div className="space-y-1 px-1">
+                                            <label className="flex items-start gap-2.5 text-xs text-theme-secondary cursor-pointer select-none">
+                                                <input
+                                                    type="checkbox"
+                                                    data-testid="quick-contact-allow-open-token"
+                                                    checked={allowOpenToken}
+                                                    onChange={(e) => void handleToggleAllowOpenToken(e.target.checked)}
+                                                    className="mt-0.5 rounded accent-theme-primary h-4 w-4 shrink-0"
+                                                />
+                                                <span className="font-medium leading-snug">
+                                                    {t('transfer.requestPayment.allowQrOpenToken')}
+                                                </span>
+                                            </label>
+                                            <p className="text-[11px] text-theme-light pl-6 leading-snug">
+                                                {t('transfer.requestPayment.allowQrOpenTokenHint')}
+                                            </p>
                                         </div>
-                                    </div>
-                                ) : (
-                                    <ShareCardPanel
-                                        data-testid="share-card-panel"
-                                        fileWire={marketProfile.fileWire}
-                                        shareUri={marketProfile.shareUri}
-                                        qrSvg={marketProfile.qrSvg}
-                                        did={quickContact.did}
-                                        qrIsPartial={marketProfile.qrIsPartial}
-                                        qrSize={208}
-                                        resetKey={`${isOpen}-${activeTab}`}
+                                    )}
+
+                                    <CopyButton
+                                        value={quickContactCopyText}
+                                        variant="primary"
+                                        size="md"
+                                        label={t('contacts.quickContactCopyBtn', 'Kontaktlink kopieren')}
+                                        copiedLabel={t('common.copied', 'Kopiert!')}
+                                        className="w-full py-2.5"
+                                        data-testid="quick-contact-copy-button"
                                     />
-                                )}
+
+                                    {onNavigate && (
+                                        <div className="pt-0.5 text-center">
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    onClose();
+                                                    onNavigate({ view: 'marketplace', initialTab: 'mine' });
+                                                }}
+                                                data-testid="quick-contact-share-card-marketplace-link"
+                                                className="text-xs text-theme-light hover:text-theme-primary hover:underline transition-colors cursor-pointer"
+                                            >
+                                                {t(
+                                                    'contacts.shareCardOfflineMarketplaceLink',
+                                                    'Offline als Visitenkarte (.hmcard) teilen → Marktplatz'
+                                                )}
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
                             </div>
                         ) : null
                     ) : (
@@ -663,6 +586,15 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
                     )}
                 </div>
             </ModalShell>
+            <HelpModal
+                isOpen={isHelpOpen}
+                onClose={() => setIsHelpOpen(false)}
+                topic="wotNetwork"
+                onNavigateToHelpCenter={() => {
+                    setIsHelpOpen(false);
+                    onClose();
+                }}
+            />
         </>
     );
 };

@@ -309,4 +309,23 @@ describe('useContactResolver', () => {
             expect(nextMount.result.current.isKnownContact(bob.did)).toBe(true);
         });
     });
+
+    it('keeps hasLoaded false when fetching contacts fails so empty fallback is never mistaken for 0 contacts', async () => {
+        vi.mocked(contactService.getContacts).mockRejectedValueOnce(new Error('IPC failure'));
+
+        const { result } = renderHook(() => useContactResolver());
+
+        await waitFor(() => {
+            expect(result.current.isLoading).toBe(false);
+        });
+        expect(result.current.contacts).toEqual([]);
+        expect(result.current.hasLoaded).toBe(false);
+
+        vi.mocked(contactService.getContacts).mockResolvedValueOnce([]);
+        await act(async () => {
+            await result.current.refresh();
+        });
+        expect(result.current.contacts).toEqual([]);
+        expect(result.current.hasLoaded).toBe(true);
+    });
 });

@@ -217,6 +217,7 @@ export function useContactResolver() {
         () => initialSnapshot?.cardMap ?? EMPTY_CARD_MAP
     );
     const [isLoading, setIsLoading] = useState<boolean>(() => !initialSnapshot);
+    const [hasLoaded, setHasLoaded] = useState<boolean>(() => Boolean(initialSnapshot));
     const isMountedRef = useRef(true);
 
     const refresh = useCallback(async () => {
@@ -226,6 +227,7 @@ export function useContactResolver() {
                 setContacts(snapshot.contacts);
                 setContactMap(snapshot.contactMap);
                 setCardMap(snapshot.cardMap);
+                setHasLoaded(true);
             }
         } catch (error) {
             if (isMountedRef.current) {
@@ -250,10 +252,12 @@ export function useContactResolver() {
                 setContactMap(cachedSnapshot.contactMap);
                 setCardMap(cachedSnapshot.cardMap);
                 setIsLoading(false);
+                setHasLoaded(true);
             } else {
                 setContacts(EMPTY_CONTACTS);
                 setContactMap(EMPTY_CONTACT_MAP);
                 setCardMap(EMPTY_CARD_MAP);
+                setHasLoaded(false);
             }
         };
 
@@ -266,11 +270,13 @@ export function useContactResolver() {
             setContactMap(valid.contactMap);
             setCardMap(valid.cardMap);
             setIsLoading(false);
+            setHasLoaded(true);
         } else {
             if (stale) {
                 setContacts(stale.contacts);
                 setContactMap(stale.contactMap);
                 setCardMap(stale.cardMap);
+                setHasLoaded(true);
             }
             setIsLoading(!stale);
             const startResetEpoch = cacheResetEpoch;
@@ -281,6 +287,7 @@ export function useContactResolver() {
                     setContacts(latest.contacts);
                     setContactMap(latest.contactMap);
                     setCardMap(latest.cardMap);
+                    setHasLoaded(true);
                 })
                 .catch((error) => {
                     if (!active || startResetEpoch !== cacheResetEpoch) return;
@@ -354,5 +361,5 @@ export function useContactResolver() {
         [contactMap]
     );
 
-    return { resolveIdentity, isKnownContact, contacts, isLoading, refresh };
+    return { resolveIdentity, isKnownContact, contacts, isLoading, hasLoaded, refresh };
 }

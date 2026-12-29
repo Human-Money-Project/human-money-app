@@ -6559,6 +6559,16 @@
       "it": "ai-translated"
     }
   },
+  "contacts.headerFirstContactHint": {
+    "source_text": "Connect here — the start for payments, trust & offers.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "contacts.hideHandshakesBtn": {
     "source_text": "Hide",
     "status": {
@@ -6929,26 +6939,6 @@
       "it": "ai-translated"
     }
   },
-  "contacts.publishCardFailed": {
-    "source_text": "Failed to publish business card.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "contacts.publishCardNowBtn": {
-    "source_text": "Publish business card now",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "contacts.quickContactCopyBtn": {
     "source_text": "Copy contact link",
     "status": {
@@ -7162,18 +7152,8 @@
       "it": "ai-translated"
     }
   },
-  "contacts.shareCardNotPublishedHint": {
-    "source_text": "Only after you publish your business card is it prepared as a signed file and shareable link.",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "contacts.shareCardNotPublishedTitle": {
-    "source_text": "Your business card is not published yet",
+  "contacts.shareCardOfflineMarketplaceLink": {
+    "source_text": "Share offline as a business card (.hmcard) → Marketplace",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7193,7 +7173,7 @@
     }
   },
   "contacts.shareProfileModalDesc": {
-    "source_text": "Share your contact code in person via QR or pass on your business card.",
+    "source_text": "Connect via QR or link — this starts payments, trust, and offers.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -7212,18 +7192,8 @@
       "it": "ai-translated"
     }
   },
-  "contacts.shareTabCard": {
-    "source_text": "With my business card",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "contacts.shareTabQr": {
-    "source_text": "Name & contact only",
+  "contacts.shareWhyImportantBtn": {
+    "source_text": "Why does this matter?",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",

@@ -5,6 +5,7 @@ import { QrCode } from "lucide-react";
 import logo from "../../assets/logo.png";
 import { useNavigation } from "../../context/NavigationContext";
 import { useSession } from "../../context/SessionContext";
+import { useContactResolver } from "../../hooks/useContactResolver";
 import { OPEN_QUICK_CONTACT_EVENT } from "../../utils/syncEvents";
 import { StatusChip } from "./StatusChip";
 import { NotificationBell } from "./NotificationBell";
@@ -13,20 +14,45 @@ import { QuickContactModal } from "../profile/QuickContactModal";
 
 export { VIEW_TITLE_KEYS, resolveHeaderTitleKey };
 
-export const Header: React.FC = () => {
+const HEADER_FIRST_CONTACT_HINT_PREFIX = "humoco_header_first_contact_hint_dismissed_";
+
+const AuthenticatedHeader: React.FC = () => {
     const { t } = useTranslation();
     const { appState, navigate, setSidebarOpen } = useNavigation();
-    const { isAuthenticated } = useSession();
-    const isLoggedIn = isAuthenticated;
+    const { folderName, profileName } = useSession();
+    const { contacts, isLoading: contactsLoading, hasLoaded: contactsLoaded } = useContactResolver();
 
     const [isQuickModalOpen, setIsQuickModalOpen] = useState(false);
     const [quickModalMode, setQuickModalMode] = useState<"share" | "receive">("share");
 
-    useEffect(() => {
-        if (!isLoggedIn) {
-            setIsQuickModalOpen(false);
-            return;
+    const profileScope = folderName || profileName || "default";
+    const hintStorageKey = `${HEADER_FIRST_CONTACT_HINT_PREFIX}${profileScope}`;
+    const [isHintDismissed, setIsHintDismissed] = useState<boolean>(() => {
+        try {
+            return localStorage.getItem(hintStorageKey) === "true";
+        } catch {
+            return false;
         }
+    });
+
+    useEffect(() => {
+        try {
+            setIsHintDismissed(localStorage.getItem(hintStorageKey) === "true");
+        } catch {
+            setIsHintDismissed(false);
+        }
+    }, [hintStorageKey]);
+
+    const dismissHint = () => {
+        setIsHintDismissed(true);
+        try {
+            localStorage.setItem(hintStorageKey, "true");
+        } catch {
+            // ignore best-effort storage
+        }
+    };
+
+    useEffect(() => {
         const handleOpenQuick = (e: Event) => {
             const custom = e as CustomEvent<{ mode?: "share" | "receive" } | undefined>;
             setQuickModalMode(custom.detail?.mode === "receive" ? "receive" : "share");
@@ -36,13 +62,12 @@ export const Header: React.FC = () => {
         return () => {
             window.removeEventListener(OPEN_QUICK_CONTACT_EVENT, handleOpenQuick);
         };
-    }, [isLoggedIn]);
-
-    if (!INTERNAL_VIEWS.includes(appState.view) || !isLoggedIn) {
-        return null;
-    }
+    }, []);
 
     const titleKey = resolveHeaderTitleKey(appState);
+    const needsFirstContact = contactsLoaded && !contactsLoading && contacts.length === 0;
+    const showFirstContactHint =
+        appState.view === "logged_in" && needsFirstContact && !isHintDismissed && !isQuickModalOpen;
 
     return (
         <header className="relative shrink-0 z-30 flex min-h-16 pt-[env(safe-area-inset-top,0px)] items-center justify-between gap-2 border-b border-theme-subtle bg-white px-2.5 sm:px-4 md:px-6 shadow-xs">
@@ -64,16 +89,21 @@ export const Header: React.FC = () => {
                 </div>
             </div>
 
-            <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+            <div className="relative flex items-center gap-1.5 sm:gap-3 shrink-0">
                 <button
                     type="button"
                     onClick={() => {
+                        dismissHint();
                         setQuickModalMode("share");
                         setIsQuickModalOpen(true);
                     }}
                     data-testid="header-paste-link-btn"
                     title={t("common.shareAndScanTooltip", "Mein Profil teilen oder Link, Code & Datei empfangen")}
-                    className="inline-flex items-center justify-center gap-1.5 min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-full border border-theme-primary/35 bg-theme-primary/10 text-xs font-bold text-theme-primary hover:bg-theme-primary/15 hover:border-theme-primary/50 transition-colors cursor-pointer shadow-xs whitespace-nowrap"
+                    className={`inline-flex items-center justify-center gap-1.5 min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-full border text-xs font-bold transition-colors cursor-pointer shadow-xs whitespace-nowrap ${
+                        needsFirstContact
+                            ? "border-theme-primary bg-theme-primary text-white hover:bg-theme-primary/90 ring-2 ring-theme-primary/30"
+                            : "border-theme-primary/35 bg-theme-primary/10 text-theme-primary hover:bg-theme-primary/15 hover:border-theme-primary/50"
+                    }`}
                 >
                     <QrCode size={15} className="shrink-0" />
                     <span className="hidden sm:inline lg:hidden">{t("common.shareShortBtn", "Teilen")}</span>
@@ -81,6 +111,29 @@ export const Header: React.FC = () => {
                 </button>
                 <NotificationBell />
                 <StatusChip />
+
+                {showFirstContactHint && (
+                    <div
+                        role="status"
+                        data-testid="header-share-onboarding-hint"
+                        className="absolute right-0 top-full mt-2 z-40 w-64 sm:w-72 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-theme-primary/25 bg-white p-3 shadow-lg flex items-start gap-2.5"
+                    >
+                        <p className="text-xs leading-snug text-theme-secondary flex-1">
+                            {t(
+                                "contacts.headerFirstContactHint",
+                                "Hier verbindest du dich – Start für Zahlungen, Vertrauen & Angebote."
+                            )}
+                        </p>
+                        <button
+                            type="button"
+                            onClick={dismissHint}
+                            data-testid="header-share-onboarding-dismiss-btn"
+                            className="shrink-0 rounded-lg bg-theme-primary/10 px-2.5 py-1 text-[11px] font-bold text-theme-primary hover:bg-theme-primary/20 transition-colors cursor-pointer"
+                        >
+                            {t("common.ok", "OK")}
+                        </button>
+                    </div>
+                )}
             </div>
 
             <QuickContactModal
@@ -91,6 +144,17 @@ export const Header: React.FC = () => {
             />
         </header>
     );
+};
+
+export const Header: React.FC = () => {
+    const { appState } = useNavigation();
+    const { isAuthenticated } = useSession();
+
+    if (!INTERNAL_VIEWS.includes(appState.view) || !isAuthenticated) {
+        return null;
+    }
+
+    return <AuthenticatedHeader />;
 };
 
 export default Header;
