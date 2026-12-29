@@ -152,10 +152,8 @@ export function summarizeSyncResults(
         dashboardCount +
         newUnsupportedMessages;
     const hasUpdates =
-        importedCards > 0 ||
         newAds > 0 ||
         mktImportedWotLists > 0 ||
-        appliedTombstones > 0 ||
         incomingPostCount > 0;
     const hasMarketActivity =
         importedCards > 0 ||

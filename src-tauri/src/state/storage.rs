@@ -263,6 +263,10 @@ pub struct StoredSyncState {
     pub discovered_register_urls: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub public_sync_unreachable_since: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
+    pub ad_first_seen_at: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
+    pub unseen_ad_ids: std::collections::BTreeSet<String>,
 }
 
 pub const MAX_WOT_SELF_TOMBSTONES: usize = 500;
@@ -319,6 +323,61 @@ pub(crate) fn merge_btree_map_3way<K: Ord + Clone, V: Eq + Clone>(
                 }
             }
         }
+    }
+}
+
+fn merge_set_3way<C>(baseline: &C, working: &mut C, latest: &C)
+where
+    C: Extend<String> + Clone,
+    for<'a> &'a C: IntoIterator<Item = &'a String>,
+    C: SetOps,
+{
+    let all_items: std::collections::HashSet<String> = baseline
+        .into_iter()
+        .chain(working.into_iter())
+        .chain(latest.into_iter())
+        .cloned()
+        .collect();
+    for item in all_items {
+        let in_b = baseline.contains_str(&item);
+        let in_w = working.contains_str(&item);
+        if in_w == in_b {
+            if latest.contains_str(&item) {
+                working.insert_str(item);
+            } else {
+                working.remove_str(&item);
+            }
+        }
+    }
+}
+
+trait SetOps {
+    fn contains_str(&self, value: &str) -> bool;
+    fn insert_str(&mut self, value: String);
+    fn remove_str(&mut self, value: &str);
+}
+
+impl SetOps for std::collections::HashSet<String> {
+    fn contains_str(&self, value: &str) -> bool {
+        self.contains(value)
+    }
+    fn insert_str(&mut self, value: String) {
+        self.insert(value);
+    }
+    fn remove_str(&mut self, value: &str) {
+        self.remove(value);
+    }
+}
+
+impl SetOps for std::collections::BTreeSet<String> {
+    fn contains_str(&self, value: &str) -> bool {
+        self.contains(value)
+    }
+    fn insert_str(&mut self, value: String) {
+        self.insert(value);
+    }
+    fn remove_str(&mut self, value: &str) {
+        self.remove(value);
     }
 }
 
@@ -428,24 +487,21 @@ pub(crate) fn merge_sync_state_3way(
         &mut working.discovered_register_urls,
         &latest.discovered_register_urls,
     );
-    let all_blobs: std::collections::HashSet<String> = baseline
-        .uploaded_media_blobs
-        .iter()
-        .chain(working.uploaded_media_blobs.iter())
-        .chain(latest.uploaded_media_blobs.iter())
-        .cloned()
-        .collect();
-    for blob in all_blobs {
-        let in_b = baseline.uploaded_media_blobs.contains(&blob);
-        let in_w = working.uploaded_media_blobs.contains(&blob);
-        if in_w == in_b {
-            if latest.uploaded_media_blobs.contains(&blob) {
-                working.uploaded_media_blobs.insert(blob);
-            } else {
-                working.uploaded_media_blobs.remove(&blob);
-            }
-        }
-    }
+    merge_btree_map_3way(
+        &baseline.ad_first_seen_at,
+        &mut working.ad_first_seen_at,
+        &latest.ad_first_seen_at,
+    );
+    merge_set_3way(
+        &baseline.unseen_ad_ids,
+        &mut working.unseen_ad_ids,
+        &latest.unseen_ad_ids,
+    );
+    merge_set_3way(
+        &baseline.uploaded_media_blobs,
+        &mut working.uploaded_media_blobs,
+        &latest.uploaded_media_blobs,
+    );
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]

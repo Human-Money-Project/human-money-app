@@ -89,6 +89,7 @@ fn append_own_ads_and_sort_board(
             for entry in &stored.ads {
                 if entry.is_published_active(now) {
                     let days_left = entry.ad.expires_at.saturating_sub(now).div_ceil(86_400);
+                    let own_ts = entry.ad.renewed_at.unwrap_or(entry.ad.published_at);
                     board.push(FrontendBoardItem {
                         owner_did: canonical_own_did.to_string(),
                         owner_name: wallet_owner_name.to_string(),
@@ -97,17 +98,24 @@ fn append_own_ads_and_sort_board(
                         ad: entry.ad.clone(),
                         days_left,
                         is_own: true,
+                        first_seen_at: own_ts,
+                        is_new: false,
                     });
                 }
             }
         }
     }
 
-    // Sort combined board vector descending by renewed_at / published_at
+    // Sort by local first-seen time (preserving renewal bumps), tie-breaking by ad timestamp & id
     board.sort_by(|a, b| {
-        let time_a = a.ad.renewed_at.unwrap_or(a.ad.published_at);
-        let time_b = b.ad.renewed_at.unwrap_or(b.ad.published_at);
-        time_b.cmp(&time_a).then_with(|| a.ad.id.cmp(&b.ad.id))
+        let eff_a = a.first_seen_at.max(a.ad.renewed_at.unwrap_or(0));
+        let eff_b = b.first_seen_at.max(b.ad.renewed_at.unwrap_or(0));
+        let fallback_a = a.ad.renewed_at.unwrap_or(a.ad.published_at);
+        let fallback_b = b.ad.renewed_at.unwrap_or(b.ad.published_at);
+        eff_b
+            .cmp(&eff_a)
+            .then_with(|| fallback_b.cmp(&fallback_a))
+            .then_with(|| a.ad.id.cmp(&b.ad.id))
     });
 }
 
@@ -186,12 +194,7 @@ pub fn get_market_view_impl(
         .map(|k| crate::state::canonicalize_did(k).unwrap_or_else(|_| k.clone()))
         .collect();
 
-    let muted_set: std::collections::HashSet<String> = ui_prefs
-        .muted_market_dids
-        .iter()
-        .map(|d| crate::state::canonicalize_did(d).unwrap_or_else(|_| d.clone()))
-        .filter(|d| !d.is_empty())
-        .collect();
+    let muted_set = super::notices::build_muted_did_set(&ui_prefs);
 
     let (raw_persons, own_did, wallet_owner_name, trust_by_did) = service
         .with_wallet(|wallet| {
@@ -208,29 +211,14 @@ pub fn get_market_view_impl(
                 .collect();
 
             let classify = |did: &str| -> humoco_market::TrustTier {
-                use human_money_core::models::conflict::TrustStatus;
-                if matches!(wallet.check_reputation(did), TrustStatus::KnownOffender(_)) {
-                    return humoco_market::TrustTier::Hidden;
-                }
-
-                let can_did =
-                    crate::state::canonicalize_did(did).unwrap_or_else(|_| did.to_string());
-                if can_did != can_own && muted_set.contains(&can_did) {
-                    return humoco_market::TrustTier::Hidden;
-                }
-
-                if let Some(ref r) = reg {
-                    if r.own_contacts.get(&can_did).is_some_and(|c| c.level >= 1) {
-                        return humoco_market::TrustTier::Trusted;
-                    }
-                    if let Ok(eval) = r.evaluate_voucher(&can_did, &[], false, Some(now)) {
-                        if eval.score > 0.0 {
-                            return humoco_market::TrustTier::Trusted;
-                        }
-                    }
-                }
-
-                humoco_market::TrustTier::Unknown
+                super::notices::classify_market_did(
+                    wallet,
+                    reg.as_ref(),
+                    &muted_set,
+                    &can_own,
+                    did,
+                    now,
+                )
             };
 
             let persons =
@@ -268,6 +256,10 @@ pub fn get_market_view_impl(
         .filter(|bi| ui_prefs.market_show_unknown || bi.trust == humoco_market::TrustTier::Trusted)
         .map(|bi| {
             let mut item = FrontendBoardItem::from_board_item(bi, now);
+            if let Some(&first_seen) = sync_state.ad_first_seen_at.get(&item.ad.id) {
+                item.first_seen_at = first_seen;
+            }
+            item.is_new = sync_state.unseen_ad_ids.contains(&item.ad.id);
             let can_did = crate::state::canonicalize_did(&item.owner_did)
                 .unwrap_or_else(|_| item.owner_did.clone());
             item.wot_trust = trust_by_did.get(&can_did).cloned();
@@ -630,6 +622,7 @@ pub fn import_contact_card_impl(
 
     let mut store =
         load_store_or_default(&mut service, STORE_MARKET_CARDS, pw).map_err(FrontendError::from)?;
+    let before_ads = super::notices::collect_active_ads_by_did(&store, now);
     let mut address_book =
         load_store_or_default(&mut service, STORE_ADDRESS_BOOK, pw).map_err(FrontendError::from)?;
 
@@ -674,12 +667,39 @@ pub fn import_contact_card_impl(
                 }
             }
 
+            let mut next_sync_state: Option<crate::state::StoredSyncState> = None;
+            if ingest.card_store_changed {
+                let mut sync_state =
+                    load_store_or_default(&mut service, crate::state::STORE_MARKET_SYNC, pw)
+                        .map_err(FrontendError::from)?;
+                if ingest.is_tombstone {
+                    if super::notices::prune_stale_ad_seen_state(&store, &mut sync_state, now) {
+                        next_sync_state = Some(sync_state);
+                    }
+                } else {
+                    let reg = state.get_or_load_wot_register(&mut service, pw).ok();
+                    super::notices::record_newly_arrived_ads_with_service(
+                        &service,
+                        &before_ads,
+                        &store,
+                        &mut sync_state,
+                        reg.as_ref(),
+                        &ui_prefs,
+                        now,
+                    )?;
+                    next_sync_state = Some(sync_state);
+                }
+            }
+
             let mut batch = ProfileBatchCommit::new();
             if ingest.card_store_changed {
                 batch.card_store(store);
             }
             if ingest.address_book_changed {
                 batch.contacts(address_book);
+            }
+            if let Some(sync_state) = next_sync_state {
+                batch.sync_state(sync_state);
             }
             batch
                 .commit(state, &mut service, pw)

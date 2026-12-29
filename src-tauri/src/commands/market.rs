@@ -9,8 +9,9 @@ use crate::services::market_service::{
     clear_app_notices_impl, delete_ad_impl, export_forward_card_impl, get_ad_image_impl,
     get_app_notices_impl, get_known_card_names_impl, get_market_view_impl,
     get_my_market_profile_impl, import_contact_card_impl, mark_app_notices_read_impl,
-    renew_ad_impl, resolve_card_recipient_impl, save_my_market_profile_impl, set_ad_published_impl,
-    set_card_max_hops_impl, set_card_published_impl, upsert_ad_impl,
+    mark_market_ads_seen_impl, renew_ad_impl, resolve_card_recipient_impl,
+    save_my_market_profile_impl, set_ad_published_impl, set_card_max_hops_impl,
+    set_card_published_impl, upsert_ad_impl,
 };
 use crate::state::AppState;
 
@@ -163,4 +164,13 @@ pub fn clear_app_notices(
     state: State<'_, AppState>,
 ) -> Result<StoredAppNotices, FrontendError> {
     clear_app_notices_impl(password, &state)
+}
+
+#[tauri::command]
+pub async fn mark_market_ads_seen(
+    ad_ids: Vec<String>,
+    password: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), FrontendError> {
+    mark_market_ads_seen_impl(ad_ids, password, &state).await
 }

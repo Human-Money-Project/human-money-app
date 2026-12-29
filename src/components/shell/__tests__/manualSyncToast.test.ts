@@ -127,4 +127,16 @@ describe('runManualSyncChannelsWithFeedback', () => {
             variant: 'error',
         });
     });
+
+    it('shows up-to-date toast when market importedCards > 0 without visible newAds', async () => {
+        mockSyncMarketChannels.mockResolvedValue(
+            makeMarketResult({ importedCards: 1, appliedTombstones: 1, newAds: 0 }),
+        );
+        await runManualSyncChannelsWithFeedback(t);
+        expect(mockShowTransientSyncToast).toHaveBeenCalledTimes(1);
+        expect(mockShowTransientSyncToast).toHaveBeenCalledWith({
+            message: 'Alles aktuell – keine neuen Einträge.',
+            variant: 'info',
+        });
+    });
 });

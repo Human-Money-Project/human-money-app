@@ -351,16 +351,25 @@ pub async fn sync_market_channels_with_options(
             next_address_book = Some(ab);
         }
 
+        let mut before_active_ads: Option<
+            std::collections::HashMap<String, std::collections::HashSet<String>>,
+        > = None;
         if !decoded_card_bundles.is_empty() || !pruned_sent_log_ids.is_empty() {
             let mut fresh_store = load_store_or_default(service, STORE_MARKET_CARDS, pw)
                 .map_err(FrontendError::from)?;
             let mut store_dirty = false;
             if !decoded_card_bundles.is_empty() {
+                before_active_ads = Some(
+                    crate::services::market_service::collect_active_ads_by_did(
+                        &fresh_store,
+                        now_secs,
+                    ),
+                );
                 let ab_ref = next_address_book
                     .as_mut()
                     .expect("address book preloaded for card bundle commit");
                 for (read_url, bundle) in decoded_card_bundles {
-                    let (c_cnt, t_cnt, a_cnt) = card_sync::import_decrypted_card_bundle(
+                    let (c_cnt, t_cnt, _a_cnt) = card_sync::import_decrypted_card_bundle(
                         bundle,
                         &read_url,
                         now_secs,
@@ -373,7 +382,6 @@ pub async fn sync_market_channels_with_options(
                     );
                     imported_cards += c_cnt;
                     applied_tombstones += t_cnt;
-                    new_ads += a_cnt;
                 }
                 store_dirty = true;
             }
@@ -669,9 +677,29 @@ pub async fn sync_market_channels_with_options(
             }
         }
 
+        if let (Some(ref before_ads), Some(ref fresh_store)) =
+            (before_active_ads, &next_card_store)
+        {
+            let fallback_reg = if next_wot_reg.is_none() {
+                state.get_or_load_wot_register(service, pw).ok()
+            } else {
+                None
+            };
+            let reg_ref = next_wot_reg.as_ref().or(fallback_reg.as_ref());
+            new_ads = crate::services::market_service::record_newly_arrived_ads_with_service(
+                service,
+                before_ads,
+                fresh_store,
+                &mut sync_state,
+                reg_ref,
+                &ui_prefs,
+                now_secs,
+            )?;
+        }
+
         let any_poll_succeeded = sync_health_updates.iter().any(|(_, ok)| *ok);
         let mut market_notices = Vec::new();
-        if imported_cards > 0 || new_ads > 0 {
+        if new_ads > 0 {
             market_notices.push(FrontendAppNotice {
                 id: uuid::Uuid::new_v4().to_string(),
                 kind: "market".to_string(),
@@ -6861,5 +6889,159 @@ pub(crate) mod tests {
             server.members.lock().unwrap().contains(&carol_stealth),
             "Hop-2 Carol must be added to server members in the same sync round as WoT import"
         );
+    }
+
+    #[tokio::test]
+    async fn sync_market_notice_fires_only_on_visible_new_ads_not_profile_edits() {
+        let password = "TestPassword123!";
+        let (_dir, alice_state, bob_state, _server, _desc, _can_alice) =
+            setup_wave3_two_user_pair("notice_only_new_ads", password).await;
+
+        // 1. Initial sync: Bob receives Alice's card with 1 new ad -> notice created & ad marked unseen
+        let bob_first = sync_market_ok(&bob_state, false, password).await;
+        assert_eq!(bob_first.imported_cards, 1);
+        assert_eq!(bob_first.new_ads, 1);
+        let notices_first = crate::services::market_service::get_app_notices_impl(
+            Some(password.to_string()),
+            &bob_state,
+        )
+        .unwrap();
+        assert_eq!(
+            notices_first
+                .notices
+                .iter()
+                .filter(|n| n.kind == "market")
+                .count(),
+            1
+        );
+
+        crate::services::market_service::clear_app_notices_impl(
+            Some(password.to_string()),
+            &bob_state,
+        )
+        .unwrap();
+
+        // 2. Alice edits her profile only (same ad.id, higher card version v) -> silent update, 0 market notices
+        save_my_market_profile_impl(
+            FrontendSaveMyMarketProfileRequest {
+                profile: FrontendUserProfile {
+                    first_name: Some("Alice Updated".into()),
+                    ..Default::default()
+                },
+                visibility: CardFieldVisibility::default(),
+                skills: vec![],
+                max_hops: 2,
+                validity_years: 1,
+                allow_inquiries: true,
+                published: Some(true),
+            },
+            Some(password.to_string()),
+            &alice_state,
+        )
+        .unwrap();
+        let alice_up = sync_market_ok(&alice_state, true, password).await;
+        assert!(alice_up.uploaded_to >= 1);
+
+        let bob_edit = sync_market_ok(&bob_state, false, password).await;
+        assert_eq!(bob_edit.imported_cards, 1);
+        assert_eq!(bob_edit.new_ads, 0);
+        let notices_after_edit = crate::services::market_service::get_app_notices_impl(
+            Some(password.to_string()),
+            &bob_state,
+        )
+        .unwrap();
+        assert!(
+            !notices_after_edit
+                .notices
+                .iter()
+                .any(|n| n.kind == "market"),
+            "silent profile edit without new ads must not trigger a market notice"
+        );
+
+        // 3. Alice creates a genuinely new 2nd ad -> new_ads == 1 and market notice fires again
+        upsert_ad_impl(
+            FrontendAdInput {
+                id: None,
+                kind: humoco_market::AdKind::Offer,
+                category: Default::default(),
+                title: "Fresh Croissants".to_string(),
+                text: None,
+                pricing: None,
+                duration_days: 30,
+                allow_inquiries: true,
+                is_remote: false,
+                image_webp_data_uri: None,
+                extra_images: None,
+                event_at: None,
+                event_all_day: false,
+                event_location: None,
+                event_coordinates: None,
+                published: Some(true),
+            },
+            Some(password.to_string()),
+            &alice_state,
+        )
+        .unwrap();
+        let alice_up2 = sync_market_ok(&alice_state, true, password).await;
+        assert!(alice_up2.uploaded_to >= 1);
+
+        let bob_new_ad = sync_market_ok(&bob_state, false, password).await;
+        assert_eq!(bob_new_ad.new_ads, 1);
+        let notices_after_ad = crate::services::market_service::get_app_notices_impl(
+            Some(password.to_string()),
+            &bob_state,
+        )
+        .unwrap();
+        let mkt_notice = notices_after_ad
+            .notices
+            .iter()
+            .find(|n| n.kind == "market")
+            .expect("new ad must trigger a market notice");
+        assert_eq!(mkt_notice.new_ads, 1);
+    }
+
+    #[tokio::test]
+    async fn sync_market_hides_unknown_sender_ads_from_notice_when_show_unknown_false() {
+        let password = "TestPassword123!";
+        let (_dir, _alice_state, bob_state, _server, _desc, _can_alice) =
+            setup_wave3_two_user_pair("hide_unknown_ads_notice", password).await;
+
+        // Disable market_show_unknown and remove Alice from Bob's WoT trust register
+        {
+            let mut s = bob_state.service.lock().unwrap();
+            let mut prefs = bob_state
+                .get_or_load_ui_preferences(&mut s, Some(password))
+                .unwrap();
+            prefs.market_show_unknown = false;
+            bob_state
+                .save_ui_preferences(&mut s, prefs, Some(password))
+                .unwrap();
+            let bob_did = s.with_wallet(|w| w.get_user_id().to_string()).unwrap();
+            let empty_reg =
+                humoco_wot::TrustRegister::new(&bob_did, humoco_wot::WotPolicy::default()).unwrap();
+            bob_state
+                .save_wot_register(&mut s, &empty_reg, Some(password))
+                .unwrap();
+        }
+
+        let bob_res = sync_market_ok(&bob_state, false, password).await;
+        assert_eq!(bob_res.imported_cards, 1);
+        assert_eq!(
+            bob_res.new_ads, 0,
+            "hidden unknown-sender ads must not count as visible new_ads"
+        );
+        let notices = crate::services::market_service::get_app_notices_impl(
+            Some(password.to_string()),
+            &bob_state,
+        )
+        .unwrap();
+        assert!(!notices.notices.iter().any(|n| n.kind == "market"));
+
+        let sync_state: StoredSyncState = {
+            let mut s = bob_state.service.lock().unwrap();
+            load_store_or_default(&mut s, STORE_MARKET_SYNC, Some(password)).unwrap()
+        };
+        assert_eq!(sync_state.ad_first_seen_at.len(), 1);
+        assert!(sync_state.unseen_ad_ids.is_empty());
     }
 }

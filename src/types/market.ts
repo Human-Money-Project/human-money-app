@@ -143,6 +143,8 @@ export interface FrontendBoardItem {
     ad: Ad;
     daysLeft: number;
     isOwn?: boolean;
+    firstSeenAt?: number;
+    isNew?: boolean;
 }
 
 export type FrontendSkillOrigin = 'card' | 'voucher';

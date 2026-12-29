@@ -305,6 +305,8 @@ export function MarketplaceView({
                                 view.setEditingAd(found || ad);
                                 view.setIsCreateAdOpen(true);
                             }}
+                            onMarkAdSeen={view.handleMarkAdSeen}
+                            onMarkAllSeen={view.handleMarkAllSeen}
                         />
                     )}
 

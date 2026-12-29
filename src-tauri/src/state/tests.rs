@@ -4717,3 +4717,31 @@ fn test_evaluate_voucher_trust_direct_verified_human_and_priorities() {
     assert_eq!(bob_offender_dto.trust_percent, 0);
     assert!(!bob_offender_dto.is_direct_verified_human);
 }
+
+#[test]
+fn merge_sync_state_3way_preserves_concurrent_ad_first_seen_and_unseen_updates() {
+    let mut baseline = super::StoredSyncState::default();
+    baseline.ad_first_seen_at.insert("ad-base".into(), 100);
+    baseline.ad_first_seen_at.insert("ad-cleared".into(), 200);
+    baseline.unseen_ad_ids.insert("ad-base".into());
+    baseline.unseen_ad_ids.insert("ad-cleared".into());
+
+    let mut working = baseline.clone();
+    working.ad_first_seen_at.insert("ad-sync".into(), 300);
+    working.unseen_ad_ids.insert("ad-sync".into());
+
+    let mut latest = baseline.clone();
+    latest.unseen_ad_ids.remove("ad-cleared");
+    latest.ad_first_seen_at.insert("ad-peer".into(), 250);
+    latest.unseen_ad_ids.insert("ad-peer".into());
+
+    super::merge_sync_state_3way(&baseline, &mut working, &latest);
+
+    assert_eq!(working.ad_first_seen_at.get("ad-base"), Some(&100));
+    assert_eq!(working.ad_first_seen_at.get("ad-peer"), Some(&250));
+    assert_eq!(working.ad_first_seen_at.get("ad-sync"), Some(&300));
+    assert!(working.unseen_ad_ids.contains("ad-base"));
+    assert!(working.unseen_ad_ids.contains("ad-peer"));
+    assert!(working.unseen_ad_ids.contains("ad-sync"));
+    assert!(!working.unseen_ad_ids.contains("ad-cleared"));
+}

@@ -888,4 +888,38 @@ describe('BoardTab Component', () => {
     expect(screen.getByText('Stammtisch Süd')).toBeInTheDocument();
     expect(screen.queryByText('Workshop Konstanz')).not.toBeInTheDocument();
   });
+
+  it('renders new-ads summary bar with mark-all button and forwards per-ad seen clicks', () => {
+    const onMarkAdSeen = vi.fn();
+    const onMarkAllSeen = vi.fn();
+    const itemsWithNew: FrontendBoardItem[] = [
+      { ...mockItems[0], isNew: true },
+      { ...mockItems[1], isNew: false },
+    ];
+
+    render(
+      <BoardTab
+        items={itemsWithNew}
+        hasSyncService={true}
+        onCreateAd={vi.fn()}
+        onImportCard={vi.fn()}
+        onNavigateToSyncSettings={vi.fn()}
+        onMarkAdSeen={onMarkAdSeen}
+        onMarkAllSeen={onMarkAllSeen}
+      />
+    );
+
+    const bar = screen.getByTestId('board-new-ads-bar');
+    expect(bar).toHaveTextContent(/1 new ad|1 neues Inserat/);
+    expect(screen.getAllByTestId('ad-new-badge')).toHaveLength(1);
+
+    fireEvent.click(screen.getByTestId(`ad-card-${itemsWithNew[0].ad.id}`));
+    expect(onMarkAdSeen).toHaveBeenCalledWith(itemsWithNew[0].ad.id);
+
+    fireEvent.click(screen.getByTestId(`ad-card-${itemsWithNew[1].ad.id}`));
+    expect(onMarkAdSeen).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('board-mark-all-seen-btn'));
+    expect(onMarkAllSeen).toHaveBeenCalledTimes(1);
+  });
 });

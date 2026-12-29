@@ -41,6 +41,7 @@ export interface AdCardProps {
     daysLeft?: number;
     allowInquiries?: boolean;
     isOwn?: boolean;
+    isNew?: boolean;
     mediaAutoLoadMaxHops?: number;
     wifiOnly?: boolean;
     authorHops?: number;
@@ -48,6 +49,7 @@ export interface AdCardProps {
     distanceKm?: number | null;
     creatorBalance?: ResolvedCreatorBalance | null;
     onEditOwnAd?: (ad: Ad) => void;
+    onOpenDetail?: (ad: Ad) => void;
     onInquire?: (ad: Ad, ownerDid: string, ownerName: string) => void;
     onPay?: (ownerDid: string) => void;
     onOwnerClick?: (ownerDid: string, isOwn?: boolean) => void;
@@ -63,6 +65,7 @@ export const AdCard: React.FC<AdCardProps> = ({
     daysLeft,
     allowInquiries,
     isOwn,
+    isNew,
     mediaAutoLoadMaxHops = 2,
     wifiOnly = false,
     authorHops,
@@ -70,6 +73,7 @@ export const AdCard: React.FC<AdCardProps> = ({
     distanceKm,
     creatorBalance,
     onEditOwnAd,
+    onOpenDetail,
     onInquire,
     onPay,
     onOwnerClick,
@@ -147,10 +151,15 @@ export const AdCard: React.FC<AdCardProps> = ({
 
     const handleCloseDetail = useCallback(() => setIsDetailOpen(false), []);
 
+    const openDetail = useCallback(() => {
+        setIsDetailOpen(true);
+        onOpenDetail?.(ad);
+    }, [ad, onOpenDetail]);
+
     const handleCardKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
         if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            setIsDetailOpen(true);
+            openDetail();
         }
     };
 
@@ -160,7 +169,7 @@ export const AdCard: React.FC<AdCardProps> = ({
                 role="button"
                 tabIndex={0}
                 aria-haspopup="dialog"
-                onClick={() => setIsDetailOpen(true)}
+                onClick={openDetail}
                 onKeyDown={handleCardKeyDown}
                 className="p-3 rounded-2xl bg-white border border-theme-subtle hover:border-theme-primary/40 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-primary/40 transition-all duration-150 shadow-xs cursor-pointer flex flex-col justify-between gap-2.5 text-left"
                 data-testid={`ad-card-${ad.id}`}
@@ -189,6 +198,14 @@ export const AdCard: React.FC<AdCardProps> = ({
                                     data-testid="ad-own-badge"
                                 >
                                     {t('marketplace.myAdBadge', 'Mein Inserat')}
+                                </span>
+                            )}
+                            {isNew && (
+                                <span
+                                    className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-theme-primary text-white"
+                                    data-testid="ad-new-badge"
+                                >
+                                    {t('common.newBadge', 'Neu')}
                                 </span>
                             )}
                         </div>

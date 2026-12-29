@@ -4573,3 +4573,315 @@ async fn test_market_view_exposes_real_wot_trust_and_level0_verified_human() {
     assert_eq!(b_l1.trust_percent, 30);
     assert!(!b_l1.is_direct_verified_human);
 }
+
+fn make_test_board_ad(id: &str, title: &str, published_at: u64, now: u64) -> (humoco_market::CardItem, u8) {
+    (
+        humoco_market::CardItem::Ad(humoco_market::Ad {
+            id: id.to_string(),
+            kind: humoco_market::AdKind::Offer,
+            category: Default::default(),
+            title: title.to_string(),
+            text: None,
+            pricing: None,
+            published_at,
+            renewed_at: None,
+            expires_at: now + 86_400 * 30,
+            allow_inquiries: true,
+            is_remote: false,
+            image_token: None,
+            extra_image_tokens: Vec::new(),
+            event_at: None,
+            event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
+        }),
+        1u8,
+    )
+}
+
+fn seed_multi_hop_board_fixture(
+    test_name: &str,
+    password: &str,
+) -> (
+    TempDirGuard,
+    AppState,
+    u64,
+    String,
+    String,
+    String,
+    crate::state::StoredSyncState,
+) {
+    let dir = temp_test_dir(test_name);
+    let alice_state = create_test_state(setup_test_app(
+        &dir.path().join("alice"),
+        "Alice",
+        ALICE_PHRASE,
+        password,
+    ));
+    let (bob_did, bob_sk) = {
+        let s = setup_test_app(&dir.path().join("bob"), "Bob", BOB_PHRASE, password);
+        s.with_wallet_and_identity(|w, id| (w.get_user_id().to_string(), id.signing_key.clone()))
+            .unwrap()
+    };
+
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let ad_multihop_id = "aa11223344556677".to_string();
+    let ad_recent_id = "bb11223344556677".to_string();
+    let ad_legacy_id = "cc11223344556677".to_string();
+
+    let bob_card = humoco_market::sign_sd_card(
+        humoco_market::CardPayloadInput {
+            did: bob_did.clone(),
+            v: now,
+            valid_until: now + 86_400 * 60,
+            max_hops: 3,
+            ad_count: 3,
+            allow_inquiries: true,
+            drops: vec![],
+        },
+        vec![
+            make_test_board_ad(&ad_multihop_id, "Delayed Hop2 Bread", now - 5 * 86_400, now),
+            make_test_board_ad(&ad_recent_id, "Already Seen Jam", now - 2 * 86_400, now),
+            make_test_board_ad(&ad_legacy_id, "Legacy PreUpdate Honey", now - 10 * 86_400, now),
+        ],
+        &bob_sk,
+    )
+    .unwrap();
+    let bob_wire =
+        humoco_market::render_wire(&bob_card, 1, humoco_market::WireFilter::Full).unwrap();
+    let mut card_store = humoco_market::CardStore::default();
+    card_store.cards.insert(
+        bob_did,
+        humoco_market::StoredCard {
+            card: bob_card,
+            card_wire: bob_wire,
+            hops: 1,
+            received_at: now,
+        },
+    );
+
+    let mut sync_state = crate::state::StoredSyncState::default();
+    sync_state.ad_first_seen_at.insert(ad_multihop_id.clone(), now);
+    sync_state
+        .ad_first_seen_at
+        .insert(ad_recent_id.clone(), now - 2 * 86_400);
+    sync_state.unseen_ad_ids.insert(ad_multihop_id.clone());
+
+    {
+        let mut s = alice_state.service.lock().unwrap();
+        let mut prefs = alice_state
+            .get_or_load_ui_preferences(&mut s, Some(password))
+            .unwrap();
+        prefs.market_show_unknown = true;
+        alice_state
+            .save_ui_preferences(&mut s, prefs, Some(password))
+            .unwrap();
+        alice_state
+            .save_card_store(&mut s, &card_store, Some(password))
+            .unwrap();
+        alice_state
+            .save_sync_state(&mut s, &sync_state, Some(password))
+            .unwrap();
+    }
+
+    (
+        dir,
+        alice_state,
+        now,
+        ad_multihop_id,
+        ad_recent_id,
+        ad_legacy_id,
+        sync_state,
+    )
+}
+
+#[test]
+fn board_sorts_by_first_seen_at_over_older_multi_hop_ad_and_stays_readonly() {
+    let password = "TestPassword123!";
+    let (_dir, alice_state, now, ad_multihop_id, ad_recent_id, ad_legacy_id, sync_state) =
+        seed_multi_hop_board_fixture("board_first_seen_sort", password);
+
+    let snap = get_market_view_impl(Some(password.to_string()), &alice_state).unwrap();
+    let ids: Vec<&str> = snap.board.iter().map(|b| b.ad.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            ad_multihop_id.as_str(),
+            ad_recent_id.as_str(),
+            ad_legacy_id.as_str()
+        ],
+        "board must sort newly arrived multi-hop ad first, then previously seen, then legacy fallback"
+    );
+    assert!(snap.board[0].is_new);
+    assert_eq!(snap.board[0].first_seen_at, now);
+    assert!(!snap.board[1].is_new);
+    assert!(!snap.board[2].is_new);
+    assert_eq!(snap.board[2].first_seen_at, now - 10 * 86_400);
+
+    let persisted_sync: crate::state::StoredSyncState = {
+        let mut s = alice_state.service.lock().unwrap();
+        crate::state::load_store_or_default(&mut s, crate::state::STORE_MARKET_SYNC, Some(password))
+            .unwrap()
+    };
+    assert_eq!(
+        persisted_sync, sync_state,
+        "get_market_view_impl must remain strictly read-only on STORE_MARKET_SYNC"
+    );
+}
+
+#[tokio::test]
+async fn mark_market_ads_seen_clears_target_without_jump_and_prunes_stale() {
+    let password = "TestPassword123!";
+    let (_dir, alice_state, now, ad_multihop_id, ad_recent_id, ad_legacy_id, mut sync_state) =
+        seed_multi_hop_board_fixture("mark_ads_seen_prune", password);
+    sync_state
+        .ad_first_seen_at
+        .insert("deadbeefdeadbeef".to_string(), now - 99);
+    sync_state
+        .unseen_ad_ids
+        .insert("deadbeefdeadbeef".to_string());
+    {
+        let mut s = alice_state.service.lock().unwrap();
+        alice_state
+            .save_sync_state(&mut s, &sync_state, Some(password))
+            .unwrap();
+    }
+
+    mark_market_ads_seen_impl(
+        vec![ad_multihop_id.clone()],
+        Some(password.to_string()),
+        &alice_state,
+    )
+    .await
+    .unwrap();
+
+    let snap_after = get_market_view_impl(Some(password.to_string()), &alice_state).unwrap();
+    let ids_after: Vec<&str> = snap_after.board.iter().map(|b| b.ad.id.as_str()).collect();
+    assert_eq!(
+        ids_after,
+        vec![
+            ad_multihop_id.as_str(),
+            ad_recent_id.as_str(),
+            ad_legacy_id.as_str()
+        ],
+        "marking an ad seen must not cause it to jump position"
+    );
+    assert!(!snap_after.board[0].is_new);
+
+    let after_sync: crate::state::StoredSyncState = {
+        let mut s = alice_state.service.lock().unwrap();
+        crate::state::load_store_or_default(&mut s, crate::state::STORE_MARKET_SYNC, Some(password))
+            .unwrap()
+    };
+    assert!(!after_sync.unseen_ad_ids.contains(&ad_multihop_id));
+    assert!(!after_sync.unseen_ad_ids.contains("deadbeefdeadbeef"));
+    assert!(!after_sync.ad_first_seen_at.contains_key("deadbeefdeadbeef"));
+}
+
+#[tokio::test]
+async fn import_contact_card_records_first_seen_and_respects_show_unknown() {
+    let dir = temp_test_dir("import_card_first_seen");
+    let password = "TestPassword123!";
+    let alice_state = create_test_state(setup_test_app(
+        &dir.path().join("alice"),
+        "Alice",
+        ALICE_PHRASE,
+        password,
+    ));
+    let bob_state = create_test_state(setup_test_app(
+        &dir.path().join("bob"),
+        "Bob",
+        BOB_PHRASE,
+        password,
+    ));
+    let carol_state = create_test_state(setup_test_app(
+        &dir.path().join("carol"),
+        "Carol",
+        CHARLIE_PHRASE,
+        password,
+    ));
+
+    save_my_market_profile_impl(
+        FrontendSaveMyMarketProfileRequest {
+            profile: FrontendUserProfile {
+                first_name: Some("Alice".to_string()),
+                ..Default::default()
+            },
+            visibility: Default::default(),
+            skills: vec![],
+            max_hops: 2,
+            validity_years: 2,
+            allow_inquiries: true,
+            published: None,
+        },
+        Some(password.to_string()),
+        &alice_state,
+    )
+    .unwrap();
+    let alice_ad = upsert_ad_impl(
+        FrontendAdInput {
+            id: None,
+            kind: humoco_market::AdKind::Offer,
+            category: Default::default(),
+            title: "Imported Apples".to_string(),
+            text: None,
+            pricing: None,
+            duration_days: 30,
+            allow_inquiries: true,
+            is_remote: false,
+            image_webp_data_uri: None,
+            extra_images: None,
+            event_at: None,
+            event_all_day: false,
+            event_location: None,
+            event_coordinates: None,
+            published: Some(true),
+        },
+        Some(password.to_string()),
+        &alice_state,
+    )
+    .unwrap();
+    let alice_ad_id = alice_ad.ads[0].id.clone();
+    let alice_wire = set_card_published_impl(true, Some(password.to_string()), &alice_state)
+        .await
+        .unwrap()
+        .file_wire
+        .expect("alice wire");
+
+    // 1. Bob has market_show_unknown = true -> ad is marked unseen and is_new on board
+    {
+        let mut s = bob_state.service.lock().unwrap();
+        let mut prefs = bob_state
+            .get_or_load_ui_preferences(&mut s, Some(password))
+            .unwrap();
+        prefs.market_show_unknown = true;
+        bob_state
+            .save_ui_preferences(&mut s, prefs, Some(password))
+            .unwrap();
+    }
+    import_contact_card_impl(alice_wire.clone(), Some(password.to_string()), &bob_state).unwrap();
+    let bob_snap = get_market_view_impl(Some(password.to_string()), &bob_state).unwrap();
+    assert_eq!(bob_snap.board.len(), 1);
+    assert_eq!(bob_snap.board[0].ad.id, alice_ad_id);
+    assert!(bob_snap.board[0].is_new);
+
+    // 2. Carol has market_show_unknown = false and doesn't trust Alice -> arrival time recorded, NOT unseen
+    {
+        let mut s = carol_state.service.lock().unwrap();
+        let mut prefs = carol_state
+            .get_or_load_ui_preferences(&mut s, Some(password))
+            .unwrap();
+        prefs.market_show_unknown = false;
+        carol_state
+            .save_ui_preferences(&mut s, prefs, Some(password))
+            .unwrap();
+    }
+    import_contact_card_impl(alice_wire, Some(password.to_string()), &carol_state).unwrap();
+    let carol_sync: crate::state::StoredSyncState = {
+        let mut s = carol_state.service.lock().unwrap();
+        crate::state::load_store_or_default(&mut s, crate::state::STORE_MARKET_SYNC, Some(password))
+            .unwrap()
+    };
+    assert!(carol_sync.ad_first_seen_at.contains_key(&alice_ad_id));
+    assert!(!carol_sync.unseen_ad_ids.contains(&alice_ad_id));
+}

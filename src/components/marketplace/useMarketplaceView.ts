@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigation } from '../../context/NavigationContext';
 import { useSession } from '../../context/SessionContext';
 import { marketService } from '../../services/marketService';
+import { protectCommandOptions } from '../../services/commandPolicy';
 import { postService } from '../../services/postService';
 import { settingsService } from '../../services/settingsService';
 import { wotService } from '../../services/wotService';
@@ -77,7 +78,7 @@ export function useMarketplaceView({
 }: UseMarketplaceViewParams) {
     const { t } = useTranslation();
     const { navigate, goBack, appState, navigateToSettingsSection } = useNavigation();
-    const { protectAction } = useSession();
+    const { protectAction, hasCachedSession } = useSession();
     const handleBack = onBack || goBack;
 
     const [activeTab, setActiveTab] = useState<MarketplaceTab>(initialTab || 'board');
@@ -116,11 +117,171 @@ export function useMarketplaceView({
     const inboxSeqRef = useRef(0);
     const refreshSeqRef = useRef(0);
     const noticesSeqRef = useRef(0);
+    const displayedNewAdIdsRef = useRef<string[]>([]);
+    const boardSeenReadyRef = useRef(false);
+    const prevTabRef = useRef<MarketplaceTab>(activeTab);
+    const optimisticallyClearedSeqRef = useRef<Map<string, number>>(new Map());
+    const inFlightMarkSeenIdsRef = useRef<Set<string>>(new Set());
+    const markSeenSeqRef = useRef(0);
+    const hasCachedSessionRef = useRef(hasCachedSession);
+    hasCachedSessionRef.current = hasCachedSession;
+
+    displayedNewAdIdsRef.current = (snapshot?.board || [])
+        .filter((item) => item.isNew)
+        .map((item) => item.ad.id);
+
+    const applyOptimisticSeen = useCallback(
+        (snap: FrontendMarketSnapshot, seenSeqAtStart: number): FrontendMarketSnapshot => {
+            const cleared = optimisticallyClearedSeqRef.current;
+            if (cleared.size === 0) return snap;
+            const activeMask = new Set<string>();
+            for (const [id, clearedSeq] of cleared.entries()) {
+                if (inFlightMarkSeenIdsRef.current.has(id) || clearedSeq > seenSeqAtStart) {
+                    activeMask.add(id);
+                } else {
+                    cleared.delete(id);
+                }
+            }
+            if (activeMask.size === 0) return snap;
+            return {
+                ...snap,
+                board: snap.board.map((item) =>
+                    activeMask.has(item.ad.id) ? { ...item, isNew: false } : item,
+                ),
+            };
+        },
+        [],
+    );
+
+    const markAdsSeen = useCallback(
+        async (adIds: string[], interactive = true) => {
+            const uniqueIds = Array.from(new Set(adIds.filter(Boolean)));
+            if (uniqueIds.length === 0) return;
+            if (!interactive && hasCachedSessionRef.current !== true) return;
+            if (typeof marketService?.markMarketAdsSeen !== 'function') return;
+
+            const idSet = new Set(uniqueIds);
+            const mySeq = ++markSeenSeqRef.current;
+            for (const id of uniqueIds) {
+                optimisticallyClearedSeqRef.current.set(id, mySeq);
+                inFlightMarkSeenIdsRef.current.add(id);
+            }
+            displayedNewAdIdsRef.current = displayedNewAdIdsRef.current.filter(
+                (id) => !idSet.has(id),
+            );
+            setSnapshot((prev) =>
+                prev
+                    ? {
+                          ...prev,
+                          board: prev.board.map((item) =>
+                              idSet.has(item.ad.id) ? { ...item, isNew: false } : item,
+                          ),
+                      }
+                    : prev,
+            );
+            const rollback = () => {
+                for (const id of uniqueIds) {
+                    if (optimisticallyClearedSeqRef.current.get(id) === mySeq) {
+                        optimisticallyClearedSeqRef.current.delete(id);
+                    }
+                }
+                setSnapshot((prev) =>
+                    prev
+                        ? {
+                              ...prev,
+                              board: prev.board.map((item) =>
+                                  idSet.has(item.ad.id) ? { ...item, isNew: true } : item,
+                              ),
+                          }
+                        : prev,
+                );
+            };
+            try {
+                let persisted = false;
+                if (interactive) {
+                    await protectAction(async (pwd) => {
+                        await marketService.markMarketAdsSeen(uniqueIds, pwd || undefined);
+                        persisted = true;
+                    }, protectCommandOptions('mark_market_ads_seen'));
+                } else {
+                    await marketService.markMarketAdsSeen(uniqueIds);
+                    persisted = true;
+                }
+                if (persisted) {
+                    const commitSeq = ++markSeenSeqRef.current;
+                    for (const id of uniqueIds) {
+                        if (optimisticallyClearedSeqRef.current.get(id) === mySeq) {
+                            optimisticallyClearedSeqRef.current.set(id, commitSeq);
+                        }
+                    }
+                } else if (mountedRef.current) {
+                    rollback();
+                }
+            } catch (err) {
+                logger.debug('Failed to mark market ads seen: ' + stringifyError(err));
+                if (mountedRef.current) {
+                    rollback();
+                }
+            } finally {
+                for (const id of uniqueIds) {
+                    if ((optimisticallyClearedSeqRef.current.get(id) ?? 0) <= markSeenSeqRef.current) {
+                        inFlightMarkSeenIdsRef.current.delete(id);
+                    }
+                }
+            }
+        },
+        [protectAction],
+    );
+
+    const handleMarkAdSeen = useCallback(
+        (adId: string) => {
+            void markAdsSeen([adId], true);
+        },
+        [markAdsSeen],
+    );
+
+    const handleMarkAllSeen = useCallback(() => {
+        if (displayedNewAdIdsRef.current.length === 0) return;
+        void markAdsSeen([...displayedNewAdIdsRef.current], true);
+    }, [markAdsSeen]);
+
+    useEffect(() => {
+        if (prevTabRef.current === 'board' && activeTab !== 'board') {
+            if (boardSeenReadyRef.current && displayedNewAdIdsRef.current.length > 0) {
+                void markAdsSeen([...displayedNewAdIdsRef.current], false);
+            }
+            boardSeenReadyRef.current = false;
+        }
+        prevTabRef.current = activeTab;
+
+        const isShowingBoard = !isLoading && activeTab === 'board' && !selectedPersonDid;
+        if (!isShowingBoard || displayedNewAdIdsRef.current.length === 0) {
+            boardSeenReadyRef.current = false;
+            return;
+        }
+        if (boardSeenReadyRef.current) {
+            return;
+        }
+        const timer = window.setTimeout(() => {
+            boardSeenReadyRef.current = true;
+        }, 0);
+        return () => window.clearTimeout(timer);
+    }, [isLoading, activeTab, selectedPersonDid, snapshot, markAdsSeen]);
 
     useEffect(() => {
         mountedRef.current = true;
         return () => {
             mountedRef.current = false;
+            if (
+                hasCachedSessionRef.current === true &&
+                boardSeenReadyRef.current &&
+                displayedNewAdIdsRef.current.length > 0
+            ) {
+                const ids = [...displayedNewAdIdsRef.current];
+                if (typeof marketService?.markMarketAdsSeen === 'function') {
+                    void marketService.markMarketAdsSeen(ids).catch(() => {});
+                }
+            }
         };
     }, []);
 
@@ -189,6 +350,7 @@ export function useMarketplaceView({
     const refreshData = useCallback(
         async (isInitial = false) => {
             const seq = ++refreshSeqRef.current;
+            const seenSeqAtStart = markSeenSeqRef.current;
             if (isInitial) setIsLoading(true);
             setError(null);
             try {
@@ -200,7 +362,7 @@ export function useMarketplaceView({
                         : Promise.resolve(null),
                 ]);
                 if (!mountedRef.current || seq !== refreshSeqRef.current) return;
-                setSnapshot(snap);
+                setSnapshot(applyOptimisticSeen(snap, seenSeqAtStart));
                 setMyProfile(profile);
                 setWotSummary(wotSum ?? null);
                 await Promise.all([refreshInbox(), refreshSyncStatus()]);
@@ -214,7 +376,7 @@ export function useMarketplaceView({
                 }
             }
         },
-        [refreshInbox, refreshSyncStatus, t],
+        [applyOptimisticSeen, refreshInbox, refreshSyncStatus, t],
     );
 
     useEffect(() => {
@@ -463,7 +625,6 @@ export function useMarketplaceView({
             const mktRes = results[0].status === 'fulfilled' ? results[0].value : null;
             const postRes = results[1].status === 'fulfilled' ? results[1].value : null;
             const hasNewItems =
-                (mktRes?.importedCards ?? 0) > 0 ||
                 (mktRes?.newAds ?? 0) > 0 ||
                 (postRes?.importedPayments ?? 0) > 0 ||
                 (postRes?.newMessageThreads ?? 0) > 0 ||
@@ -649,5 +810,7 @@ export function useMarketplaceView({
         handleBoardPay,
         handleMutePerson,
         handleUnmutePerson,
+        handleMarkAdSeen,
+        handleMarkAllSeen,
     };
 }

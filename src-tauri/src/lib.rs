@@ -949,6 +949,7 @@ pub fn run() {
             get_app_notices,
             mark_app_notices_read,
             clear_app_notices,
+            mark_market_ads_seen,
             // Sync Services
             prepare_sync_setup,
             finalize_sync_setup,

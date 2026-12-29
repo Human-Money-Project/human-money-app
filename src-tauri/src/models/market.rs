@@ -328,6 +328,10 @@ pub struct FrontendBoardItem {
     pub ad: humoco_market::Ad,
     pub days_left: u64,
     pub is_own: bool,
+    #[serde(default)]
+    pub first_seen_at: u64,
+    #[serde(default)]
+    pub is_new: bool,
 }
 
 impl FrontendBoardItem {
@@ -337,6 +341,7 @@ impl FrontendBoardItem {
         } else {
             0
         };
+        let fallback_ts = bi.ad.renewed_at.unwrap_or(bi.ad.published_at);
         Self {
             owner_did: bi.owner_did,
             owner_name: bi.owner_name,
@@ -345,6 +350,8 @@ impl FrontendBoardItem {
             ad: bi.ad,
             days_left,
             is_own: false,
+            first_seen_at: fallback_ts,
+            is_new: false,
         }
     }
 }

@@ -979,4 +979,33 @@ describe('AdCard Component', () => {
     expect(screen.getByTestId('ad-detail-extra-image-unavailable-0')).toBeInTheDocument();
     expect(screen.queryByTestId('ad-detail-extra-image-btn-0')).not.toBeInTheDocument();
   });
+
+  it('renders Neu badge when isNew is true and calls onOpenDetail on click', () => {
+    const onOpenDetail = vi.fn();
+    const { rerender } = render(
+      <AdCard
+        ad={mockAdOffer}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice"
+        isNew={false}
+        onOpenDetail={onOpenDetail}
+      />
+    );
+    expect(screen.queryByTestId('ad-new-badge')).not.toBeInTheDocument();
+
+    rerender(
+      <AdCard
+        ad={mockAdOffer}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice"
+        isNew={true}
+        onOpenDetail={onOpenDetail}
+      />
+    );
+    expect(screen.getByTestId('ad-new-badge')).toHaveTextContent(/New|Neu/);
+
+    fireEvent.click(screen.getByTestId(`ad-card-${mockAdOffer.id}`));
+    expect(onOpenDetail).toHaveBeenCalledTimes(1);
+    expect(onOpenDetail).toHaveBeenCalledWith(mockAdOffer);
+  });
 });

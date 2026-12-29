@@ -1691,4 +1691,170 @@ describe('MarketplaceView Component', () => {
       expect(screen.getByTestId('page-header-more-actions')).not.toHaveAttribute('aria-busy');
     });
   });
+
+  it('marks new ads seen individually, via mark-all button, and on unmount, and treats importedCards without newAds as up to date', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation()!;
+    const seenCalls: string[][] = [];
+    const seenSet = new Set<string>();
+
+    (invoke as Mock).mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === 'get_market_view') {
+        return Promise.resolve({
+          ...mockSnapshot,
+          board: [
+            { ...mockBoardItems[0], isNew: !seenSet.has(mockBoardItems[0].ad.id) },
+            { ...mockBoardItems[1], isNew: !seenSet.has(mockBoardItems[1].ad.id) },
+          ],
+        });
+      }
+      if (cmd === 'mark_market_ads_seen') {
+        const payload = args as { adIds?: string[] } | undefined;
+        const ids = payload?.adIds ?? [];
+        ids.forEach((id) => seenSet.add(id));
+        seenCalls.push(ids);
+        return Promise.resolve();
+      }
+      if (cmd === 'sync_market_channels') {
+        return Promise.resolve({
+          status: 'completed',
+          uploadedTo: 0,
+          polledSyncs: 1,
+          decryptedSlots: 1,
+          importedCards: 1,
+          newAds: 0,
+          importedWotLists: 0,
+          errors: [],
+        });
+      }
+      if (cmd === 'sync_post_channels') {
+        return Promise.resolve({
+          uploadedTo: 0,
+          polledSyncs: 0,
+          importedPayments: 0,
+          importedReceipts: 0,
+          importedSignatures: 0,
+          newSignRequests: 0,
+          newWotHandshakes: 0,
+          newMessageThreads: 0,
+          newThreadMessages: 0,
+          errors: [],
+        });
+      }
+      return baseImpl(cmd, args);
+    });
+
+    const toasts: Array<{ message: string }> = [];
+    const onToast = (e: Event) => {
+      toasts.push((e as CustomEvent<{ message: string }>).detail);
+    };
+    window.addEventListener('humoco:transient-sync-toast', onToast);
+    try {
+      const { unmount } = render(<MarketplaceView />);
+
+      expect(await screen.findByTestId('board-new-ads-bar')).toHaveTextContent(/2 new ads|2 neue Inserate/);
+      expect(screen.getAllByTestId('ad-new-badge')).toHaveLength(2);
+
+      // 1. Clicking one new ad clears its badge immediately & persists only its ID
+      fireEvent.click(screen.getByTestId(`ad-card-${mockBoardItems[0].ad.id}`));
+      await waitFor(() => {
+        expect(seenCalls).toContainEqual([mockBoardItems[0].ad.id]);
+      });
+      expect(screen.getAllByTestId('ad-new-badge')).toHaveLength(1);
+      expect(screen.getByTestId('board-new-ads-bar')).toHaveTextContent(/1 new ad|1 neues Inserat/);
+
+      // 2. Manual sync with importedCards=1, newAds=0 shows honest up-to-date toast
+      toasts.length = 0;
+      fireEvent.click(screen.getByTestId('page-header-more-actions'));
+      fireEvent.click(screen.getByTestId('refresh-marketplace-button'));
+      await waitFor(() => {
+        expect(toasts.some((item) => /up to date|Alles aktuell/i.test(item.message))).toBe(true);
+      });
+
+      // 3. Unmounting after board readiness marks remaining visible new ad seen
+      unmount();
+      expect(seenCalls).toContainEqual([mockBoardItems[1].ad.id]);
+    } finally {
+      window.removeEventListener('humoco:transient-sync-toast', onToast);
+    }
+  });
+
+  it('rolls back optimistic badge clear when auth is cancelled, clears via mark-all button, and survives tab-switch race', async () => {
+    const baseImpl = (invoke as Mock).getMockImplementation()!;
+    const seenSet = new Set<string>();
+    let resolveMarkSeen: (() => void) | null = null;
+    let holdMarkSeen = false;
+
+    (invoke as Mock).mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === 'get_market_view') {
+        return Promise.resolve({
+          ...mockSnapshot,
+          board: [
+            { ...mockBoardItems[0], isNew: !seenSet.has(mockBoardItems[0].ad.id) },
+            { ...mockBoardItems[1], isNew: !seenSet.has(mockBoardItems[1].ad.id) },
+          ],
+        });
+      }
+      if (cmd === 'mark_market_ads_seen') {
+        const payload = args as { adIds?: string[] } | undefined;
+        const ids = payload?.adIds ?? [];
+        if (holdMarkSeen) {
+          return new Promise<void>((resolve) => {
+            resolveMarkSeen = () => {
+              ids.forEach((id) => seenSet.add(id));
+              resolve();
+            };
+          });
+        }
+        ids.forEach((id) => seenSet.add(id));
+        return Promise.resolve();
+      }
+      return baseImpl(cmd, args);
+    });
+
+    // 1. Cancelled protectAction rolls back badge back to Neu
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mockProtectAction.mockImplementationOnce(async () => undefined);
+      render(<MarketplaceView />);
+      expect(await screen.findByTestId('board-new-ads-bar')).toHaveTextContent(/2 new ads|2 neue Inserate/);
+      await act(async () => {
+        vi.advanceTimersByTime(10);
+      });
+
+      fireEvent.click(screen.getByTestId(`ad-card-${mockBoardItems[0].ad.id}`));
+      await waitFor(() => {
+        expect(screen.getAllByTestId('ad-new-badge')).toHaveLength(2);
+      });
+
+      // 2. Tab switch triggers seen persistence while concurrent refreshData must not restore stale isNew
+      holdMarkSeen = true;
+      fireEvent.click(screen.getByRole('tab', { name: /Menschen|People/i }));
+      emitAppEvent(APP_EVENTS.MARKET_CARD_UPDATED);
+      await waitFor(() => {
+        expect(resolveMarkSeen).not.toBeNull();
+      });
+      await act(async () => {
+        resolveMarkSeen!();
+      });
+      holdMarkSeen = false;
+
+      fireEvent.click(screen.getByRole('tab', { name: /Pinnwand|Board/i }));
+      await waitFor(() => {
+        expect(screen.queryByTestId('board-new-ads-bar')).not.toBeInTheDocument();
+      });
+
+      // 3. Re-seed one new ad and clear via mark-all button
+      seenSet.delete(mockBoardItems[0].ad.id);
+      emitAppEvent(APP_EVENTS.MARKET_CARD_UPDATED);
+      expect(await screen.findByTestId('board-new-ads-bar')).toHaveTextContent(/1 new ad|1 neues Inserat/);
+
+      fireEvent.click(screen.getByTestId('board-mark-all-seen-btn'));
+      await waitFor(() => {
+        expect(screen.queryByTestId('board-new-ads-bar')).not.toBeInTheDocument();
+        expect(seenSet.has(mockBoardItems[0].ad.id)).toBe(true);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

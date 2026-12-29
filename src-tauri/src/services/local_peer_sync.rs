@@ -360,6 +360,8 @@ pub fn apply_incoming_sync_items_impl(
 
     let mut card_store: CardStore =
         load_store_or_default(&mut service, STORE_MARKET_CARDS, pw).map_err(FrontendError::from)?;
+    let before_active_ads =
+        crate::services::market_service::collect_active_ads_by_did(&card_store, now_secs);
     let mut address_book: FrontendAddressBook =
         load_store_or_default(&mut service, STORE_ADDRESS_BOOK, pw).map_err(FrontendError::from)?;
     let mut reg = state
@@ -490,6 +492,22 @@ pub fn apply_incoming_sync_items_impl(
     }
 
     if card_store_changed || address_book_changed || wot_changed {
+        let mut next_sync_state: Option<crate::state::StoredSyncState> = None;
+        if card_store_changed {
+            let mut sync_state =
+                load_store_or_default(&mut service, crate::state::STORE_MARKET_SYNC, pw)
+                    .map_err(FrontendError::from)?;
+            crate::services::market_service::record_newly_arrived_ads_with_service(
+                &service,
+                &before_active_ads,
+                &card_store,
+                &mut sync_state,
+                Some(&reg),
+                &ui_prefs,
+                now_secs,
+            )?;
+            next_sync_state = Some(sync_state);
+        }
         let mut batch = ProfileBatchCommit::new();
         if card_store_changed {
             batch.card_store(card_store);
@@ -499,6 +517,9 @@ pub fn apply_incoming_sync_items_impl(
         }
         if wot_changed {
             batch.wot(reg);
+        }
+        if let Some(sync_state) = next_sync_state {
+            batch.sync_state(sync_state);
         }
         batch
             .commit(state, &mut service, pw)
@@ -1455,5 +1476,84 @@ mod tests {
             "known offender ingress must record warning, got: {:?}",
             offender_res.warnings
         );
+    }
+
+    #[tokio::test]
+    async fn local_peer_card_ingest_records_first_seen_and_unseen_for_visible_ads() {
+        let pw = "pw-local-sync-new-ads";
+        let alice_dir = temp_dir("first_seen_alice");
+        let bob_dir = temp_dir("first_seen_bob");
+        let (alice_state, alice_did) =
+            setup_unlocked_state(&alice_dir.0, "Alice", ALICE_PHRASE, pw);
+        let (bob_state, bob_did) = setup_unlocked_state(&bob_dir.0, "Bob", BOB_PHRASE, pw);
+        add_trusted_contact(&alice_state, &bob_did, "Bob", 2, pw);
+        add_trusted_contact(&bob_state, &alice_did, "Alice", 2, pw);
+
+        save_my_market_profile_impl(
+            FrontendSaveMyMarketProfileRequest {
+                profile: FrontendUserProfile {
+                    first_name: Some("Alice".to_string()),
+                    ..Default::default()
+                },
+                visibility: CardFieldVisibility::default(),
+                skills: vec![],
+                max_hops: 2,
+                validity_years: 2,
+                allow_inquiries: true,
+                published: Some(true),
+            },
+            Some(pw.to_string()),
+            &alice_state,
+        )
+        .unwrap();
+        let alice_ad = crate::services::market_service::upsert_ad_impl(
+            crate::models::FrontendAdInput {
+                id: None,
+                kind: humoco_market::AdKind::Offer,
+                category: Default::default(),
+                title: "Local Peer Bike".to_string(),
+                text: None,
+                pricing: None,
+                duration_days: 30,
+                allow_inquiries: true,
+                is_remote: false,
+                image_webp_data_uri: None,
+                extra_images: None,
+                event_at: None,
+                event_all_day: false,
+                event_location: None,
+                event_coordinates: None,
+                published: Some(true),
+            },
+            Some(pw.to_string()),
+            &alice_state,
+        )
+        .unwrap();
+        let alice_ad_id = alice_ad.ads[0].id.clone();
+        crate::services::market_service::set_card_published_impl(
+            true,
+            Some(pw.to_string()),
+            &alice_state,
+        )
+        .await
+        .unwrap();
+
+        let (items, seed) = build_sync_items_for_peer_impl(
+            &alice_state,
+            &bob_did,
+            &LocalPeerSyncOptionsDto::default(),
+            Some(pw),
+        )
+        .unwrap();
+        let res = apply_incoming_sync_items_impl(&bob_state, &alice_did, &items, seed, Some(pw))
+            .unwrap();
+        assert!(res.cards_imported >= 1);
+
+        let bob_sync: crate::state::StoredSyncState = {
+            let mut s = bob_state.authorize_and_lock(RequiredAccess::DailyPay, Some(pw)).unwrap();
+            load_store_or_default(&mut s, crate::state::STORE_MARKET_SYNC, Some(pw)).unwrap()
+        };
+        assert!(bob_sync.ad_first_seen_at.contains_key(&alice_ad_id));
+        assert!(bob_sync.unseen_ad_ids.contains(&alice_ad_id));
     }
 }

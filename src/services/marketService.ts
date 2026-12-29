@@ -387,6 +387,14 @@ export const marketService = {
         return res;
     },
 
+    markMarketAdsSeen: async (adIds: string[], password?: string): Promise<void> => {
+        if (adIds.length === 0) return;
+        await invoke<void>("mark_market_ads_seen", {
+            adIds,
+            ...(password ? { password } : {}),
+        });
+    },
+
     previewContactTrustChange: async (
         did: string,
         newLevel: number,

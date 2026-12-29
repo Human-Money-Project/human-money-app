@@ -1,7 +1,7 @@
 // src/components/marketplace/BoardTab.tsx
 import React, { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Search, Plus, Cloud, FileUp, RotateCcw, MapPin } from 'lucide-react';
+import { Search, Plus, Cloud, FileUp, RotateCcw, MapPin, Check } from 'lucide-react';
 import {
     AD_CATEGORIES,
     AD_CATEGORY_LABEL_KEYS,
@@ -42,6 +42,8 @@ export interface BoardTabProps {
     onPay?: (ownerDid: string) => void;
     onOwnerClick?: (ownerDid: string, isOwn?: boolean) => void;
     onEditOwnAd?: (ad: Ad) => void;
+    onMarkAdSeen?: (adId: string) => void;
+    onMarkAllSeen?: () => void;
     myPictureUrl?: string | null;
     mediaAutoLoadMaxHops?: number;
     wifiOnly?: boolean;
@@ -74,6 +76,8 @@ export const BoardTab: React.FC<BoardTabProps> = ({
     onPay,
     onOwnerClick,
     onEditOwnAd,
+    onMarkAdSeen,
+    onMarkAllSeen,
     myPictureUrl,
     mediaAutoLoadMaxHops = 2,
     wifiOnly = false,
@@ -211,6 +215,10 @@ export const BoardTab: React.FC<BoardTabProps> = ({
         ],
     );
 
+    const newAdsCount = useMemo(
+        () => items.filter((item) => item.isNew).length,
+        [items],
+    );
     const isBoardEmptyOverall = items.length === 0 && allPermanentOffers.length === 0;
     const hasPermanentSection = filteredPermanentOffers.length > 0;
     const hasAnyVisibleResult = filteredItems.length > 0 || hasPermanentSection;
@@ -378,6 +386,31 @@ export const BoardTab: React.FC<BoardTabProps> = ({
             {/* List or Empty States */}
             {hasAnyVisibleResult ? (
                 <div className="space-y-3 sm:space-y-4">
+                    {newAdsCount > 0 && (
+                        <div
+                            className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-theme-primary/5 border border-theme-primary/20"
+                            data-testid="board-new-ads-bar"
+                        >
+                            <span className="text-xs font-semibold text-theme-primary">
+                                {newAdsCount === 1
+                                    ? t('marketplace.newAdsCountSingle', '1 neues Inserat')
+                                    : t('marketplace.newAdsCountPlural', '{{count}} neue Inserate', {
+                                          count: newAdsCount,
+                                      })}
+                            </span>
+                            {onMarkAllSeen && (
+                                <button
+                                    type="button"
+                                    onClick={onMarkAllSeen}
+                                    data-testid="board-mark-all-seen-btn"
+                                    className="inline-flex items-center gap-1 text-xs font-bold text-theme-primary hover:underline cursor-pointer"
+                                >
+                                    <Check size={13} aria-hidden="true" />
+                                    <span>{t('marketplace.markAllSeenBtn', 'Alle als gesehen markieren')}</span>
+                                </button>
+                            )}
+                        </div>
+                    )}
                     {filteredItems.length > 0 ? (
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3">
                             {filteredItems.map((item) => {
@@ -401,6 +434,7 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                                         wotTrust={item.wotTrust ?? ownerPerson?.wotTrust}
                                         daysLeft={item.daysLeft}
                                         isOwn={item.isOwn}
+                                        isNew={item.isNew}
                                         allowInquiries={ownerPerson?.allowInquiries}
                                         ownerCity={ownerCity}
                                         distanceKm={distanceKm}
@@ -413,6 +447,7 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                                         wifiOnly={wifiOnly}
                                         creatorBalance={!item.isOwn ? getActiveBalanceForDid(targetOwnerDid) : null}
                                         onEditOwnAd={onEditOwnAd}
+                                        onOpenDetail={item.isNew && onMarkAdSeen ? () => onMarkAdSeen(item.ad.id) : undefined}
                                         onInquire={onInquire}
                                         onPay={onPay ? () => onPay(targetOwnerDid) : undefined}
                                         onOwnerClick={onOwnerClick}
