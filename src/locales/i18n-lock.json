@@ -31803,7 +31803,17 @@
       "it": "ai-translated"
     }
   },
-  "voucher.trustAdditionalPaths": {
+  "voucher.trustAdditionalPaths_one": {
+    "source_text": "(+{{count}} path)",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.trustAdditionalPaths_other": {
     "source_text": "(+{{count}} paths)",
     "status": {
       "de": "ai-translated",
@@ -31813,8 +31823,18 @@
       "it": "ai-translated"
     }
   },
-  "voucher.trustAdditionalPathsCount": {
-    "source_text": "+{{count}} additional independent path(s) available",
+  "voucher.trustAdditionalPathsCount_one": {
+    "source_text": "+{{count}} additional independent path available",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.trustAdditionalPathsCount_other": {
+    "source_text": "+{{count}} additional independent paths available",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",

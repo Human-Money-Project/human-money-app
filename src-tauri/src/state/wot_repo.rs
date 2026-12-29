@@ -247,7 +247,7 @@ impl AppState {
         let trust_percent = (score * 100.0).round().clamp(0.0, 100.0) as u8;
         let is_direct_verified_human = trust_percent == 0 && is_direct_level_0;
         let shortest_hops = eval.shortest_hops;
-        let additional_paths_count = eval.paths.len().saturating_sub(1);
+        let additional_paths_count = eval.independent_path_count.saturating_sub(1);
 
         let mut primary_bridge_did = None;
         let mut primary_bridge_name = None;

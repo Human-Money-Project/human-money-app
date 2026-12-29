@@ -4719,6 +4719,83 @@ fn test_evaluate_voucher_trust_direct_verified_human_and_priorities() {
 }
 
 #[test]
+fn evaluate_voucher_trust_maps_independent_path_count_saturating_sub_one() {
+    // Invariant: additional_paths_count must equal eval.independent_path_count.saturating_sub(1)
+    // (0 -> 0 unreachable/self, 1 -> 0 single direct path, 4 -> 3 full 4-clique instead of 15).
+    use ed25519_dalek::SigningKey;
+    use human_money_core::crypto::create_user_id;
+
+    let dir_guard = crate::services::fs_helpers::TempDirGuard(crate::test_support::temp_test_dir(
+        "trust_independent_path_count_dto",
+    ));
+    let pw = "TestPassword123!";
+    let svc = crate::test_support::setup_test_app(
+        &dir_guard.0.join("wallet"),
+        "Alice",
+        crate::test_support::ALICE_PHRASE,
+        pw,
+    );
+    let state = crate::test_support::create_test_state(svc);
+
+    let alice_did = {
+        let s = state.lock_service().unwrap();
+        super::canonicalize_did(&s.with_wallet(|w| w.get_user_id().to_string()).unwrap()).unwrap()
+    };
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+
+    let solo_did = create_user_id(&SigningKey::from_bytes(&[90u8; 32]).verifying_key()).unwrap();
+    let unknown_did = create_user_id(&SigningKey::from_bytes(&[91u8; 32]).verifying_key()).unwrap();
+    let peer_keys: Vec<(SigningKey, String)> = [92u8, 93, 94, 95]
+        .into_iter()
+        .map(|seed| {
+            let sk = SigningKey::from_bytes(&[seed; 32]);
+            let did = create_user_id(&sk.verifying_key()).unwrap();
+            (sk, did)
+        })
+        .collect();
+
+    let mut reg =
+        humoco_wot::TrustRegister::new(&alice_did, humoco_wot::WotPolicy::default()).unwrap();
+    reg.set_contact_trust(&solo_did, 3, 2, now).unwrap();
+    for (_, did) in &peer_keys {
+        reg.set_contact_trust(did, 2, 2, now).unwrap();
+    }
+    for (sk, own_did) in &peer_keys {
+        let signer = humoco_wot::Ed25519WotSigner::new(sk.clone()).unwrap();
+        let entries: Vec<(String, u8, u8)> = peer_keys
+            .iter()
+            .filter(|(_, other)| other != own_did)
+            .map(|(_, other)| (other.clone(), 1, 2))
+            .collect();
+        let (_, list) = humoco_wot::create_and_sign_sd_jwt(&signer, 1, now, 2, &entries).unwrap();
+        reg.raw_list_store.insert(own_did.clone(), list);
+    }
+
+    let mut s = state.lock_service().unwrap();
+    state.save_wot_register(&mut s, &reg, Some(pw)).unwrap();
+
+    // 0 -> 0 (unreachable)
+    let dto_unreachable = s
+        .with_wallet(|w| state.evaluate_voucher_trust_internal(w, &unknown_did, &[]))
+        .unwrap();
+    assert_eq!(dto_unreachable.additional_paths_count, 0);
+
+    // 1 -> 0 (single direct contact)
+    let dto_solo = s
+        .with_wallet(|w| state.evaluate_voucher_trust_internal(w, &solo_did, &[]))
+        .unwrap();
+    assert_eq!(dto_solo.trust_percent, 85);
+    assert_eq!(dto_solo.additional_paths_count, 0);
+
+    // 4 -> 3 (full 4-clique: 16 candidate paths collapse to 4 independent -> +3)
+    let dto_robin = s
+        .with_wallet(|w| state.evaluate_voucher_trust_internal(w, &peer_keys[3].1, &[]))
+        .unwrap();
+    assert_eq!(dto_robin.trust_percent, 81);
+    assert_eq!(dto_robin.additional_paths_count, 3);
+}
+
+#[test]
 fn merge_sync_state_3way_preserves_concurrent_ad_first_seen_and_unseen_updates() {
     let mut baseline = super::StoredSyncState::default();
     baseline.ad_first_seen_at.insert("ad-base".into(), 100);
