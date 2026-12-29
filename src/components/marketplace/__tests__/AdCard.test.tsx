@@ -101,12 +101,13 @@ describe('AdCard Component', () => {
     );
 
     // Compact card does not render inline action buttons
-    expect(screen.queryByRole('button', { name: /^Anfragen$|^Inquire$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Nachricht senden$|^Send message$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Gutschein senden|Send voucher/i })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('ad-card-ad-1'));
     const dialog = screen.getByRole('dialog');
-    const inquireBtn = within(dialog).getByRole('button', { name: /Anfragen|Inquire/i });
+    const inquireBtn = within(dialog).getByRole('button', { name: /Nachricht senden|Send message/i });
+    expect(inquireBtn).toHaveClass('bg-transparent');
     fireEvent.click(inquireBtn);
     expect(onInquire).toHaveBeenCalledWith(mockAdOffer, 'did:key:z6MkuAlice', 'Alice Imkerei');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -216,7 +217,7 @@ describe('AdCard Component', () => {
 
     fireEvent.click(screen.getByTestId('ad-card-ad-1'));
     const dialog = screen.getByRole('dialog');
-    expect(within(dialog).queryByRole('button', { name: /Anfragen|Inquire/i })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: /Nachricht senden|Send message/i })).not.toBeInTheDocument();
     expect(within(dialog).queryByRole('button', { name: /Gutschein senden|Send voucher/i })).not.toBeInTheDocument();
 
     const editBtn = within(dialog).getByTestId('ad-edit-own-btn');
@@ -225,10 +226,12 @@ describe('AdCard Component', () => {
     expect(onEditOwnAd).toHaveBeenCalledWith(mockAdOffer);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
-    // Reopen modal and click owner button -> passes isOwn = true
+    // Reopen modal and click owner button -> labeled "Meins"/"Mine" and passes isOwn = true
     fireEvent.click(screen.getByTestId('ad-card-ad-1'));
     const reopenedDialog = screen.getByRole('dialog');
     const ownerBtn = within(reopenedDialog).getByTestId('ad-detail-owner-btn');
+    expect(ownerBtn).toHaveTextContent(/Meins|Mine/i);
+    expect(ownerBtn).toHaveAttribute('title', expect.stringMatching(/^(Meins|Mine)$/i));
     fireEvent.click(ownerBtn);
     expect(onOwnerClick).toHaveBeenCalledWith('did:key:z6MkuAlice', true);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -441,11 +444,56 @@ describe('AdCard Component', () => {
 
     fireEvent.click(screen.getByTestId('ad-card-ad-1'));
     const dialog = screen.getByRole('dialog');
-    expect(within(dialog).queryByRole('button', { name: /Anfragen|Inquire/i })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: /Nachricht senden|Send message/i })).not.toBeInTheDocument();
     expect(within(dialog).getByTestId('ad-detail-inquiries-disabled-notice')).toBeInTheDocument();
     const payBtn = within(dialog).getByRole('button', { name: /Gutschein senden|Send voucher/i });
     fireEvent.click(payBtn);
     expect(onPay).toHaveBeenCalledWith('did:key:z6MkuAlice');
+  });
+
+  it('hides send voucher button and promotes send message to primary on request ads', () => {
+    const onInquire = vi.fn();
+    const onPay = vi.fn();
+
+    render(
+      <AdCard
+        ad={mockAdRequest}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice Imkerei"
+        allowInquiries={true}
+        onInquire={onInquire}
+        onPay={onPay}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('ad-card-ad-2'));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).queryByRole('button', { name: /Gutschein senden|Send voucher/i })).not.toBeInTheDocument();
+    const msgBtn = within(dialog).getByRole('button', { name: /Nachricht senden|Send message/i });
+    expect(msgBtn).toHaveClass('bg-gradient-to-r', 'text-white');
+    fireEvent.click(msgBtn);
+    expect(onInquire).toHaveBeenCalledWith(mockAdRequest, 'did:key:z6MkuAlice', 'Alice Imkerei');
+    expect(onPay).not.toHaveBeenCalled();
+  });
+
+  it('shows close button and disabled notice on request ads when inquiries are disabled', () => {
+    render(
+      <AdCard
+        ad={{ ...mockAdRequest, allowInquiries: false }}
+        ownerDid="did:key:z6MkuAlice"
+        ownerName="Alice Imkerei"
+        allowInquiries={false}
+        onInquire={vi.fn()}
+        onPay={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('ad-card-ad-2'));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).queryByRole('button', { name: /Nachricht senden|Send message/i })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: /Gutschein senden|Send voucher/i })).not.toBeInTheDocument();
+    expect(within(dialog).getByTestId('ad-detail-inquiries-disabled-notice')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^Schließen$|^Close$/i })).toBeInTheDocument();
   });
 
   it('omits inquiries-disabled notice in detail modal when ad allows inquiries', () => {
@@ -461,7 +509,7 @@ describe('AdCard Component', () => {
 
     fireEvent.click(screen.getByTestId('ad-card-ad-1'));
     const dialog = screen.getByRole('dialog');
-    expect(within(dialog).getByRole('button', { name: /Anfragen|Inquire/i })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Nachricht senden|Send message/i })).toBeInTheDocument();
     expect(within(dialog).queryByTestId('ad-detail-inquiries-disabled-notice')).not.toBeInTheDocument();
   });
 

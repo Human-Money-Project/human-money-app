@@ -958,7 +958,7 @@ describe('MarketplaceView Component', () => {
     // Reopen Alice card detail modal -> Inquire opens MarketPersonView with compose modal for her ad
     fireEvent.click(screen.getByTestId('ad-card-ad-alice-1'));
     const inquireDialog = screen.getByRole('dialog');
-    fireEvent.click(within(inquireDialog).getByRole('button', { name: /^Anfragen$|^Inquire$/i }));
+    fireEvent.click(within(inquireDialog).getByRole('button', { name: /^Nachricht senden$|^Send message$/i }));
     expect(await screen.findByTestId('compose-context-label')).toHaveTextContent(
       /Bio Honey 500g/,
     );

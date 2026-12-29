@@ -586,7 +586,7 @@ describe('MarketPersonView Component', () => {
     expect(detailDialog).toHaveTextContent('2 Ster trockenes Holz');
 
     fireEvent.click(
-      within(detailDialog).getByRole('button', { name: /^Anfragen$|^Inquire$/i }),
+      within(detailDialog).getByRole('button', { name: /^Nachricht senden$|^Send message$/i }),
     );
 
     await waitFor(() => {

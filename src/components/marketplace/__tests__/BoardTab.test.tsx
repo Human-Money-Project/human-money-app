@@ -629,7 +629,7 @@ describe('BoardTab Component', () => {
     // Reopen Far Alice ad detail modal for Inquire
     fireEvent.click(screen.getByTestId('ad-card-ad-hop3-img'));
     const inquireDialog = screen.getByRole('dialog');
-    fireEvent.click(within(inquireDialog).getByRole('button', { name: /^Anfragen$|^Inquire$/i }));
+    fireEvent.click(within(inquireDialog).getByRole('button', { name: /^Nachricht senden$|^Send message$/i }));
     expect(onInquire).toHaveBeenCalledWith(itemsWithFarAndOwn[0].ad, targetDid, 'Far Alice');
 
     // Reopen Far Alice ad detail modal for Owner click

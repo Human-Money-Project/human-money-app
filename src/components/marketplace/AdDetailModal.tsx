@@ -202,7 +202,7 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
 
     const inquiriesDisabled = !isOwn && !(ad.allowInquiries ?? allowInquiries ?? true);
     const showInquireBtn = Boolean(!isOwn && !inquiriesDisabled && onInquire);
-    const showPayBtn = Boolean(!isOwn && onPay);
+    const showPayBtn = Boolean(!isOwn && ad.kind !== 'request' && onPay);
     const showEditBtn = Boolean(isOwn && onEditOwnAd);
 
     const expiryDateString = new Date(ad.expiresAt * 1000).toLocaleDateString();
@@ -237,7 +237,7 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-theme-primary self-start sm:self-auto shrink-0">
                     <span>
                         {isOwn
-                            ? t('marketplace.myOfferBtn', 'Mein Angebot')
+                            ? t('marketplace.tabMine', 'Meins')
                             : t('marketplace.viewPersonCard', 'Visitenkarte ansehen')}
                     </span>
                     <ArrowRight size={13} className="shrink-0" />
@@ -336,7 +336,7 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                             {showInquireBtn && onInquire && (
                                 <Button
                                     size="sm"
-                                    variant="outline"
+                                    variant={showPayBtn ? 'outline' : 'primary'}
                                     onClick={() => {
                                         onClose();
                                         onInquire(ad, ownerDid, displayName);
@@ -344,7 +344,7 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                                     className="w-full sm:w-auto justify-center flex items-center gap-1.5"
                                 >
                                     <MessageSquare size={14} className="shrink-0" />
-                                    <span>{t('marketplace.inquireBtn', 'Anfragen')}</span>
+                                    <span>{t('messages.writeMessageBtn', 'Nachricht senden')}</span>
                                 </Button>
                             )}
                             {showPayBtn && onPay && (
@@ -549,7 +549,7 @@ export const AdDetailModal: React.FC<AdDetailModalProps> = ({
                             }}
                             data-testid="ad-detail-owner-btn"
                             className="w-full p-2.5 -mx-2.5 rounded-xl hover:bg-bg-app transition-colors group cursor-pointer"
-                            title={isOwn ? t('marketplace.myOfferBtn', 'Mein Angebot') : t('marketplace.viewPersonCard', 'Visitenkarte ansehen')}
+                            title={isOwn ? t('marketplace.tabMine', 'Meins') : t('marketplace.viewPersonCard', 'Visitenkarte ansehen')}
                         >
                             {ownerContent}
                         </button>
