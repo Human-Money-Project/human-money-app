@@ -21,6 +21,38 @@ import { translateError, stringifyError } from '../../utils/errorHelper';
 import type { DirectionFilter, PeriodFilter } from './HistoryFilterBar';
 import type { AppConfigDto, TransactionRecord, WalletEvent } from '../../types';
 
+export function subtractCalendarMonths(reference: Date, months: number): Date {
+    const monthStart = new Date(reference.getFullYear(), reference.getMonth() - months, 1, 0, 0, 0, 0);
+    const lastDayOfTargetMonth = new Date(
+        monthStart.getFullYear(),
+        monthStart.getMonth() + 1,
+        0,
+    ).getDate();
+    const clampedDay = Math.min(reference.getDate(), lastDayOfTargetMonth);
+    return new Date(monthStart.getFullYear(), monthStart.getMonth(), clampedDay, 0, 0, 0, 0);
+}
+
+export function parseLocalDateBoundary(value: string, boundary: 'start' | 'end'): Date | null {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+    if (!match) return null;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const date =
+        boundary === 'start'
+            ? new Date(year, month - 1, day, 0, 0, 0, 0)
+            : new Date(year, month - 1, day, 23, 59, 59, 999);
+    if (
+        date.getFullYear() !== year ||
+        date.getMonth() !== month - 1 ||
+        date.getDate() !== day
+    ) {
+        return null;
+    }
+    return date;
+}
+
 export type TransactionHistoryTab = 'payments' | 'events';
 
 export const EVENT_PAGE_SIZE = 100;
@@ -120,6 +152,8 @@ export function useTransactionHistory(
     const [directionFilter, setDirectionFilter] = useState<DirectionFilter>('all');
     const [currencyFilter, setCurrencyFilter] = useState<string>('all');
     const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('all');
+    const [customFrom, setCustomFrom] = useState<string>('');
+    const [customTo, setCustomTo] = useState<string>('');
     const [exportSuccessMsg, setExportSuccessMsg] = useState<string | null>(null);
     const [exportErrorMsg, setExportErrorMsg] = useState<string | null>(null);
     const [contactModalData, setContactModalData] = useState<{ did: string; name?: string } | null>(
@@ -236,19 +270,64 @@ export function useTransactionHistory(
         return Array.from(set).sort();
     }, [history]);
 
+    const { customFromDate, customToDate, isInvalidDateRange } = useMemo(() => {
+        if (periodFilter !== 'custom') {
+            return { customFromDate: null, customToDate: null, isInvalidDateRange: false };
+        }
+        const fromDate = parseLocalDateBoundary(customFrom, 'start');
+        const toDate = parseLocalDateBoundary(customTo, 'end');
+        return {
+            customFromDate: fromDate,
+            customToDate: toDate,
+            isInvalidDateRange:
+                fromDate !== null && toDate !== null && fromDate.getTime() > toDate.getTime(),
+        };
+    }, [periodFilter, customFrom, customTo]);
+
     const filteredHistory = useMemo(() => {
+        if (isInvalidDateRange) return [];
+
         const now = new Date();
-        const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+        const thirtyDaysAgo = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate() - 30,
+            0,
+            0,
+            0,
+            0,
+        );
+        const threeMonthsAgo = subtractCalendarMonths(now, 3);
+        const sixMonthsAgo = subtractCalendarMonths(now, 6);
         const currentYear = now.getFullYear();
         const query = searchQuery.trim().toLowerCase();
 
         return history.filter((record) => {
             if (directionFilter !== 'all' && record.direction !== directionFilter) return false;
 
-            if (periodFilter === 'last30Days') {
-                if (new Date(record.timestamp) < thirtyDaysAgo) return false;
-            } else if (periodFilter === 'thisYear') {
-                if (new Date(record.timestamp).getFullYear() !== currentYear) return false;
+            if (periodFilter !== 'all') {
+                const recordDate = new Date(record.timestamp);
+                const recordTime = recordDate.getTime();
+                const hasCustomBound = customFromDate !== null || customToDate !== null;
+                if ((periodFilter !== 'custom' || hasCustomBound) && Number.isNaN(recordTime)) {
+                    return false;
+                }
+                if (periodFilter === 'last30Days') {
+                    if (recordTime < thirtyDaysAgo.getTime()) return false;
+                } else if (periodFilter === 'last3Months') {
+                    if (recordTime < threeMonthsAgo.getTime()) return false;
+                } else if (periodFilter === 'last6Months') {
+                    if (recordTime < sixMonthsAgo.getTime()) return false;
+                } else if (periodFilter === 'thisYear') {
+                    if (recordDate.getFullYear() !== currentYear) return false;
+                } else if (periodFilter === 'custom') {
+                    if (customFromDate !== null && recordTime < customFromDate.getTime()) {
+                        return false;
+                    }
+                    if (customToDate !== null && recordTime > customToDate.getTime()) {
+                        return false;
+                    }
+                }
             }
 
             if (currencyFilter !== 'all') {
@@ -294,7 +373,18 @@ export function useTransactionHistory(
 
             return true;
         });
-    }, [history, directionFilter, periodFilter, currencyFilter, searchQuery, resolveIdentity, formatUnit]);
+    }, [
+        history,
+        directionFilter,
+        periodFilter,
+        customFromDate,
+        customToDate,
+        isInvalidDateRange,
+        currencyFilter,
+        searchQuery,
+        resolveIdentity,
+        formatUnit,
+    ]);
 
     const summaryData = useMemo(
         () => summarizeTransactionHistory(filteredHistory),
@@ -484,6 +574,11 @@ export function useTransactionHistory(
         setCurrencyFilter,
         periodFilter,
         setPeriodFilter,
+        customFrom,
+        setCustomFrom,
+        customTo,
+        setCustomTo,
+        isInvalidDateRange,
         exportSuccessMsg,
         exportErrorMsg,
         contactModalData,
@@ -499,6 +594,8 @@ export function useTransactionHistory(
             setDirectionFilter('all');
             setCurrencyFilter('all');
             setPeriodFilter('all');
+            setCustomFrom('');
+            setCustomTo('');
         },
         protectAction,
         canRedepositRecord: (record: TransactionRecord, isUnacknowledged: boolean) =>

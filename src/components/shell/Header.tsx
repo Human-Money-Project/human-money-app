@@ -1,12 +1,19 @@
 // src/components/Header.tsx
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { QrCode } from "lucide-react";
 import logo from "../../assets/logo.png";
 import { useNavigation } from "../../context/NavigationContext";
 import { useSession } from "../../context/SessionContext";
 import { useContactResolver } from "../../hooks/useContactResolver";
-import { OPEN_QUICK_CONTACT_EVENT } from "../../utils/syncEvents";
+import { marketService } from "../../services/marketService";
+import { isOfflineStartChosen } from "../../utils/setupChecklist";
+import {
+    OPEN_QUICK_CONTACT_EVENT,
+    SETUP_CHECKLIST_UPDATED_EVENT,
+    SYNC_STATUS_UPDATED_EVENT,
+} from "../../utils/syncEvents";
+import type { FrontendSyncOverviewStatus } from "../../types";
 import { StatusChip } from "./StatusChip";
 import { NotificationBell } from "./NotificationBell";
 import { INTERNAL_VIEWS, VIEW_TITLE_KEYS, resolveHeaderTitleKey } from "./shellRoutes";
@@ -74,10 +81,86 @@ const AuthenticatedHeader: React.FC = () => {
         };
     }, [dismissHint]);
 
+    const [offlineState, setOfflineState] = useState<{ scope: string; chosen: boolean }>(() => ({
+        scope: profileScope,
+        chosen: isOfflineStartChosen(profileScope),
+    }));
+    const [syncState, setSyncState] = useState<{ scope: string; count: number | null }>({
+        scope: profileScope,
+        count: null,
+    });
+    const syncOverviewSeqRef = useRef(0);
+
+    const offlineModeChosen =
+        offlineState.scope === profileScope
+            ? offlineState.chosen
+            : isOfflineStartChosen(profileScope);
+    const syncConnectedCount = syncState.scope === profileScope ? syncState.count : null;
+
+    useEffect(() => {
+        syncOverviewSeqRef.current += 1;
+        setOfflineState({ scope: profileScope, chosen: isOfflineStartChosen(profileScope) });
+        setSyncState({ scope: profileScope, count: null });
+    }, [profileScope]);
+
+    useEffect(() => {
+        const handleChecklistUpdate = () => {
+            setOfflineState({ scope: profileScope, chosen: isOfflineStartChosen(profileScope) });
+        };
+        const handleSyncStatusUpdated = (e: Event) => {
+            const detail = (e as CustomEvent<FrontendSyncOverviewStatus | undefined>).detail;
+            if (detail && typeof detail.connectedCount === "number") {
+                syncOverviewSeqRef.current += 1;
+                setSyncState({ scope: profileScope, count: detail.connectedCount });
+                return;
+            }
+            if (!profileScope || typeof marketService?.getSyncOverviewStatus !== "function") {
+                return;
+            }
+            const seq = ++syncOverviewSeqRef.current;
+            const requestScope = profileScope;
+            Promise.resolve(marketService.getSyncOverviewStatus())
+                .then((overview) => {
+                    if (seq === syncOverviewSeqRef.current && overview && typeof overview.connectedCount === "number") {
+                        setSyncState({ scope: requestScope, count: overview.connectedCount });
+                    }
+                })
+                .catch(() => {});
+        };
+        window.addEventListener(SETUP_CHECKLIST_UPDATED_EVENT, handleChecklistUpdate);
+        window.addEventListener(SYNC_STATUS_UPDATED_EVENT, handleSyncStatusUpdated);
+        return () => {
+            syncOverviewSeqRef.current += 1;
+            window.removeEventListener(SETUP_CHECKLIST_UPDATED_EVENT, handleChecklistUpdate);
+            window.removeEventListener(SYNC_STATUS_UPDATED_EVENT, handleSyncStatusUpdated);
+        };
+    }, [profileScope]);
+
     const titleKey = resolveHeaderTitleKey(appState);
     const needsFirstContact = contactsLoaded && !contactsLoading && contacts.length === 0;
-    const showFirstContactHint =
-        appState.view === "logged_in" && needsFirstContact && !isHintDismissed && !isQuickModalOpen;
+    const onboardingEligible =
+        appState.view === "logged_in" &&
+        needsFirstContact &&
+        !isHintDismissed &&
+        !isQuickModalOpen &&
+        Boolean(profileScope);
+
+    useEffect(() => {
+        if (!onboardingEligible || offlineModeChosen || syncConnectedCount !== null) return;
+        if (typeof marketService?.getSyncOverviewStatus !== "function") return;
+        const seq = ++syncOverviewSeqRef.current;
+        const requestScope = profileScope;
+        Promise.resolve(marketService.getSyncOverviewStatus())
+            .then((overview) => {
+                if (seq === syncOverviewSeqRef.current && overview && typeof overview.connectedCount === "number") {
+                    setSyncState({ scope: requestScope, count: overview.connectedCount });
+                }
+            })
+            .catch(() => {});
+    }, [onboardingEligible, offlineModeChosen, syncConnectedCount, profileScope]);
+
+    const syncStepDone = offlineModeChosen || (syncConnectedCount !== null && syncConnectedCount > 0);
+    const showFirstContactHint = onboardingEligible && syncStepDone;
 
     return (
         <header className="relative shrink-0 z-30 flex min-h-16 pt-[env(safe-area-inset-top,0px)] items-center justify-between gap-2 border-b border-theme-subtle bg-white px-2.5 sm:px-4 md:px-6 shadow-xs">
@@ -110,9 +193,11 @@ const AuthenticatedHeader: React.FC = () => {
                     data-testid="header-paste-link-btn"
                     title={t("common.shareAndScanTooltip", "Mein Profil teilen oder Link, Code & Datei empfangen")}
                     className={`inline-flex items-center justify-center gap-1.5 min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-full border text-xs font-bold transition-colors cursor-pointer shadow-xs whitespace-nowrap ${
-                        needsFirstContact
-                            ? "border-theme-primary bg-theme-primary text-white hover:bg-theme-primary/90 ring-2 ring-theme-primary/30"
-                            : "border-theme-primary/35 bg-theme-primary/10 text-theme-primary hover:bg-theme-primary/15 hover:border-theme-primary/50"
+                        showFirstContactHint
+                            ? "border-theme-primary bg-theme-primary text-white hover:bg-theme-primary/90 ring-2 ring-theme-primary/30 animate-pulse motion-reduce:animate-none"
+                            : needsFirstContact && syncStepDone
+                                ? "border-theme-primary bg-theme-primary text-white hover:bg-theme-primary/90 ring-2 ring-theme-primary/30"
+                                : "border-theme-primary/35 bg-theme-primary/10 text-theme-primary hover:bg-theme-primary/15 hover:border-theme-primary/50"
                     }`}
                 >
                     <QrCode size={15} className="shrink-0" />

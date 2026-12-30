@@ -172,29 +172,29 @@ export function WalletView() {
                         onClick={() => navigate({ view: 'send_vouchers' })} 
                         size="sm"
                         variant="secondary"
-                        className="gap-1.5"
+                        className="gap-1.5 px-2.5 @[420px]:px-4"
                         aria-label={t('transfer.send')}
                         data-testid="wallet-action-send"
                     >
                         <ArrowUpRight size={16} />
-                        <span className="hidden sm:inline">{t('transfer.send')}</span>
+                        <span className="hidden @[375px]:inline whitespace-nowrap">{t('transfer.send')}</span>
                     </Button>
                     <Button 
                         onClick={() => navigate({ view: 'receive_bundle' })} 
                         size="sm"
                         variant="secondary"
-                        className="gap-1.5"
+                        className="gap-1.5 px-2.5 @[420px]:px-4"
                         aria-label={t('transfer.receive')}
                         data-testid="wallet-action-receive"
                     >
                         <ArrowDownLeft size={16} />
-                        <span className="hidden sm:inline">{t('transfer.receive')}</span>
+                        <span className="hidden @[375px]:inline whitespace-nowrap">{t('transfer.receive')}</span>
                     </Button>
                     <Button 
                         onClick={() => navigate({ view: 'create_voucher', previousView: appState })} 
                         size="sm" 
                         variant="primary"
-                        className="gap-1.5"
+                        className="gap-1.5 px-2.5 @[420px]:px-4"
                         data-testid="wallet-action-create"
                     >
                         <Plus size={16} />

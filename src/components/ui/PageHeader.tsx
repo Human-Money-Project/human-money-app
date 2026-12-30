@@ -83,7 +83,7 @@ export function PageHeader({
     const isCompactBar = !effectiveTitle && !description;
 
     return (
-        <header className={`flex-shrink-0 px-4 sm:px-6 ${isCompactBar ? 'py-1.5 mb-1.5' : 'py-2 mb-2'} border-b border-theme-subtle/50 ${className}`.trim()}>
+        <header className={`@container flex-shrink-0 px-4 sm:px-6 ${isCompactBar ? 'py-1.5 mb-1.5' : 'py-2 mb-2'} border-b border-theme-subtle/50 ${className}`.trim()}>
             <div className={`flex items-center justify-between ${isCompactBar ? 'flex-nowrap gap-2' : 'flex-wrap gap-x-4 gap-y-2.5'}`}>
                 <div
                     className={`flex items-center gap-3 ${

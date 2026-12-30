@@ -34,6 +34,16 @@ export type {
 
 const SessionContext = createContext<SessionContextType | null>(null);
 
+export const INACTIVITY_LOGOUT_NOTICE_DISMISSED_KEY = 'humoco_auto_logout_inactivity_hint_dismissed';
+
+function isInactivityLogoutNoticeDismissed(): boolean {
+    try {
+        return localStorage.getItem(INACTIVITY_LOGOUT_NOTICE_DISMISSED_KEY) === 'true';
+    } catch {
+        return false;
+    }
+}
+
 export function useSession() {
     const context = useContext(SessionContext);
     if (!context) throw new Error('useSession must be used within a SessionProvider');
@@ -63,6 +73,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const [autoLogoutSeconds, setAutoLogoutSeconds] = useState<number | null>(null);
     const [autoLogoutOnHide, setAutoLogoutOnHide] = useState(false);
     const [autoLogoutNotice, setAutoLogoutNotice] = useState<AutoLogoutReason>(null);
+    const autoLogoutNoticeRef = useRef<AutoLogoutReason>(null);
     const [clockDriftDetected, setClockDriftDetected] = useState(false);
     const [forwardClockDriftDetected, setForwardClockDriftDetected] = useState(false);
     const [dailyAuthMethod, setDailyAuthMethod] = useState<'none' | 'pin' | 'biometric'>('none');
@@ -352,6 +363,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             setAutoLogoutSeconds(null);
             setAutoLogoutOnHide(false);
             setAutoLogoutNotice(null);
+            autoLogoutNoticeRef.current = null;
             setClockDriftDetected(false);
             clearAdImageCache();
             if (name) setProfileName(name);
@@ -432,7 +444,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             setSessionTimeoutSeconds(null);
             setAutoLogoutSeconds(null);
             setAutoLogoutOnHide(false);
-            setAutoLogoutNotice(options?.reason ?? null);
+            const nextLogoutReason = options?.reason ?? null;
+            const resolvedLogoutNotice =
+                nextLogoutReason === 'inactivity' && isInactivityLogoutNoticeDismissed()
+                    ? null
+                    : nextLogoutReason;
+            autoLogoutNoticeRef.current = resolvedLogoutNotice;
+            setAutoLogoutNotice(resolvedLogoutNotice);
             clearPendingHideSuppression();
             setClockDriftDetected(false);
             clearAdImageCache();
@@ -467,6 +485,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     handleAutoLogoutRef.current = handleAutoLogout;
 
     const dismissAutoLogoutNotice = useCallback(() => {
+        if (autoLogoutNoticeRef.current === 'inactivity') {
+            try {
+                localStorage.setItem(INACTIVITY_LOGOUT_NOTICE_DISMISSED_KEY, 'true');
+            } catch {
+                // ignore best-effort storage
+            }
+        }
+        autoLogoutNoticeRef.current = null;
         setAutoLogoutNotice(null);
     }, []);
 

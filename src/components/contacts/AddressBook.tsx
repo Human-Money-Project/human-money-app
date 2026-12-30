@@ -270,7 +270,7 @@ const AddressBook: React.FC<AddressBookProps> = ({
                         aria-label={t('contacts.addContact')}
                     >
                         <UserPlus size={16} />
-                        <span className="hidden sm:inline">{t('contacts.addContact')}</span>
+                        <span className="hidden @[375px]:inline whitespace-nowrap">{t('contacts.addContact')}</span>
                     </Button>
                 </div>
             }

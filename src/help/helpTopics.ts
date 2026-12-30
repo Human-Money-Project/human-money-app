@@ -28,6 +28,7 @@ export type HelpTopicId =
     | 'privacy'
     | 'settingsPrivacy'
     // Kontakte & Vertrauen / Contacts & Trust
+    | 'firstContact'
     | 'conceptCommunity'
     | 'trustLevels'
     | 'guarantorVsRecommendation'
@@ -249,6 +250,15 @@ export const HELP_TOPICS: Record<HelpTopicId, HelpTopic> = {
     },
 
     // --- Kontakte & Vertrauen / Contacts & Trust ---
+    firstContact: {
+        id: 'firstContact',
+        group: 'contactsTrust',
+        audience: 'everyone',
+        titleKey: 'help.firstContact.title',
+        shortKey: 'help.firstContact.short',
+        longKey: 'help.firstContact.long',
+        related: ['wotNetwork', 'trustLevels'],
+    },
     conceptCommunity: {
         id: 'conceptCommunity',
         group: 'contactsTrust',

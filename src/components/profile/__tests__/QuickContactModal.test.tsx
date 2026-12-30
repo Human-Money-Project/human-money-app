@@ -177,7 +177,7 @@ describe('QuickContactModal Component', () => {
         expect(onNavigate).toHaveBeenCalledWith({ view: 'marketplace', initialTab: 'mine' });
     });
 
-    it('opens wotNetwork help modal cleanly: Escape closes only help, Help Center button closes both', async () => {
+    it('opens firstContact help modal cleanly: Escape closes only help, Help Center button closes both', async () => {
         vi.mocked(profileService.getMyQuickContact).mockResolvedValueOnce({
             did: 'did:key:z6MkpTHR8VNsBxYqzFoH1oMrY',
             name: 'Charlie',
@@ -202,12 +202,12 @@ describe('QuickContactModal Component', () => {
 
             await screen.findByTestId('quick-contact-qr-svg');
             fireEvent.click(screen.getByTestId('quick-contact-why-important-btn'));
-            expect(await screen.findByText('Personal Web of Trust')).toBeInTheDocument();
+            expect(await screen.findByText('Connect first, then get started')).toBeInTheDocument();
 
             // Pressing Escape while HelpModal is open must NOT close QuickContactModal underneath.
             fireEvent.keyDown(window, { key: 'Escape' });
             await waitFor(() => {
-                expect(screen.queryByText('Personal Web of Trust')).not.toBeInTheDocument();
+                expect(screen.queryByText('Connect first, then get started')).not.toBeInTheDocument();
             });
             expect(onClose).not.toHaveBeenCalled();
 
@@ -217,10 +217,10 @@ describe('QuickContactModal Component', () => {
             fireEvent.click(openCenterBtn);
 
             await waitFor(() => {
-                expect(screen.queryByText('Personal Web of Trust')).not.toBeInTheDocument();
+                expect(screen.queryByText('Connect first, then get started')).not.toBeInTheDocument();
                 expect(onClose).toHaveBeenCalledTimes(1);
             });
-            expect(helpNavEvents).toEqual([{ topic: 'wotNetwork' }]);
+            expect(helpNavEvents).toEqual([{ topic: 'firstContact' }]);
         } finally {
             window.removeEventListener('humoco:navigate-help-center', listener);
         }

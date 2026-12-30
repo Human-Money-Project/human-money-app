@@ -358,12 +358,13 @@ describe('SyncServiceSettingsCard Component', () => {
             const activeBanner = screen.getByTestId('sync-host-active-banner');
             expect(activeBanner).toHaveAttribute('role', 'status');
             expect(screen.getByText(/Eigenes Online-Postfach ist aktiv|Own Postbox Active/i)).toBeInTheDocument();
-            expect(screen.getByTestId('sync-host-primary-url')).toHaveTextContent('https://my-space.org/sync.php');
+            expect(screen.getByTestId('sync-host-primary-url')).toHaveTextContent(/^https:\/\/my-space\.org$/);
+            expect(activeBanner.textContent).not.toContain('/d-');
             const actionsBar = screen.getByTestId('sync-host-active-banner-actions');
             expect(actionsBar.className).toContain('flex-wrap');
             expect(actionsBar).toContainElement(screen.getByTestId('sync-host-share-btn'));
             const copyBtn = screen.getByRole('button', {
-                name: /Link für Freunde kopieren|Copy Link for Friends/i,
+                name: /Einladungslink kopieren|Copy Invite Link/i,
             });
             expect(actionsBar).toContainElement(copyBtn);
             expect(actionsBar.parentElement).toContainElement(screen.getByTestId('sync-host-primary-url'));
@@ -375,7 +376,7 @@ describe('SyncServiceSettingsCard Component', () => {
         });
 
         fireEvent.click(
-            screen.getByRole('button', { name: /Link für Freunde kopieren|Copy Link for Friends/i }),
+            screen.getByRole('button', { name: /Einladungslink kopieren|Copy Invite Link/i }),
         );
         await waitFor(() => {
             expect(copyToClipboard).toHaveBeenCalledWith('https://my-space.org');
@@ -434,7 +435,9 @@ describe('SyncServiceSettingsCard Component', () => {
         });
 
         // Select level 3 and update storage/member quotas
-        const directMinSelect = screen.getByRole('combobox', { name: /Welche deiner Kontakte|Which contacts/i });
+        const directMinSelect = screen.getByRole('combobox', {
+            name: /Ab welcher Vertrauensstufe dürfen deine Kontakte|From which trust level may your contacts/i,
+        });
         fireEvent.change(directMinSelect, { target: { value: '3' } });
         expect(directMinSelect).toHaveValue('3');
 
@@ -1561,7 +1564,7 @@ describe('SyncServiceSettingsCard Component', () => {
         await waitFor(() => {
             expect(screen.getByText('https://priv.example')).toBeInTheDocument();
         });
-        expect(screen.getByText(/ask the operator to add you as a trusted contact/i)).toBeInTheDocument();
+        expect(screen.getByText(/ask the operator to assign you the required trust level/i)).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /Copy key/i })).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /Unlock on website/i })).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: /Check activation/i })).toBeInTheDocument();
@@ -1580,7 +1583,7 @@ describe('SyncServiceSettingsCard Component', () => {
 
         // Host tab: Copy friend link copies shortened writeUrl (NOT readUrl)
         fireEvent.click(screen.getByRole('tab', { name: /Own Postbox|Eigenes Postfach/i }));
-        fireEvent.click(screen.getByRole('button', { name: /Copy Link for Friends/i }));
+        fireEvent.click(screen.getByRole('button', { name: /Einladungslink kopieren|Copy Invite Link/i }));
         await waitFor(() => {
             expect(copyToClipboard).toHaveBeenCalledWith('https://alice.example');
         });

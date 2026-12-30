@@ -91,7 +91,7 @@ export const SyncShareModal: React.FC<SyncShareModalProps> = ({
                     <p className="mt-2 text-[11px] text-theme-muted text-center">
                         {t(
                             'settings.syncShareQrHint',
-                            'Freunde können diesen QR-Code direkt in der App scannen.',
+                            'Kontakte können diesen QR-Code direkt in der App scannen.',
                         )}
                     </p>
                 </div>

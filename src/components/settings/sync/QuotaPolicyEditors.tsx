@@ -192,9 +192,9 @@ const TrustLevelSelect: React.FC<TrustLevelSelectProps> = ({
                 onChange={(e) => onChange(Number(e.target.value))}
                 className="w-full sm:w-64 rounded-xl border border-theme-subtle bg-bg-app px-2.5 py-1.5 text-xs text-theme-secondary focus:outline-none focus:ring-1 focus:ring-theme-primary"
             >
-                <option value={1}>{t('settings.trustLevel1Short')}</option>
-                <option value={2}>{t('settings.trustLevel2Short')}</option>
-                <option value={3}>{t('settings.trustLevel3Short')}</option>
+                <option value={1}>{t('settings.syncHostDirectMinLevel1')}</option>
+                <option value={2}>{t('settings.syncHostDirectMinLevel2')}</option>
+                <option value={3}>{t('settings.syncHostDirectMinLevel3')}</option>
             </select>
         </div>
     );
@@ -217,9 +217,13 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ policy, onChange, id
             <div className="space-y-1">
                 <label
                     htmlFor={`${idPrefix}-directMin`}
-                    className="font-bold text-theme-secondary block"
+                    className="font-bold text-theme-secondary flex items-center"
                 >
-                    {t('settings.syncHostDirectMinLabel')}
+                    <span>{t('settings.syncHostDirectMinLabel')}</span>
+                    <PolicyHelpPopover
+                        title={t('settings.syncHostDirectMinTitle')}
+                        content={t('settings.syncHostDirectMinDesc')}
+                    />
                 </label>
                 <select
                     id={`${idPrefix}-directMin`}

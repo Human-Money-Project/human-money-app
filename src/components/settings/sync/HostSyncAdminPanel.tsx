@@ -333,28 +333,24 @@ export const HostSyncAdminPanel: React.FC<HostSyncAdminPanelProps> = ({
                     </>
                 }
             >
-                <div className="space-y-1 text-xs">
-                    <p className="font-mono text-[11px] break-all" data-testid="sync-host-primary-url">
-                        {primaryHostUrl}
-                    </p>
-                    {adminStatus.descriptor.writeUrl &&
-                        adminStatus.descriptor.readUrl &&
-                        adminStatus.descriptor.writeUrl !== adminStatus.descriptor.readUrl && (
-                            <p className="font-mono text-[10px] opacity-85 break-all">
-                                {adminStatus.descriptor.readUrl}
-                            </p>
-                        )}
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs">
+                    <span className="font-mono text-[11px] break-all" data-testid="sync-host-primary-url">
+                        {friendShareUrl}
+                    </span>
                     {adminStatus.serverVersion && (
-                        <p
-                            data-testid="sync-host-server-version"
-                            className="font-mono text-[10px] opacity-80"
-                        >
-                            {t('settings.syncHostServerVersionLabel', {
-                                version: adminStatus.serverVersion,
-                                runtime: adminStatus.serverRuntime || 'php',
-                                defaultValue: 'Postbox: v{{version}} ({{runtime}})',
-                            })}
-                        </p>
+                        <>
+                            {' '}
+                            <span
+                                data-testid="sync-host-server-version"
+                                className="font-mono text-[10px] opacity-80 whitespace-nowrap"
+                            >
+                                {t('settings.syncHostServerVersionLabel', {
+                                    version: adminStatus.serverVersion,
+                                    runtime: adminStatus.serverRuntime || 'php',
+                                    defaultValue: 'v{{version}} ({{runtime}})',
+                                })}
+                            </span>
+                        </>
                     )}
                 </div>
             </AlertBanner>

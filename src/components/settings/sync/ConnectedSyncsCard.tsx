@@ -577,7 +577,7 @@ export const ConnectedSyncsCard: React.FC<ConnectedSyncsCardProps> = ({
                                                     {!matchingPublic.accessPubkey && !hasRegisterUrl
                                                         ? t(
                                                               'settings.syncPrivatePendingHint',
-                                                              'Privater Dienst: Bitte den Betreiber, dich als Kontakt hinzuzufügen (Stufe ≥ 2), und klicke dann auf „Freischaltung prüfen“.',
+                                                              'Privater Dienst: Bitte den Betreiber, dich mit der nötigen Vertrauensstufe einzustufen, und tippe dann auf „Freischaltung prüfen“.',
                                                           )
                                                         : t('settings.syncPublicPendingKey')}
                                                 </span>

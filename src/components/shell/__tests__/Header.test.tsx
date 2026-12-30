@@ -1,7 +1,12 @@
-import { render, screen, act, fireEvent } from '@testing-library/react';
+import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Header, resolveHeaderTitleKey } from '../Header';
-import { openQuickContactModal } from '../../../utils/syncEvents';
+import {
+    notifySyncStatusUpdated,
+    openQuickContactModal,
+} from '../../../utils/syncEvents';
+import { setOfflineStartChosen } from '../../../utils/setupChecklist';
+import type { FrontendSyncOverviewStatus } from '../../../types';
 
 let mockView = 'logged_in';
 let mockFolderName = 'profile-alice';
@@ -12,6 +17,13 @@ let mockContactsState: { contacts: unknown[]; isLoading: boolean; hasLoaded: boo
     hasLoaded: true,
 };
 const mockQuickModalRender = vi.fn();
+const mockGetSyncOverviewStatus = vi.fn<() => Promise<Partial<FrontendSyncOverviewStatus>>>();
+
+vi.mock('../../../services/marketService', () => ({
+    marketService: {
+        getSyncOverviewStatus: () => mockGetSyncOverviewStatus(),
+    },
+}));
 
 vi.mock('../../../context/NavigationContext', () => ({
     useNavigation: () => ({
@@ -65,6 +77,8 @@ describe('Header Component', () => {
             isLoading: false,
             hasLoaded: true,
         };
+        mockGetSyncOverviewStatus.mockReset();
+        mockGetSyncOverviewStatus.mockResolvedValue({ connectedCount: 0 });
     });
 
     it('renders localized messages title instead of appName fallback for messages view', () => {
@@ -133,18 +147,31 @@ describe('Header Component', () => {
         expect(modal).toHaveAttribute('data-mode', 'share');
     });
 
-    it('highlights share button and shows one-time hint on dashboard only when contacts loaded empty', () => {
+    it('waits until sync is connected or offline start is chosen, pulses while hint is visible, and persists dismissal per profile', async () => {
         mockView = 'logged_in';
         mockContactsState = { contacts: [], isLoading: false, hasLoaded: true };
+        mockGetSyncOverviewStatus.mockResolvedValue({ connectedCount: 0 });
 
         const { unmount } = render(<Header />);
         const shareBtn = screen.getByTestId('header-paste-link-btn');
-        expect(shareBtn).toHaveClass('bg-theme-primary', 'text-white');
-        expect(screen.getByTestId('header-share-onboarding-hint')).toBeInTheDocument();
+        // No sync & no offline choice -> hint must NOT compete with Phase 1 sync step
+        await waitFor(() => {
+            expect(mockGetSyncOverviewStatus).toHaveBeenCalledTimes(1);
+        });
+        expect(screen.queryByTestId('header-share-onboarding-hint')).not.toBeInTheDocument();
+        expect(shareBtn).not.toHaveClass('animate-pulse');
 
-        // Dismiss via OK persists per profile
+        // Choosing offline start live in the same tab immediately shows hint + pulse
+        act(() => {
+            setOfflineStartChosen('profile-alice', true);
+        });
+        expect(screen.getByTestId('header-share-onboarding-hint')).toBeInTheDocument();
+        expect(shareBtn).toHaveClass('bg-theme-primary', 'text-white', 'animate-pulse', 'motion-reduce:animate-none');
+
+        // Dismiss via OK persists per profile and stops pulsing immediately
         fireEvent.click(screen.getByTestId('header-share-onboarding-dismiss-btn'));
         expect(screen.queryByTestId('header-share-onboarding-hint')).not.toBeInTheDocument();
+        expect(shareBtn).not.toHaveClass('animate-pulse');
         unmount();
 
         // Same profile remount stays dismissed
@@ -152,28 +179,58 @@ describe('Header Component', () => {
         expect(screen.queryByTestId('header-share-onboarding-hint')).not.toBeInTheDocument();
         second.unmount();
 
-        // Second profile still sees the hint
+        // Second profile gets hint live when sync connects via SYNC_STATUS_UPDATED_EVENT
         mockFolderName = 'profile-bob';
         mockProfileName = 'Bob';
         const third = render(<Header />);
+        expect(screen.queryByTestId('header-share-onboarding-hint')).not.toBeInTheDocument();
+        act(() => {
+            notifySyncStatusUpdated({ connectedCount: 1 } as FrontendSyncOverviewStatus);
+        });
         expect(screen.getByTestId('header-share-onboarding-hint')).toBeInTheDocument();
+        expect(screen.getByTestId('header-paste-link-btn')).toHaveClass('animate-pulse');
 
-        // Clicking share button dismisses hint and opens modal
+        // Clicking share button dismisses hint, stops pulsing, and opens modal
         fireEvent.click(screen.getByTestId('header-paste-link-btn'));
         expect(screen.queryByTestId('header-share-onboarding-hint')).not.toBeInTheDocument();
+        expect(screen.getByTestId('header-paste-link-btn')).not.toHaveClass('animate-pulse');
         expect(screen.getByTestId('mock-quick-contact-modal')).toBeInTheDocument();
         third.unmount();
 
         // Opening share modal via global event (e.g. FirstStepsChecklist) also persists dismissal for that profile
         mockFolderName = 'profile-carol';
         mockProfileName = 'Carol';
+        mockGetSyncOverviewStatus.mockResolvedValue({ connectedCount: 1 });
         const fourth = render(<Header />);
-        expect(screen.getByTestId('header-share-onboarding-hint')).toBeInTheDocument();
+        expect(await screen.findByTestId('header-share-onboarding-hint')).toBeInTheDocument();
         act(() => {
             openQuickContactModal('share');
         });
         expect(localStorage.getItem('humoco_header_first_contact_hint_dismissed_profile-carol')).toBe('true');
         fourth.unmount();
+    });
+
+    it('ignores stale sync overview response resolving after a newer SYNC_STATUS_UPDATED_EVENT', async () => {
+        let resolveStale!: (val: Partial<FrontendSyncOverviewStatus>) => void;
+        mockGetSyncOverviewStatus.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveStale = resolve;
+                }),
+        );
+        mockView = 'logged_in';
+        mockContactsState = { contacts: [], isLoading: false, hasLoaded: true };
+
+        render(<Header />);
+        act(() => {
+            notifySyncStatusUpdated({ connectedCount: 1 } as FrontendSyncOverviewStatus);
+        });
+        expect(screen.getByTestId('header-share-onboarding-hint')).toBeInTheDocument();
+
+        await act(async () => {
+            resolveStale({ connectedCount: 0 });
+        });
+        expect(screen.getByTestId('header-share-onboarding-hint')).toBeInTheDocument();
     });
 
     it('suppresses onboarding hint when profile scope is unavailable so no shared default key is written', () => {
@@ -188,16 +245,26 @@ describe('Header Component', () => {
         expect(localStorage.getItem('humoco_header_first_contact_hint_dismissed_default')).toBeNull();
     });
 
-    it('suppresses onboarding hint outside dashboard and when contact fetch has not succeeded', () => {
-        // Not on dashboard (e.g. settings): highlight stays subtle if empty, no popover hint
+    it('suppresses onboarding hint outside dashboard, on contact fetch failure, and on sync fetch failure', async () => {
+        // Not on dashboard (e.g. settings): no popover hint
         mockView = 'settings';
         mockContactsState = { contacts: [], isLoading: false, hasLoaded: true };
         const settingsRender = render(<Header />);
         expect(screen.queryByTestId('header-share-onboarding-hint')).not.toBeInTheDocument();
         settingsRender.unmount();
 
-        // Fetch failed (hasLoaded: false, contacts: []): neither strong highlight nor hint
+        // Sync fetch failure: hint stays suppressed
         mockView = 'logged_in';
+        mockGetSyncOverviewStatus.mockRejectedValueOnce(new Error('sync offline'));
+        const syncFailRender = render(<Header />);
+        await waitFor(() => {
+            expect(mockGetSyncOverviewStatus).toHaveBeenCalledTimes(1);
+        });
+        expect(screen.queryByTestId('header-share-onboarding-hint')).not.toBeInTheDocument();
+        expect(screen.getByTestId('header-paste-link-btn')).not.toHaveClass('animate-pulse');
+        syncFailRender.unmount();
+
+        // Contact fetch failed (hasLoaded: false, contacts: []): neither strong highlight nor hint
         mockContactsState = { contacts: [], isLoading: false, hasLoaded: false };
         render(<Header />);
         const shareBtn = screen.getByTestId('header-paste-link-btn');

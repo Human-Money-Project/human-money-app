@@ -44,12 +44,12 @@ export function TransactionHistoryView({
                         disabled={state.filteredHistory.length === 0}
                     >
                         <FileSpreadsheet size={15} />
-                        <span className="hidden sm:inline">{t('history.exportCsv')}</span>
+                        <span className="hidden @[280px]:inline whitespace-nowrap">{t('history.exportCsv')}</span>
                     </Button>
                 ) : undefined
             }
         >
-            <div className="max-w-4xl mx-auto space-y-5">
+            <div className="max-w-4xl mx-auto space-y-3">
                 {state.exportSuccessMsg && (
                     <AlertBanner variant="success">{state.exportSuccessMsg}</AlertBanner>
                 )}
@@ -92,6 +92,12 @@ export function TransactionHistoryView({
                             onCurrencyChange={state.setCurrencyFilter}
                             periodFilter={state.periodFilter}
                             onPeriodChange={state.setPeriodFilter}
+                            customFrom={state.customFrom}
+                            onCustomFromChange={state.setCustomFrom}
+                            customTo={state.customTo}
+                            onCustomToChange={state.setCustomTo}
+                            isInvalidDateRange={state.isInvalidDateRange}
+                            onResetFilters={state.resetFilters}
                             availableCurrencies={state.availableCurrencies}
                             summaryData={state.summaryData}
                         />

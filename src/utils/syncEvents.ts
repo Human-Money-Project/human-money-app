@@ -16,6 +16,7 @@ export const SYNC_CONNECT_STATUS_EVENT = 'humoco:sync-connect-status';
 export const MY_PROFILE_UPDATED_EVENT = 'humoco:my-profile-updated';
 export const OPEN_PROFILE_EDITOR_EVENT = 'humoco:open-profile-editor';
 export const OPEN_SETUP_CHECKLIST_EVENT = 'humoco:open-setup-checklist';
+export const SETUP_CHECKLIST_UPDATED_EVENT = 'humoco:setup-checklist-updated';
 export const OPEN_QUICK_CONTACT_EVENT = 'humoco:open-quick-contact';
 export const APP_NOTICES_UPDATED_EVENT = 'humoco:app-notices-updated';
 export const TRANSIENT_SYNC_TOAST_EVENT = 'humoco:transient-sync-toast';
@@ -46,6 +47,12 @@ export function notifySyncConnectStatus(detail: FrontendSyncConnectStatus): void
 export function notifySyncStatusUpdated(detail?: FrontendSyncOverviewStatus): void {
     if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent(SYNC_STATUS_UPDATED_EVENT, { detail }));
+    }
+}
+
+export function notifySetupChecklistUpdated(): void {
+    if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(SETUP_CHECKLIST_UPDATED_EVENT));
     }
 }
 

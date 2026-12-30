@@ -589,7 +589,7 @@ export const QuickContactModal: React.FC<QuickContactModalProps> = ({
             <HelpModal
                 isOpen={isHelpOpen}
                 onClose={() => setIsHelpOpen(false)}
-                topic="wotNetwork"
+                topic="firstContact"
                 onNavigateToHelpCenter={() => {
                     setIsHelpOpen(false);
                     onClose();

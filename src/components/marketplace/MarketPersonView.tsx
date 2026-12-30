@@ -291,7 +291,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                         aria-label={t('marketplace.pay', 'Bezahlen')}
                     >
                         <Send size={15} />
-                        <span className="hidden sm:inline">{t('marketplace.pay', 'Bezahlen')}</span>
+                        <span className="hidden @[560px]:inline whitespace-nowrap">{t('marketplace.pay', 'Bezahlen')}</span>
                     </Button>
 
                     {/* Contact Action */}
@@ -308,7 +308,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                         ) : (
                             <UserPlus size={15} />
                         )}
-                        <span className="hidden sm:inline">{contactActionLabel}</span>
+                        <span className="hidden @[560px]:inline whitespace-nowrap">{contactActionLabel}</span>
                     </Button>
 
                     {/* Direct Message Action */}
@@ -323,7 +323,7 @@ export const MarketPersonView: React.FC<MarketPersonViewProps> = ({
                             aria-label={t('messages.writeMessageBtn', 'Nachricht senden')}
                         >
                             <MessageSquare size={15} />
-                            <span className="hidden sm:inline">{t('messages.writeMessageBtn', 'Nachricht senden')}</span>
+                            <span className="hidden @[560px]:inline whitespace-nowrap">{t('messages.writeMessageBtn', 'Nachricht senden')}</span>
                         </Button>
                     )}
                 </div>

@@ -16,6 +16,7 @@ import { contactService } from '../services/contactService';
 import { voucherService } from '../services/voucherService';
 import { marketService } from '../services/marketService';
 import { authService } from '../services/authService';
+import { notifySetupChecklistUpdated } from './syncEvents';
 
 export type SetupChecklistStepId =
     | 'backup'
@@ -57,6 +58,7 @@ export function setOfflineStartChosen(scope: string | null | undefined, chosen: 
         } else {
             localStorage.removeItem(key);
         }
+        notifySetupChecklistUpdated();
     } catch {
         // ignore best-effort storage
     }

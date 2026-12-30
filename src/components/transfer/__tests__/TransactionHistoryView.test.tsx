@@ -2,6 +2,10 @@
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { TransactionHistoryView } from '../TransactionHistoryView';
+import {
+    parseLocalDateBoundary,
+    subtractCalendarMonths,
+} from '../useTransactionHistory';
 import { UiModeProvider } from '../../../context/UiModeContext';
 import { transferService } from '../../../services/transferService';
 import { contactService } from '../../../services/contactService';
@@ -190,7 +194,7 @@ describe('TransactionHistoryView', () => {
         expect(screen.getByTestId('history-export-csv-btn')).toBeInTheDocument();
     });
 
-    it('renders short receipt numbers and open secondary filters in expert mode', async () => {
+    it('renders short receipt numbers in expert mode while keeping filters collapsed by default', async () => {
         renderWithMode('expert');
 
         await waitFor(() => {
@@ -199,6 +203,8 @@ describe('TransactionHistoryView', () => {
 
         expect(screen.getByText('#bundle-a')).toBeInTheDocument();
         expect(screen.getByText('#bundle-b')).toBeInTheDocument();
+        expect(screen.queryByTestId('history-filters-content')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('history-filters-toggle'));
         expect(screen.getByTestId('history-filters-content')).toBeInTheDocument();
     });
 
@@ -311,6 +317,8 @@ describe('TransactionHistoryView', () => {
             expect(screen.getByText('Bob Baumeister')).toBeInTheDocument();
         });
 
+        fireEvent.click(screen.getByTestId('history-filters-toggle'));
+
         // Filter only received (inbound)
         const inboundBtn = screen.getByText('history.filterInbound');
         fireEvent.click(inboundBtn);
@@ -331,6 +339,109 @@ describe('TransactionHistoryView', () => {
 
         expect(screen.getByText('Alice Wonder')).toBeInTheDocument();
         expect(screen.getByText('Bob Baumeister')).toBeInTheDocument();
+    });
+
+    it('supports custom date range with local day boundaries, badge count, invalid range alert, and full reset', async () => {
+        vi.mocked(transferService.getHistory).mockResolvedValueOnce([
+            {
+                id: 'tx-may',
+                bundleId: 'bundle-may',
+                timestamp: new Date(2026, 4, 15, 0, 0, 0, 0).toISOString(),
+                direction: 'received',
+                senderId: 'did:key:zAlice',
+                recipientId: 'did:key:zMe',
+                senderProfileName: 'Alice Wonder',
+                notes: 'Start of May 15',
+                summableAmounts: { MIN: 5 },
+                countableItems: [],
+                involvedSourcesDetails: [],
+            },
+            {
+                id: 'tx-june',
+                bundleId: 'bundle-june',
+                timestamp: new Date(2026, 5, 20, 23, 59, 59, 500).toISOString(),
+                direction: 'sent',
+                senderId: 'did:key:zMe',
+                recipientId: 'did:key:zBob',
+                notes: 'End of June 20',
+                summableAmounts: { MIN: 8 },
+                countableItems: [],
+                involvedSourcesDetails: [],
+            },
+        ] as unknown as TransactionRecord[]);
+
+        renderWithMode('simple');
+        await waitFor(() => {
+            expect(screen.getByText('"Start of May 15"')).toBeInTheDocument();
+            expect(screen.getByText('"End of June 20"')).toBeInTheDocument();
+        });
+
+        fireEvent.click(screen.getByTestId('history-filters-toggle'));
+        fireEvent.change(screen.getByTestId('history-period-select'), {
+            target: { value: 'custom' },
+        });
+        // Empty custom range must NOT increment active badge
+        expect(screen.queryByTestId('history-filters-badge')).not.toBeInTheDocument();
+        expect(screen.getByText('"Start of May 15"')).toBeInTheDocument();
+        expect(screen.getByText('"End of June 20"')).toBeInTheDocument();
+
+        // Open-ended "to" boundary includes exact local 23:59:59.500 of selected day
+        fireEvent.change(screen.getByTestId('history-date-to'), {
+            target: { value: '2026-05-15' },
+        });
+        expect(screen.getByTestId('history-filters-badge')).toHaveTextContent('1');
+        expect(screen.getByText('"Start of May 15"')).toBeInTheDocument();
+        expect(screen.queryByText('"End of June 20"')).not.toBeInTheDocument();
+
+        // Invalid range (from > to) surfaces inline alert and hides all rows
+        fireEvent.change(screen.getByTestId('history-date-from'), {
+            target: { value: '2026-06-25' },
+        });
+        expect(screen.getByTestId('history-invalid-date-range')).toBeInTheDocument();
+        expect(screen.queryByText('"Start of May 15"')).not.toBeInTheDocument();
+        expect(screen.queryByText('"End of June 20"')).not.toBeInTheDocument();
+
+        // Reset clears period and custom Von/Bis fields
+        fireEvent.click(screen.getByTestId('history-filters-reset'));
+        expect(screen.getByTestId('history-period-select')).toHaveValue('all');
+        expect(screen.queryByTestId('history-custom-range')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('history-filters-badge')).not.toBeInTheDocument();
+        expect(screen.getByText('"Start of May 15"')).toBeInTheDocument();
+        expect(screen.getByText('"End of June 20"')).toBeInTheDocument();
+    });
+
+    it('clamps calendar month subtraction and parses local date boundaries strictly', () => {
+        const may31NonLeap = new Date(2026, 4, 31, 15, 30, 0, 0);
+        const feb2026 = subtractCalendarMonths(may31NonLeap, 3);
+        expect(feb2026.getFullYear()).toBe(2026);
+        expect(feb2026.getMonth()).toBe(1);
+        expect(feb2026.getDate()).toBe(28);
+        expect(feb2026.getHours()).toBe(0);
+        expect(feb2026.getMinutes()).toBe(0);
+
+        const may31Leap = new Date(2024, 4, 31, 12, 0, 0, 0);
+        const feb2024 = subtractCalendarMonths(may31Leap, 3);
+        expect(feb2024.getFullYear()).toBe(2024);
+        expect(feb2024.getMonth()).toBe(1);
+        expect(feb2024.getDate()).toBe(29);
+
+        const start = parseLocalDateBoundary('2026-05-15', 'start');
+        expect(start).not.toBeNull();
+        expect(start!.getFullYear()).toBe(2026);
+        expect(start!.getMonth()).toBe(4);
+        expect(start!.getDate()).toBe(15);
+        expect(start!.getHours()).toBe(0);
+        expect(start!.getMilliseconds()).toBe(0);
+
+        const end = parseLocalDateBoundary('2026-05-15', 'end');
+        expect(end).not.toBeNull();
+        expect(end!.getHours()).toBe(23);
+        expect(end!.getMinutes()).toBe(59);
+        expect(end!.getSeconds()).toBe(59);
+        expect(end!.getMilliseconds()).toBe(999);
+
+        expect(parseLocalDateBoundary('2026-02-30', 'start')).toBeNull();
+        expect(parseLocalDateBoundary('', 'start')).toBeNull();
     });
 
     it('filters transactions by search query matching contact name or notes', async () => {

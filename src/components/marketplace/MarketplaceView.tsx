@@ -161,7 +161,7 @@ export function MarketplaceView({
                             aria-label={t('marketplace.createAdBtn', 'Inserat aufgeben')}
                         >
                             <Plus size={16} />
-                            <span className="hidden sm:inline">{t('marketplace.createAdBtn', 'Inserat aufgeben')}</span>
+                            <span className="hidden @[375px]:inline whitespace-nowrap">{t('marketplace.createAdBtn', 'Inserat aufgeben')}</span>
                         </Button>
                     )}
                 </div>

@@ -1,6 +1,11 @@
 import { render, screen, act, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi, Mock } from 'vitest';
-import { SessionProvider, useOptionalSession, useSession } from '../SessionContext';
+import {
+  INACTIVITY_LOGOUT_NOTICE_DISMISSED_KEY,
+  SessionProvider,
+  useOptionalSession,
+  useSession,
+} from '../SessionContext';
 import { authService } from '../../services/authService';
 import { profileService } from '../../services/profileService';
 import { settingsService } from '../../services/settingsService';
@@ -1307,6 +1312,103 @@ describe('SessionContext and Session Timeout UX (APP-017)', () => {
       });
       expect(screen.getByTestId('auto-logout-notice').textContent).toBe('null');
     } finally {
+      if (originalVisibility) {
+        Object.defineProperty(document, 'visibilityState', originalVisibility);
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      }
+    }
+  });
+
+  it('persists dismissal of inactivity auto-logout notice while keeping background notice independent', async () => {
+    const originalVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    const setVisibility = (state: DocumentVisibilityState) => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: state,
+      });
+    };
+
+    try {
+      let sessionCtx!: ReturnType<typeof useSession>;
+      localStorage.removeItem(INACTIVITY_LOGOUT_NOTICE_DISMISSED_KEY);
+      render(
+        <SessionProvider>
+          <SessionConsumer
+            onContextReady={(ctx) => {
+              sessionCtx = ctx;
+            }}
+          />
+        </SessionProvider>,
+      );
+
+      const triggerInactivityLogout = async () => {
+        (authService.getSessionStatus as Mock).mockResolvedValueOnce({
+          isUnlocked: true,
+          hasCachedSession: true,
+          accessMode: 'full',
+          baseAccessMode: 'full',
+        });
+        await act(async () => {
+          screen.getByText('Login Alice').click();
+        });
+        (authService.getSessionStatus as Mock).mockResolvedValueOnce({
+          isUnlocked: false,
+          hasCachedSession: false,
+          accessMode: 'locked',
+          baseAccessMode: 'locked',
+        });
+        setVisibility('visible');
+        await act(async () => {
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+        await waitFor(() => {
+          expect(screen.getByTestId('is-authenticated').textContent).toBe('false');
+        });
+      };
+
+      // First inactivity auto-logout shows notice
+      await triggerInactivityLogout();
+      expect(screen.getByTestId('auto-logout-notice').textContent).toBe('inactivity');
+
+      // Dismissing persists the flag
+      await act(async () => {
+        screen.getByText('Dismiss AutoLogout Notice').click();
+      });
+      expect(screen.getByTestId('auto-logout-notice').textContent).toBe('null');
+      expect(localStorage.getItem(INACTIVITY_LOGOUT_NOTICE_DISMISSED_KEY)).toBe('true');
+
+      // Second inactivity auto-logout stays silent
+      await triggerInactivityLogout();
+      expect(screen.getByTestId('auto-logout-notice').textContent).toBe('null');
+
+      // Background auto-logout notice remains independent and still appears
+      const bgCfg = makeAppConfig(300, 'public');
+      bgCfg.securityPolicy.autoLogoutSeconds = 900;
+      bgCfg.securityPolicy.autoLogoutOnHide = true;
+      (authService.getSessionStatus as Mock).mockResolvedValueOnce({
+        isUnlocked: true,
+        hasCachedSession: true,
+        accessMode: 'full',
+        baseAccessMode: 'full',
+      });
+      (settingsService.getConfig as Mock).mockResolvedValueOnce(bgCfg);
+      await act(async () => {
+        screen.getByText('Login Alice').click();
+      });
+      await waitFor(() => {
+        expect(sessionCtx.autoLogoutOnHide).toBe(true);
+      });
+      setVisibility('hidden');
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('is-authenticated').textContent).toBe('false');
+      });
+      expect(screen.getByTestId('auto-logout-notice').textContent).toBe('background');
+    } finally {
+      localStorage.removeItem(INACTIVITY_LOGOUT_NOTICE_DISMISSED_KEY);
       if (originalVisibility) {
         Object.defineProperty(document, 'visibilityState', originalVisibility);
       } else {

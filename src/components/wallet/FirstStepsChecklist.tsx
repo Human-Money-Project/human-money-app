@@ -17,6 +17,7 @@ import {
 import { Card } from "../ui/Card";
 import { Button } from "../ui/Button";
 import { ModalShell } from "../ui/ModalShell";
+import { ConfirmationModal } from "../ui/ConfirmationModal";
 import { useNavigation } from "../../context/NavigationContext";
 import { PublicProfile } from "../../types";
 import {
@@ -240,6 +241,7 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
         isOfflineStartChosen(offlineScope),
     );
     const [showSkipSyncWarning, setShowSkipSyncWarning] = useState(false);
+    const [dismissConfirmPhase, setDismissConfirmPhase] = useState<'start' | 'security' | null>(null);
 
     useEffect(() => {
         try {
@@ -283,8 +285,8 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
         return null;
     }
 
-    const handleDismissPhase = () => {
-        if (showPhase1) {
+    const handleDismissPhase = (phase: 'start' | 'security') => {
+        if (phase === 'start') {
             setIsStartDismissed(true);
             try {
                 localStorage.setItem(startDismissKey, "true");
@@ -371,7 +373,7 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
                     </div>
                     <button
                         type="button"
-                        onClick={handleDismissPhase}
+                        onClick={() => setDismissConfirmPhase(showPhase1 ? 'start' : 'security')}
                         aria-label={t("dashboard.dismissChecklist")}
                         title={t("dashboard.dismissChecklist")}
                         className="shrink-0 p-1 rounded-lg text-theme-light hover:text-theme-secondary hover:bg-bg-app transition-colors cursor-pointer"
@@ -473,6 +475,46 @@ export const FirstStepsChecklist: React.FC<FirstStepsChecklistProps> = ({
                     </div>
                 )}
             </Card>
+
+            <ConfirmationModal
+                isOpen={dismissConfirmPhase !== null}
+                title={
+                    dismissConfirmPhase === 'start'
+                        ? t(
+                              "dashboard.setupChecklist.dismissPhase1ConfirmTitle",
+                              "Schnellstart dauerhaft ausblenden?",
+                          )
+                        : t(
+                              "dashboard.setupChecklist.dismissPhase2ConfirmTitle",
+                              "Sicherheits-Hinweise dauerhaft ausblenden?",
+                          )
+                }
+                description={
+                    dismissConfirmPhase === 'start'
+                        ? t(
+                              "dashboard.setupChecklist.dismissPhase1ConfirmDesc",
+                              "Diese Schnellstart-Punkte helfen dir bei den wichtigsten Grundlagen beim Einrichten. Wirklich für immer ausblenden?",
+                          )
+                        : t(
+                              "dashboard.setupChecklist.dismissPhase2ConfirmDesc",
+                              "Diese Schritte helfen dir, dein Profil und deine Gutscheine gegen Verlust abzusichern. Wirklich für immer ausblenden?",
+                          )
+                }
+                cancelText={t("common.cancel", "Abbrechen")}
+                confirmText={t(
+                    "dashboard.setupChecklist.dismissConfirmBtn",
+                    "Dauerhaft ausblenden",
+                )}
+                confirmVariant="primary"
+                onCancel={() => setDismissConfirmPhase(null)}
+                onConfirm={() => {
+                    const phase = dismissConfirmPhase;
+                    setDismissConfirmPhase(null);
+                    if (phase) {
+                        handleDismissPhase(phase);
+                    }
+                }}
+            />
 
             <ModalShell
                 isOpen={showSkipSyncWarning && activeStep?.id === "sync"}

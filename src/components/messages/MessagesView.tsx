@@ -458,7 +458,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                         className="gap-1.5"
                     >
                         <RefreshCw size={14} className={isSyncing ? "animate-spin" : ""} />
-                        <span className="hidden sm:inline">{t("common.refreshBtn", "Aktualisieren")}</span>
+                        <span className="hidden @[360px]:inline whitespace-nowrap">{t("common.refreshBtn", "Aktualisieren")}</span>
                     </Button>
                     <Button
                         size="sm"
@@ -473,7 +473,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                         className="gap-1.5"
                     >
                         <MessageSquarePlus size={15} />
-                        <span className="hidden sm:inline">{t("messages.newMessageBtn", "Neue Nachricht")}</span>
+                        <span className="hidden @[360px]:inline whitespace-nowrap">{t("messages.newMessageBtn", "Neue Nachricht")}</span>
                     </Button>
                 </div>
             }

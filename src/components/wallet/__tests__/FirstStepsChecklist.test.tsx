@@ -204,8 +204,16 @@ describe('FirstStepsChecklist (2-phase guided onboarding)', () => {
             />,
         );
 
-        // Dismiss Phase 1
+        // Dismiss Phase 1 requires confirmation: cancelling keeps it visible
         fireEvent.click(screen.getByTestId('dismiss-checklist-button'));
+        expect(screen.getByText(/Schnellstart dauerhaft ausblenden/i)).toBeInTheDocument();
+        expect(screen.getByTestId('first-steps-checklist')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: /Abbrechen|Cancel/i }));
+        expect(screen.getByTestId('first-steps-checklist')).toBeInTheDocument();
+
+        // Confirming dismisses Phase 1
+        fireEvent.click(screen.getByTestId('dismiss-checklist-button'));
+        fireEvent.click(screen.getByRole('button', { name: /Dauerhaft ausblenden|Hide permanently/i }));
         expect(screen.queryByTestId('first-steps-checklist')).not.toBeInTheDocument();
 
         // First voucher arrives -> Phase 2 MUST appear independently
@@ -233,6 +241,15 @@ describe('FirstStepsChecklist (2-phase guided onboarding)', () => {
 
         fireEvent.click(screen.getByTestId('checklist-step-backup'));
         expect(mockNavigate).toHaveBeenCalledWith({ view: 'settings', initialSection: 'backup' });
+
+        // Dismissing Phase 2 also requires confirmation
+        fireEvent.click(screen.getByTestId('dismiss-checklist-button'));
+        expect(screen.getByText(/Sicherheits-Hinweise dauerhaft ausblenden/i)).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: /Abbrechen|Cancel/i }));
+        expect(screen.getByTestId('first-steps-checklist')).toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('dismiss-checklist-button'));
+        fireEvent.click(screen.getByRole('button', { name: /Dauerhaft ausblenden|Hide permanently/i }));
+        expect(screen.queryByTestId('first-steps-checklist')).not.toBeInTheDocument();
     });
 
     it('hides completely for configured users even when optional quickPin is not set', () => {
@@ -298,6 +315,7 @@ describe('FirstStepsChecklist (2-phase guided onboarding)', () => {
             />,
         );
         fireEvent.click(screen.getByTestId('dismiss-checklist-button'));
+        fireEvent.click(screen.getByRole('button', { name: /Dauerhaft ausblenden|Hide permanently/i }));
         expect(screen.queryByTestId('first-steps-checklist')).not.toBeInTheDocument();
         unmount();
 
