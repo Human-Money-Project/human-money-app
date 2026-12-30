@@ -1,5 +1,5 @@
 // src/components/marketplace/MarketplaceView.tsx
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     ChevronDown,
@@ -13,6 +13,21 @@ import {
 } from 'lucide-react';
 import { useOptionalNavigation } from '../../context/NavigationContext';
 import { formatLastSyncLabel } from '../../utils/appNotices';
+import {
+    DEFAULT_GEO_RADIUS_KM,
+    applyPrivacyJitter,
+    formatGeoCircle,
+    normalizeCoordinates,
+    normalizeGeoList,
+    parseGeoCircle,
+} from '../../utils/geoUtils';
+import {
+    MarketSearchOrigin,
+    clearMarketSearchOrigin,
+    formatSearchOriginCoords,
+    loadMarketSearchOrigin,
+    saveMarketSearchOrigin,
+} from '../../utils/marketSearchOrigin';
 import { isExactSameUserId } from '../../utils/userIdHelper';
 import { AlertBanner } from '../ui/AlertBanner';
 import { Button } from '../ui/Button';
@@ -27,6 +42,8 @@ import { MarketplaceOptionsPanel } from './MarketplaceOptionsPanel';
 import { MarketPersonView } from './MarketPersonView';
 import { MineTab } from './MineTab';
 import { PeopleTab } from './PeopleTab';
+import { SearchOriginModal, formatSearchOriginPlaceLabel } from './SearchOriginModal';
+import { formatGeoCircleCenterCoords } from './useProfileCardEditor';
 import { useMarketplaceView, type MarketplaceTab } from './useMarketplaceView';
 
 export type { MarketplaceTab } from './useMarketplaceView';
@@ -52,6 +69,83 @@ export function MarketplaceView({
         initialTab,
         initialOpenEditor,
     });
+    const activeProfileId = view.currentProfile.profile.id ?? null;
+    const [isSearchOriginOpen, setIsSearchOriginOpen] = useState(false);
+    const [storedSearchOrigin, setStoredSearchOrigin] = useState<MarketSearchOrigin | null>(() =>
+        loadMarketSearchOrigin(activeProfileId),
+    );
+
+    useEffect(() => {
+        setStoredSearchOrigin(loadMarketSearchOrigin(activeProfileId));
+    }, [activeProfileId, view.isProfileEditorOpen]);
+
+    const effectiveSearchOrigin = useMemo<MarketSearchOrigin | null>(() => {
+        if (storedSearchOrigin) return storedSearchOrigin;
+        const primaryGeo = normalizeGeoList(view.currentProfile.profile.geo)[0];
+        if (primaryGeo) {
+            const parsed = parseGeoCircle(primaryGeo);
+            if (parsed) {
+                return { lat: parsed.lat, lon: parsed.lon, source: 'card' };
+            }
+        }
+        const normalizedCoords = view.currentProfile.profile.coordinates
+            ? normalizeCoordinates(view.currentProfile.profile.coordinates)
+            : null;
+        if (normalizedCoords) {
+            const [latStr, lonStr] = normalizedCoords.split(',').map((s) => s.trim());
+            const lat = Number(latStr);
+            const lon = Number(lonStr);
+            if (Number.isFinite(lat) && Number.isFinite(lon)) {
+                return { lat, lon, source: 'card' };
+            }
+        }
+        return null;
+    }, [storedSearchOrigin, view.currentProfile.profile.geo, view.currentProfile.profile.coordinates]);
+
+    const effectiveMyCoordinates = effectiveSearchOrigin
+        ? formatSearchOriginCoords(effectiveSearchOrigin)
+        : view.currentProfile.profile.coordinates;
+    const searchOriginLabel = formatSearchOriginPlaceLabel(effectiveSearchOrigin);
+    const profileGeoEmpty = normalizeGeoList(view.currentProfile.profile.geo).length === 0;
+
+    const handleSaveSearchOrigin = (origin: MarketSearchOrigin): boolean => {
+        const saved = saveMarketSearchOrigin(activeProfileId, origin);
+        if (saved) {
+            setStoredSearchOrigin(saved);
+            return true;
+        }
+        return false;
+    };
+
+    const handleResetSearchOrigin = () => {
+        clearMarketSearchOrigin(activeProfileId);
+        setStoredSearchOrigin(null);
+    };
+
+    const handleApplyOriginAsPrimaryRegion = async (origin: MarketSearchOrigin) => {
+        if (!view.myProfile) return;
+        const jittered = applyPrivacyJitter(origin.lat, origin.lon, DEFAULT_GEO_RADIUS_KM);
+        const circleStr = formatGeoCircle(jittered.lat, jittered.lon, DEFAULT_GEO_RADIUS_KM);
+        if (!circleStr) return;
+        const syncedCoords =
+            view.myProfile.visibility.coordinates !== 'nobody' &&
+            !view.myProfile.profile.coordinates?.trim()
+                ? formatGeoCircleCenterCoords(circleStr)
+                : view.myProfile.profile.coordinates;
+        await view.handleSaveProfile({
+            profile: {
+                ...view.myProfile.profile,
+                geo: normalizeGeoList([circleStr]),
+                coordinates: syncedCoords,
+            },
+            visibility: view.myProfile.visibility,
+            skills: view.myProfile.skills,
+            maxHops: view.myProfile.maxHops,
+            validityYears: view.myProfile.validityYears,
+            allowInquiries: view.myProfile.allowInquiries,
+            published: view.myProfile.published,
+        });
+    };
     const [muteTarget, setMuteTarget] = useState<{ did: string; name: string } | null>(null);
     const [isMuting, setIsMuting] = useState(false);
 
@@ -268,7 +362,9 @@ export function MarketplaceView({
                             items={view.snapshot?.board || []}
                             people={view.snapshot?.people || []}
                             myProfile={view.currentProfile}
-                            myCoordinates={view.currentProfile.profile.coordinates}
+                            myCoordinates={effectiveMyCoordinates}
+                            searchOriginLabel={searchOriginLabel}
+                            onOpenSearchOrigin={() => setIsSearchOriginOpen(true)}
                             myPictureUrl={view.currentProfile.profile.pictureUrl}
                             maxDistanceKm={view.maxDistanceKm}
                             onMaxDistanceChange={view.setMaxDistanceKm}
@@ -313,7 +409,9 @@ export function MarketplaceView({
                     {view.activeTab === 'people' && (
                         <PeopleTab
                             people={view.snapshot?.people || []}
-                            myCoordinates={view.currentProfile.profile.coordinates}
+                            myCoordinates={effectiveMyCoordinates}
+                            searchOriginLabel={searchOriginLabel}
+                            onOpenSearchOrigin={() => setIsSearchOriginOpen(true)}
                             maxDistanceKm={view.maxDistanceKm}
                             onMaxDistanceChange={view.setMaxDistanceKm}
                             onSelectPerson={(person) =>
@@ -395,6 +493,20 @@ export function MarketplaceView({
                 }}
                 onConfirmPublishAndAd={view.handleConfirmPublishAndAd}
                 onNavigate={view.navigate}
+            />
+
+            <SearchOriginModal
+                isOpen={isSearchOriginOpen}
+                onClose={() => setIsSearchOriginOpen(false)}
+                effectiveOrigin={effectiveSearchOrigin}
+                hasStoredOrigin={Boolean(storedSearchOrigin)}
+                profileGeoEmpty={profileGeoEmpty}
+                countryHint={view.currentProfile.profile.address?.country}
+                onSaveOrigin={handleSaveSearchOrigin}
+                onResetOrigin={handleResetSearchOrigin}
+                onApplyAsPrimaryRegion={
+                    view.myProfile ? handleApplyOriginAsPrimaryRegion : undefined
+                }
             />
         </PageLayout>
     );

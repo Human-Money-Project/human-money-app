@@ -452,13 +452,16 @@ describe('GeoRegionEditor', () => {
             expect(screen.getByTestId('geo-exact-center-checkbox')).not.toBeChecked();
 
             // 3. Even if exactCenter is currently checked in the open picker, resizing private region 0 MUST stay jittered
+            // Default tiered cap at 80 km is 4 km (u ~= 0.75 -> ~3.46 km before rounding), well above 0.
             fireEvent.click(screen.getByTestId('geo-exact-center-checkbox'));
             fireEvent.click(screen.getByTestId('geo-tier-0-80'));
             const afterResize = JSON.parse(screen.getByTestId('controlled-geo-output').textContent || '[]') as string[];
             expect(afterResize[0]).not.toBe('50.98:11.04:80');
             const resized0 = geoUtils.parseGeoCircle(afterResize[0])!;
             expect(resized0.radiusKm).toBe(80);
-            expect(geoUtils.haversineKm(50.98, 11.04, resized0.lat, resized0.lon)).toBeGreaterThan(10);
+            const resizedDist = geoUtils.haversineKm(50.98, 11.04, resized0.lat, resized0.lon);
+            expect(resizedDist).toBeGreaterThan(1);
+            expect(resizedDist).toBeLessThanOrEqual(4.9);
             expect(screen.queryByTestId('geo-recognized-banner')).not.toBeInTheDocument();
 
             // 4. Conversely, unchecking exactCenter and resizing exact storefront region 1 preserves exact center
@@ -517,21 +520,22 @@ describe('GeoRegionEditor', () => {
                 </UiModeProvider>,
             );
 
-            // Region 1: Erfurt (default 5 km)
+            // Region 1: Erfurt (starts at default 5 km; no pre-selection tiles before picking a place)
+            expect(screen.queryByTestId('geo-default-tier-20')).not.toBeInTheDocument();
             fireEvent.change(screen.getByTestId('geo-place-search-input'), { target: { value: 'Erfurt' } });
             fireEvent.click(screen.getByTestId('geo-offline-city-Erfurt'));
 
-            // Region 2: Berlin (20 km)
+            // Region 2: Berlin (choose city first, then switch to 20 km on its region card)
             fireEvent.click(screen.getByTestId('geo-add-another-btn'));
-            fireEvent.click(screen.getByTestId('geo-default-tier-20'));
             fireEvent.change(screen.getByTestId('geo-place-search-input'), { target: { value: 'Berlin' } });
             fireEvent.click(screen.getByTestId('geo-offline-city-Berlin'));
+            fireEvent.click(screen.getByTestId('geo-tier-1-20'));
 
-            // Region 3: Hamburg (80 km)
+            // Region 3: Hamburg (choose city first, then switch to 80 km on its region card)
             fireEvent.click(screen.getByTestId('geo-add-another-btn'));
-            fireEvent.click(screen.getByTestId('geo-default-tier-80'));
             fireEvent.change(screen.getByTestId('geo-place-search-input'), { target: { value: 'Hamburg' } });
             fireEvent.click(screen.getByTestId('geo-offline-city-Hamburg'));
+            fireEvent.click(screen.getByTestId('geo-tier-2-80'));
 
             const card0 = screen.getByTestId('geo-region-card-0');
             const card1 = screen.getByTestId('geo-region-card-1');
@@ -592,5 +596,181 @@ describe('GeoRegionEditor', () => {
         const offlineBadge = within(preview).getByTestId('geo-map-offline-badge');
         expect(offlineBadge.tagName.toLowerCase()).not.toBe('text');
         expect(svg?.contains(offlineBadge)).toBe(false);
+    });
+
+    it('shows PLZ online hint, triggers Enter online search with countryHint, supports X clear, and keeps search state across collapse', async () => {
+        const nominatimSpy = vi
+            .spyOn(geoUtils, 'searchPlacesNominatim')
+            .mockResolvedValue([
+                {
+                    displayName: '50667 Köln, Deutschland',
+                    shortLabel: 'Köln, DE',
+                    lat: 50.9375,
+                    lon: 6.9603,
+                },
+            ]);
+        const onPendingSearchChange = vi.fn();
+
+        try {
+            render(
+                <UiModeProvider initialMode="simple">
+                    <GeoRegionEditor
+                        geo={[]}
+                        onChange={vi.fn()}
+                        addressForShortcut={{ country: 'Deutschland' }}
+                        onPendingSearchChange={onPendingSearchChange}
+                    />
+                </UiModeProvider>,
+            );
+
+            const input = screen.getByTestId('geo-place-search-input');
+            // Empty Enter must NOT trigger any online request
+            fireEvent.keyDown(input, { key: 'Enter' });
+            expect(nominatimSpy).not.toHaveBeenCalled();
+
+            // Pure PLZ shows specific PLZ hint and keeps pending state even when collapsed
+            fireEvent.change(input, { target: { value: '50667' } });
+            expect(screen.getByTestId('geo-plz-online-hint')).toBeInTheDocument();
+            expect(screen.getByTestId('geo-online-search-btn')).not.toBeDisabled();
+            expect(onPendingSearchChange).toHaveBeenLastCalledWith({
+                hasText: true,
+                isSearching: false,
+                query: '50667',
+            });
+
+            fireEvent.click(screen.getByTestId('geo-region-disclosure-toggle'));
+            expect(onPendingSearchChange).toHaveBeenLastCalledWith({
+                hasText: true,
+                isSearching: false,
+                query: '50667',
+            });
+
+            fireEvent.click(screen.getByTestId('geo-region-disclosure-toggle'));
+            expect(screen.getByTestId('geo-place-search-input')).toHaveValue('50667');
+
+            // Pressing Enter appends countryHint for pure PLZ queries
+            fireEvent.keyDown(screen.getByTestId('geo-place-search-input'), { key: 'Enter' });
+            await waitFor(() => {
+                expect(nominatimSpy).toHaveBeenCalledWith(
+                    '50667, Deutschland',
+                    expect.objectContaining({ limit: 5 }),
+                );
+            });
+
+            // Non-PLZ unknown query shows generic offline-miss hint and clear X resets it
+            fireEvent.change(screen.getByTestId('geo-place-search-input'), { target: { value: 'Zzyzxville' } });
+            expect(screen.getByTestId('geo-offline-empty-hint')).toBeInTheDocument();
+            expect(screen.queryByTestId('geo-plz-online-hint')).not.toBeInTheDocument();
+
+            fireEvent.click(screen.getByTestId('geo-place-search-clear-btn'));
+            expect(screen.getByTestId('geo-place-search-input')).toHaveValue('');
+            expect(onPendingSearchChange).toHaveBeenLastCalledWith({
+                hasText: false,
+                isSearching: false,
+                query: '',
+            });
+        } finally {
+            nominatimSpy.mockRestore();
+        }
+    });
+
+    it('uses wider 0.5*R jitter when strongProtection is checked under Advanced', () => {
+        const randomSpy = vi
+            .spyOn(globalThis.crypto, 'getRandomValues')
+            .mockImplementation(<T extends ArrayBufferView | null>(arr: T): T => {
+                if (arr instanceof Uint32Array) {
+                    arr[0] = 0xc000_0000; // u = 0.75
+                    arr[1] = 0x4000_0000; // due east
+                }
+                return arr;
+            });
+
+        try {
+            render(
+                <UiModeProvider initialMode="expert">
+                    <ControlledEditor initialGeo={[]} />
+                </UiModeProvider>,
+            );
+
+            fireEvent.click(screen.getByTestId('geo-strong-protection-checkbox'));
+            fireEvent.change(screen.getByTestId('geo-place-search-input'), { target: { value: 'Erfurt' } });
+            fireEvent.click(screen.getByTestId('geo-offline-city-Erfurt'));
+            fireEvent.click(screen.getByTestId('geo-tier-0-80'));
+
+            const out = JSON.parse(screen.getByTestId('controlled-geo-output').textContent || '[]') as string[];
+            const resized = geoUtils.parseGeoCircle(out[0])!;
+            const dist = geoUtils.haversineKm(50.98, 11.04, resized.lat, resized.lon);
+            // Default cap at 80 km is 4 km; strongProtection uses 0.5 * 80 * sqrt(0.75) ~= 34.6 km
+            expect(dist).toBeGreaterThan(20);
+            expect(dist).toBeLessThanOrEqual(40.9);
+            expect(screen.getByTestId('geo-radius-explanation-0')).toBeInTheDocument();
+        } finally {
+            randomSpy.mockRestore();
+        }
+    });
+
+    it('aborts an in-flight online search when selecting an offline city so stale responses cannot overwrite it', async () => {
+        let resolveOnline!: (value: geoUtils.NominatimPlaceCandidate[]) => void;
+        let capturedSignal: AbortSignal | undefined;
+        const nominatimSpy = vi
+            .spyOn(geoUtils, 'searchPlacesNominatim')
+            .mockImplementationOnce((_q, opts) => {
+                capturedSignal = opts?.signal;
+                return new Promise((resolve) => {
+                    resolveOnline = resolve;
+                });
+            });
+        const onChange = vi.fn();
+
+        try {
+            render(
+                <UiModeProvider initialMode="simple">
+                    <GeoRegionEditor geo={[]} onChange={onChange} />
+                </UiModeProvider>,
+            );
+
+            const input = screen.getByTestId('geo-place-search-input');
+            fireEvent.change(input, { target: { value: 'Berlin' } });
+            fireEvent.keyDown(input, { key: 'Enter' });
+            expect(nominatimSpy).toHaveBeenCalledTimes(1);
+
+            fireEvent.click(screen.getByTestId('geo-offline-city-Berlin'));
+            expect(capturedSignal?.aborted).toBe(true);
+            expect(onChange).toHaveBeenCalledTimes(1);
+
+            // Late online response must be flushed via act and ignored completely
+            await act(async () => {
+                resolveOnline([
+                    { displayName: 'Berlin, US', shortLabel: 'Berlin, US', lat: 44.46, lon: -71.18 },
+                ]);
+                await Promise.resolve();
+            });
+            expect(onChange).toHaveBeenCalledTimes(1);
+            expect(screen.queryByTestId('geo-online-results')).not.toBeInTheDocument();
+        } finally {
+            nominatimSpy.mockRestore();
+        }
+    });
+
+    it('focuses the search input after re-expanding a collapsed section when expandSignal and focusSignal increment', () => {
+        const { rerender } = render(
+            <UiModeProvider initialMode="simple">
+                <GeoRegionEditor geo={[]} onChange={vi.fn()} expandSignal={0} focusSignal={0} />
+            </UiModeProvider>,
+        );
+
+        fireEvent.change(screen.getByTestId('geo-place-search-input'), { target: { value: '50667' } });
+        fireEvent.click(screen.getByTestId('geo-region-disclosure-toggle'));
+        expect(screen.queryByTestId('geo-place-search-input')).not.toBeInTheDocument();
+
+        rerender(
+            <UiModeProvider initialMode="simple">
+                <GeoRegionEditor geo={[]} onChange={vi.fn()} expandSignal={1} focusSignal={1} />
+            </UiModeProvider>,
+        );
+
+        const reExpandedInput = screen.getByTestId('geo-place-search-input');
+        expect(reExpandedInput).toHaveValue('50667');
+        expect(reExpandedInput).toHaveFocus();
     });
 });

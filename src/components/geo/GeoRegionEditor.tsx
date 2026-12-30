@@ -1,15 +1,13 @@
 // src/components/geo/GeoRegionEditor.tsx
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     ChevronDown,
     ExternalLink,
     Globe,
     MapPin,
-    Navigation,
     Plus,
     RefreshCw,
-    Search,
     ShieldCheck,
     X,
 } from 'lucide-react';
@@ -26,35 +24,40 @@ import {
     formatGeoCircle,
     GEO_RADIUS_PRESETS,
     GeoCircle,
-    GeoLocationError,
-    getCurrentDeviceCoordinates,
-    isAbortError,
-    isGeoLocationError,
     isValidGeoEntry,
     MAX_GEO_ENTRIES,
     MAX_GEO_RADIUS_KM,
     MIN_GEO_RADIUS_KM,
-    NominatimPlaceCandidate,
     normalizeGeoList,
     parseGeoCircle,
-    searchPlacesNominatim,
 } from '../../utils/geoUtils';
 import { openStrictHttpsUrl } from '../../utils/externalLinks';
+import { formatGeoChipLabel } from '../../utils/offlineGeoMap';
 import {
-    findUniqueExactOfflineCity,
-    formatGeoChipLabel,
-    OfflineCity,
-    searchOfflineCities,
-} from '../../utils/offlineGeoMap';
-import { translateError } from '../../utils/errorHelper';
-import { LocationErrorNotice } from './LocationErrorNotice';
+    GeoPlaceAnchor,
+    GeoPlaceAnchorSource,
+    GeoPlacePendingState,
+    GeoPlacePicker,
+} from './GeoPlacePicker';
 import { GEO_CIRCLE_PALETTE, OfflineGeoMapPreview } from './OfflineGeoMapPreview';
+
+export interface PrimaryOriginAnchor {
+    lat: number;
+    lon: number;
+    label?: string;
+    source: GeoPlaceAnchorSource;
+}
 
 export interface GeoRegionEditorProps {
     geo: string[];
     onChange: (nextGeo: string[]) => void;
     addressForShortcut?: Address;
     compact?: boolean;
+    onPendingSearchChange?: (pending: GeoPlacePendingState) => void;
+    onPrimaryOriginAnchorChange?: (anchor: PrimaryOriginAnchor | null) => void;
+    expandSignal?: number;
+    focusSignal?: number;
+    pendingError?: string | null;
 }
 
 const PRESET_LABEL_KEYS: Record<(typeof GEO_RADIUS_PRESETS)[number], { key: string; fallback: string }> = {
@@ -64,18 +67,31 @@ const PRESET_LABEL_KEYS: Record<(typeof GEO_RADIUS_PRESETS)[number], { key: stri
     300: { key: 'profile.geo.tierMacro', fallback: 'Großraum (300 km)' },
 };
 
+interface EphemeralAnchor {
+    lat: number;
+    lon: number;
+    exact: boolean;
+    label?: string;
+    source: GeoPlaceAnchorSource;
+}
+
 /**
  * Address-independent, offline-first collapsible editor for 0..3 privacy-jittered circular
- * geo regions (`lat:lon:radius_km`) with offline city search, mobile-ready offline GPS,
- * Nominatim disambiguation, zoomable offline SVG preview, and OpenStreetMap check link.
+ * geo regions (`lat:lon:radius_km`) using the shared `GeoPlacePicker` and offline SVG preview.
+ * First choose the place (starts at 5 km), then adjust its radius on the region card.
  */
 export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
     geo,
     onChange,
     addressForShortcut,
     compact = false,
+    onPendingSearchChange,
+    onPrimaryOriginAnchorChange,
+    expandSignal = 0,
+    focusSignal = 0,
+    pendingError = null,
 }) => {
-    const { t, i18n } = useTranslation();
+    const { t } = useTranslation();
 
     const normalizedEntries = useMemo(() => normalizeGeoList(geo), [geo]);
     const parsedCircles = useMemo(
@@ -85,44 +101,32 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
 
     // Ephemeral in-RAM anchors keyed by canonical string so we never persist raw locations
     // and never random-walk when reopening a saved profile.
-    const [anchorByEntry, setAnchorByEntry] = useState<Record<string, { lat: number; lon: number; exact: boolean }>>({});
+    const [anchorByEntry, setAnchorByEntry] = useState<Record<string, EphemeralAnchor>>({});
     const [isExpanded, setIsExpanded] = useState<boolean>(() => normalizedEntries.length === 0);
     const userInteractedRef = useRef(false);
     const [showPrivacyInfo, setShowPrivacyInfo] = useState<boolean>(false);
     const [isPickerOpen, setIsPickerOpen] = useState<boolean>(false);
     const [searchQuery, setSearchQuery] = useState('');
-    const [defaultRadiusKm, setDefaultRadiusKm] = useState<number>(DEFAULT_GEO_RADIUS_KM);
+    const [pickerIsSearching, setPickerIsSearching] = useState(false);
+    const [focusPending, setFocusPending] = useState(false);
     const [exactCenter, setExactCenter] = useState<boolean>(false);
-    const [onlineCandidates, setOnlineCandidates] = useState<NominatimPlaceCandidate[]>([]);
+    const [strongProtection, setStrongProtection] = useState<boolean>(false);
     const [recognizedNotice, setRecognizedNotice] = useState<{
         label: string;
         exact: boolean;
         publicLabel?: string;
     } | null>(null);
-    const [isSearching, setIsSearching] = useState(false);
-    const [localError, setLocalError] = useState<string | GeoLocationError | null>(null);
     const [manualEntryInput, setManualEntryInput] = useState('');
     const [customRadiusDrafts, setCustomRadiusDrafts] = useState<Record<string, string>>({});
 
-    // Async race & unmount protection + latest state refs for in-flight search/GPS completions.
-    const isMountedRef = useRef(true);
-    const requestSeqRef = useRef(0);
-    const abortControllerRef = useRef<AbortController | null>(null);
     const entriesRef = useRef(normalizedEntries);
-    const defaultRadiusRef = useRef(defaultRadiusKm);
     const exactCenterRef = useRef(exactCenter);
+    const strongProtectionRef = useRef(strongProtection);
+    const lastExpandSignalRef = useRef(expandSignal);
+    const lastFocusSignalRef = useRef(focusSignal);
     entriesRef.current = normalizedEntries;
-    defaultRadiusRef.current = defaultRadiusKm;
     exactCenterRef.current = exactCenter;
-
-    useEffect(() => {
-        isMountedRef.current = true;
-        return () => {
-            isMountedRef.current = false;
-            abortControllerRef.current?.abort();
-            abortControllerRef.current = null;
-        };
-    }, []);
+    strongProtectionRef.current = strongProtection;
 
     useEffect(() => {
         if (!userInteractedRef.current) {
@@ -130,68 +134,122 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
         }
     }, [normalizedEntries.length]);
 
+    useEffect(() => {
+        if (expandSignal > 0 && expandSignal !== lastExpandSignalRef.current) {
+            lastExpandSignalRef.current = expandSignal;
+            userInteractedRef.current = true;
+            setIsExpanded(true);
+            if (entriesRef.current.length > 0 && searchQuery.trim().length > 0) {
+                setIsPickerOpen(true);
+            }
+        }
+    }, [expandSignal, searchQuery]);
+
+    useEffect(() => {
+        if (focusSignal > 0 && focusSignal !== lastFocusSignalRef.current) {
+            lastFocusSignalRef.current = focusSignal;
+            setFocusPending(true);
+        }
+    }, [focusSignal]);
+
+    const handleFocusConsumed = useCallback(() => {
+        setFocusPending(false);
+    }, []);
+
+    const showPicker = normalizedEntries.length === 0 || isPickerOpen;
+    const effectiveHasText = showPicker && searchQuery.trim().length > 0;
+    const effectiveIsSearching = isExpanded && showPicker && pickerIsSearching;
+
+    useEffect(() => {
+        onPendingSearchChange?.({
+            hasText: effectiveHasText,
+            isSearching: effectiveIsSearching,
+            query: effectiveHasText ? searchQuery : '',
+        });
+    }, [effectiveHasText, effectiveIsSearching, searchQuery, onPendingSearchChange]);
+
+    // Notify parent of the ephemeral raw anchor for geo[0] (never persisted in profile.geo).
+    useEffect(() => {
+        if (!onPrimaryOriginAnchorChange) return;
+        const primaryRaw = normalizedEntries[0];
+        const primaryAnchor = primaryRaw ? anchorByEntry[primaryRaw] : undefined;
+        if (primaryAnchor) {
+            onPrimaryOriginAnchorChange({
+                lat: primaryAnchor.lat,
+                lon: primaryAnchor.lon,
+                ...(primaryAnchor.label ? { label: primaryAnchor.label } : {}),
+                source: primaryAnchor.source,
+            });
+        } else {
+            onPrimaryOriginAnchorChange(null);
+        }
+    }, [normalizedEntries, anchorByEntry, onPrimaryOriginAnchorChange]);
+
     const handleToggleOpen = (next: boolean) => {
         userInteractedRef.current = true;
+        if (!next) {
+            // Closing unmounts GeoPlacePicker which aborts any in-flight search; keep searchQuery intact.
+            setPickerIsSearching(false);
+        }
         setIsExpanded(next);
     };
 
-    const cancelPendingSearch = () => {
-        requestSeqRef.current += 1;
-        abortControllerRef.current?.abort();
-        abortControllerRef.current = null;
-        setIsSearching(false);
-    };
-
-    const offlineMatches: OfflineCity[] = useMemo(
-        () => searchOfflineCities(searchQuery, 5),
-        [searchQuery],
-    );
+    const handlePickerPendingChange = useCallback((pending: GeoPlacePendingState) => {
+        setPickerIsSearching(pending.isSearching);
+    }, []);
 
     const originAnchors = useMemo(
         () => normalizedEntries.map((entry) => anchorByEntry[entry] ?? null),
         [normalizedEntries, anchorByEntry],
     );
 
-    const hasAddressShortcut = Boolean(addressForShortcut?.city?.trim() || addressForShortcut?.zipCode?.trim());
-    const showPicker = normalizedEntries.length === 0 || isPickerOpen;
-
     const buildCircleFromAnchor = (
         anchorLat: number,
         anchorLon: number,
         radiusKm: number,
         useExactCenter: boolean = exactCenterRef.current,
+        useStrongProtection: boolean = strongProtectionRef.current,
     ): string | null => {
         const coords = useExactCenter
             ? { lat: anchorLat, lon: anchorLon }
-            : applyPrivacyJitter(anchorLat, anchorLon, radiusKm);
+            : applyPrivacyJitter(anchorLat, anchorLon, radiusKm, {
+                  strongProtection: useStrongProtection,
+              });
         return formatGeoCircle(coords.lat, coords.lon, radiusKm);
     };
 
-    const addCircleFromAnchor = (
-        anchorLat: number,
-        anchorLon: number,
-        label?: string,
-        radiusKm: number = defaultRadiusRef.current,
-        useExactOverride?: boolean,
-    ) => {
+    const handlePlaceSelected = (anchor: GeoPlaceAnchor) => {
         userInteractedRef.current = true;
         const currentEntries = entriesRef.current;
         if (currentEntries.length >= MAX_GEO_ENTRIES) return;
-        const resolvedExact = useExactOverride ?? exactCenterRef.current;
-        const formatted = buildCircleFromAnchor(anchorLat, anchorLon, radiusKm, resolvedExact);
+        const resolvedExact = exactCenterRef.current;
+        const formatted = buildCircleFromAnchor(
+            anchor.lat,
+            anchor.lon,
+            DEFAULT_GEO_RADIUS_KM,
+            resolvedExact,
+            strongProtectionRef.current,
+        );
         if (!formatted) return;
 
         const next = normalizeGeoList([...currentEntries, formatted]);
         setAnchorByEntry((prev) => ({
             ...prev,
-            [formatted]: { lat: anchorLat, lon: anchorLon, exact: resolvedExact },
+            [formatted]: {
+                lat: anchor.lat,
+                lon: anchor.lon,
+                exact: resolvedExact,
+                label: anchor.label,
+                source: anchor.source,
+            },
         }));
         const publicLabel = !resolvedExact ? formatGeoChipLabel(formatted, t) : undefined;
         onChange(next);
         setSearchQuery('');
-        setOnlineCandidates([]);
-        setLocalError(null);
-        setRecognizedNotice(label ? { label, exact: resolvedExact, publicLabel } : null);
+        setPickerIsSearching(false);
+        setRecognizedNotice(
+            anchor.label ? { label: anchor.label, exact: resolvedExact, publicLabel } : null,
+        );
         setExactCenter(false);
         setIsPickerOpen(false);
         setIsExpanded(true);
@@ -217,7 +275,13 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
 
         const anchor = anchorByEntry[currentRaw];
         const updatedRaw = anchor
-            ? buildCircleFromAnchor(anchor.lat, anchor.lon, nextRadiusKm, anchor.exact)
+            ? buildCircleFromAnchor(
+                  anchor.lat,
+                  anchor.lon,
+                  nextRadiusKm,
+                  anchor.exact,
+                  strongProtectionRef.current,
+              )
             : formatGeoCircle(currentCircle.lat, currentCircle.lon, nextRadiusKm);
         if (!updatedRaw) return;
 
@@ -240,13 +304,22 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
         const anchor = anchorByEntry[currentRaw];
         if (!anchor) return;
 
-        const updatedRaw = buildCircleFromAnchor(anchor.lat, anchor.lon, currentCircle.radiusKm, false);
+        const updatedRaw = buildCircleFromAnchor(
+            anchor.lat,
+            anchor.lon,
+            currentCircle.radiusKm,
+            false,
+            strongProtectionRef.current,
+        );
         if (!updatedRaw) return;
 
         const copy = [...normalizedEntries];
         copy[idx] = updatedRaw;
         const next = normalizeGeoList(copy);
-        setAnchorByEntry((prev) => ({ ...prev, [updatedRaw]: { ...anchor, exact: false } }));
+        setAnchorByEntry((prev) => ({
+            ...prev,
+            [updatedRaw]: { ...anchor, exact: false },
+        }));
         clearDraftForEntry(currentRaw);
         setRecognizedNotice(null);
         onChange(next);
@@ -266,114 +339,16 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
         }
     };
 
-    const handleOnlineSearch = async (queryOverride?: string) => {
-        userInteractedRef.current = true;
-        const q = (queryOverride ?? searchQuery).trim();
-        if (!q) return;
-        const seq = ++requestSeqRef.current;
-        abortControllerRef.current?.abort();
-        const controller = new AbortController();
-        abortControllerRef.current = controller;
-
-        setIsSearching(true);
-        setLocalError(null);
-        setOnlineCandidates([]);
-        try {
-            const results = await searchPlacesNominatim(q, {
-                language: i18n.language,
-                limit: 5,
-                signal: controller.signal,
-            });
-            if (!isMountedRef.current || requestSeqRef.current !== seq) return;
-            if (results.length === 0) {
-                setLocalError(
-                    t('profile.geo.noPlaceFound', 'Kein passender Ort gefunden. Bitte prüfe die Schreibweise oder nimm die nächste größere Stadt.'),
-                );
-                return;
-            }
-            if (results.length === 1) {
-                addCircleFromAnchor(results[0].lat, results[0].lon, results[0].shortLabel);
-                return;
-            }
-            setOnlineCandidates(results);
-        } catch (err) {
-            if (!isMountedRef.current || requestSeqRef.current !== seq) return;
-            setLocalError(translateError(err, t));
-        } finally {
-            if (abortControllerRef.current === controller) {
-                abortControllerRef.current = null;
-            }
-            if (isMountedRef.current && requestSeqRef.current === seq) {
-                setIsSearching(false);
-            }
-        }
-    };
-
-    const handleUseAddressShortcut = async () => {
-        userInteractedRef.current = true;
-        if (!addressForShortcut) return;
-        const city = addressForShortcut.city?.trim() || '';
-        const zip = addressForShortcut.zipCode?.trim() || '';
-        const country = addressForShortcut.country?.trim() || '';
-        const parts = [city, zip, country].filter(Boolean);
-        if (parts.length === 0) return;
-
-        if (city && !zip) {
-            const offline = findUniqueExactOfflineCity(city, country);
-            if (offline) {
-                cancelPendingSearch();
-                const label = offline.countryCode ? `${offline.name}, ${offline.countryCode}` : offline.name;
-                addCircleFromAnchor(offline.lat, offline.lon, label);
-                return;
-            }
-        }
-        await handleOnlineSearch(parts.join(', '));
-    };
-
-    const handleUseDeviceGps = async () => {
-        userInteractedRef.current = true;
-        const seq = ++requestSeqRef.current;
-        abortControllerRef.current?.abort();
-        const controller =
-            typeof AbortController !== 'undefined' ? new AbortController() : null;
-        abortControllerRef.current = controller;
-
-        setIsSearching(true);
-        setLocalError(null);
-        setOnlineCandidates([]);
-        try {
-            const coords = await getCurrentDeviceCoordinates({
-                mode: 'region',
-                ...(controller ? { signal: controller.signal } : {}),
-            });
-            if (!isMountedRef.current || requestSeqRef.current !== seq) return;
-            addCircleFromAnchor(
-                coords.lat,
-                coords.lon,
-                t('profile.geo.gpsRecognized', 'Aktueller Gerätestandort'),
-            );
-        } catch (err) {
-            if (!isMountedRef.current || requestSeqRef.current !== seq || isAbortError(err)) return;
-            setLocalError(isGeoLocationError(err) ? err : translateError(err, t));
-        } finally {
-            if (abortControllerRef.current === controller) {
-                abortControllerRef.current = null;
-            }
-            if (isMountedRef.current && requestSeqRef.current === seq) {
-                setIsSearching(false);
-            }
-        }
-    };
-
     const handleAddManualEntry = () => {
         const trimmed = manualEntryInput.trim();
         if (!isValidGeoEntry(trimmed) || entriesRef.current.length >= MAX_GEO_ENTRIES) return;
         userInteractedRef.current = true;
-        cancelPendingSearch();
+        setSearchQuery('');
+        setPickerIsSearching(false);
         onChange(normalizeGeoList([...entriesRef.current, trimmed]));
         setManualEntryInput('');
-        setLocalError(null);
         setRecognizedNotice(null);
+        setIsPickerOpen(false);
         setIsExpanded(true);
     };
 
@@ -411,7 +386,7 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
                 icon={<Globe size={15} className="text-theme-primary" />}
                 title={
                     <span className="text-xs font-black uppercase tracking-wider text-theme-secondary">
-                        {t('profile.geo.titleShort', 'Wirkungsbereich')}
+                        {t('profile.geo.titleShort', 'Standort / Heimatregion')}
                     </span>
                 }
                 badge={
@@ -429,15 +404,30 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
                 buttonClassName="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-left hover:bg-theme-primary/[0.03] transition-colors cursor-pointer"
                 contentClassName="px-1.5 sm:px-2.5 pb-2.5 sm:pb-3 pt-1 space-y-2.5 border-t border-theme-primary/15"
             >
-                {/* Compact empty-state line */}
-                {normalizedEntries.length === 0 && (
+                <p className="text-[11px] text-theme-light leading-snug px-1" data-testid="geo-primary-hint">
+                    {t(
+                        'profile.geo.primaryLocationNote',
+                        '1. Eintrag = Hauptstandort (auch Standard für deine Marktplatz-Suche).',
+                    )}
+                </p>
+
+                {pendingError && (
+                    <p
+                        className="text-[11px] font-medium text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 leading-snug"
+                        data-testid="geo-pending-save-error"
+                    >
+                        {pendingError}
+                    </p>
+                )}
+
+                {normalizedEntries.length === 0 && !pendingError && (
                     <p
                         className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-950 text-[11px] leading-snug"
                         data-testid="geo-empty-recommendation"
                     >
                         {t(
                             'profile.geo.emptyShortNotice',
-                            'Empfohlen für lokale Angebote & Gutscheine — dein Kreis wird automatisch leicht zufällig versetzt.',
+                            'Empfohlen für lokale Angebote & Gutscheine — schützt Straße/Hausnummer (ca. 2–5 km Versatz).',
                         )}
                     </p>
                 )}
@@ -486,112 +476,122 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
                                     data-testid={`geo-region-card-${idx}`}
                                 >
                                     <div className="p-2 sm:p-2.5 space-y-2">
-                                    <div className="flex items-center justify-between gap-2">
-                                        <div className="flex items-center gap-1.5 min-w-0">
-                                            <MapPin size={13} className="shrink-0" style={{ color: palette.stroke }} />
-                                            <span className="text-xs font-bold text-theme-secondary truncate">
-                                                {formatGeoChipLabel(circle, t)}
-                                            </span>
-                                            <Advanced>
-                                                <span className="text-[11px] font-mono text-theme-light shrink-0">
-                                                    ({raw})
+                                        <div className="flex items-center justify-between gap-2">
+                                            <div className="flex items-center gap-1.5 min-w-0">
+                                                <MapPin size={13} className="shrink-0" style={{ color: palette.stroke }} />
+                                                <span className="text-xs font-bold text-theme-secondary truncate">
+                                                    {formatGeoChipLabel(circle, t)}
                                                 </span>
-                                            </Advanced>
-                                        </div>
-                                        <button
-                                            type="button"
-                                            onClick={() => handleRemove(idx)}
-                                            aria-label={t('profile.geo.removeRegion', 'Region entfernen')}
-                                            data-testid={`geo-remove-${idx}`}
-                                            className="p-1 rounded-lg text-theme-light hover:text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
-                                        >
-                                            <X size={13} />
-                                        </button>
-                                    </div>
-
-                                    {/* 4 clear radius tiers */}
-                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                                        {GEO_RADIUS_PRESETS.map((presetKm) => {
-                                            const active = circle.radiusKm === presetKm;
-                                            const meta = PRESET_LABEL_KEYS[presetKm];
-                                            return (
-                                                <button
-                                                    key={presetKm}
-                                                    type="button"
-                                                    data-testid={`geo-tier-${idx}-${presetKm}`}
-                                                    onClick={() => handleChangeRadius(idx, presetKm)}
-                                                    className={`px-1.5 py-1.5 rounded-lg text-[10.5px] sm:text-[11px] font-semibold border transition-colors cursor-pointer text-center leading-tight whitespace-normal break-words ${
-                                                        active
-                                                            ? 'bg-theme-primary text-white border-theme-primary'
-                                                            : 'bg-bg-app/60 text-theme-secondary border-theme-subtle hover:border-theme-primary/50'
-                                                    }`}
-                                                >
-                                                    <span>{t(meta.key, meta.fallback)}</span>
-                                                </button>
-                                            );
-                                        })}
-                                    </div>
-
-                                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                                        <div className="flex flex-wrap items-center gap-1.5">
-                                            {hasAnchor && (
-                                                <Button
-                                                    type="button"
-                                                    size="xs"
-                                                    variant="outline"
-                                                    data-testid={`geo-reroll-${idx}`}
-                                                    onClick={() => handleReroll(idx)}
-                                                >
-                                                    <RefreshCw size={11} className="mr-1 text-theme-primary" />
-                                                    {t('profile.geo.rerollBtn', 'Neu platzieren')}
-                                                </Button>
-                                            )}
-                                            <Button
+                                                <Advanced>
+                                                    <span className="text-[11px] font-mono text-theme-light shrink-0">
+                                                        ({raw})
+                                                    </span>
+                                                </Advanced>
+                                            </div>
+                                            <button
                                                 type="button"
-                                                size="xs"
-                                                variant="outline"
-                                                data-testid={`geo-osm-check-${idx}`}
-                                                onClick={() => void openStrictHttpsUrl(buildOsmCheckUrl(circle))}
+                                                onClick={() => handleRemove(idx)}
+                                                aria-label={t('profile.geo.removeRegion', 'Region entfernen')}
+                                                data-testid={`geo-remove-${idx}`}
+                                                className="p-1 rounded-lg text-theme-light hover:text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
                                             >
-                                                <ExternalLink size={11} className="mr-1 text-theme-primary" />
-                                                {t('profile.geo.checkOnOsm', 'Auf OpenStreetMap prüfen')}
-                                            </Button>
+                                                <X size={13} />
+                                            </button>
                                         </div>
 
-                                        <Advanced>
-                                            <div className="flex items-center gap-1">
-                                                <Input
-                                                    type="number"
-                                                    min={MIN_GEO_RADIUS_KM}
-                                                    max={MAX_GEO_RADIUS_KM}
-                                                    value={customDraft}
-                                                    onChange={(e) =>
-                                                        setCustomRadiusDrafts((prev) => ({
-                                                            ...prev,
-                                                            [raw]: e.target.value,
-                                                        }))
-                                                    }
-                                                    className="w-20 px-2.5 text-xs font-mono"
-                                                    data-testid={`geo-custom-radius-input-${idx}`}
-                                                />
-                                                <span className="text-[11px] text-theme-light">km</span>
+                                        {/* 4 clear radius tiers (shown only after a place is chosen) */}
+                                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                                            {GEO_RADIUS_PRESETS.map((presetKm) => {
+                                                const active = circle.radiusKm === presetKm;
+                                                const meta = PRESET_LABEL_KEYS[presetKm];
+                                                return (
+                                                    <button
+                                                        key={presetKm}
+                                                        type="button"
+                                                        data-testid={`geo-tier-${idx}-${presetKm}`}
+                                                        onClick={() => handleChangeRadius(idx, presetKm)}
+                                                        className={`px-1.5 py-1.5 rounded-lg text-[10.5px] sm:text-[11px] font-semibold border transition-colors cursor-pointer text-center leading-tight whitespace-normal break-words ${
+                                                            active
+                                                                ? 'bg-theme-primary text-white border-theme-primary'
+                                                                : 'bg-bg-app/60 text-theme-secondary border-theme-subtle hover:border-theme-primary/50'
+                                                        }`}
+                                                    >
+                                                        <span>{t(meta.key, meta.fallback)}</span>
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+
+                                        <p
+                                            className="text-[11px] text-theme-light leading-snug"
+                                            data-testid={`geo-radius-explanation-${idx}`}
+                                        >
+                                            {t(
+                                                'profile.geo.radiusExplanation',
+                                                'Ein kleinerer Kreis hält deine Gutscheine eher in deiner Nähe — und du bekommst eher Gutscheine aus deiner Region.',
+                                            )}
+                                        </p>
+
+                                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                {hasAnchor && (
+                                                    <Button
+                                                        type="button"
+                                                        size="xs"
+                                                        variant="outline"
+                                                        data-testid={`geo-reroll-${idx}`}
+                                                        onClick={() => handleReroll(idx)}
+                                                    >
+                                                        <RefreshCw size={11} className="mr-1 text-theme-primary" />
+                                                        {t('profile.geo.rerollBtn', 'Neu platzieren')}
+                                                    </Button>
+                                                )}
                                                 <Button
                                                     type="button"
                                                     size="xs"
                                                     variant="outline"
-                                                    disabled={!isValidCustomRadius}
-                                                    data-testid={`geo-custom-radius-apply-${idx}`}
-                                                    onClick={() => {
-                                                        if (isValidCustomRadius) {
-                                                            handleChangeRadius(idx, parsedCustomRadius);
-                                                        }
-                                                    }}
+                                                    data-testid={`geo-osm-check-${idx}`}
+                                                    onClick={() => void openStrictHttpsUrl(buildOsmCheckUrl(circle))}
                                                 >
-                                                    {t('common.apply', 'Übernehmen')}
+                                                    <ExternalLink size={11} className="mr-1 text-theme-primary" />
+                                                    {t('profile.geo.checkOnOsm', 'Auf OpenStreetMap prüfen')}
                                                 </Button>
                                             </div>
-                                        </Advanced>
-                                    </div>
+
+                                            <Advanced>
+                                                <div className="flex items-center gap-1">
+                                                    <Input
+                                                        type="number"
+                                                        min={MIN_GEO_RADIUS_KM}
+                                                        max={MAX_GEO_RADIUS_KM}
+                                                        value={customDraft}
+                                                        onChange={(e) =>
+                                                            setCustomRadiusDrafts((prev) => ({
+                                                                ...prev,
+                                                                [raw]: e.target.value,
+                                                            }))
+                                                        }
+                                                        className="w-20 px-2.5 text-xs font-mono"
+                                                        data-testid={`geo-custom-radius-input-${idx}`}
+                                                    />
+                                                    <span className="text-[11px] text-theme-light">km</span>
+                                                    <Button
+                                                        type="button"
+                                                        size="xs"
+                                                        variant="outline"
+                                                        disabled={!isValidCustomRadius}
+                                                        data-testid={`geo-custom-radius-apply-${idx}`}
+                                                        onClick={() => {
+                                                            if (isValidCustomRadius) {
+                                                                handleChangeRadius(idx, parsedCustomRadius);
+                                                            }
+                                                        }}
+                                                    >
+                                                        {t('common.apply', 'Übernehmen')}
+                                                    </Button>
+                                                </div>
+                                            </Advanced>
+                                        </div>
                                     </div>
 
                                     {compact ? (
@@ -651,20 +651,24 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
                     </div>
                 )}
 
-                {/* Region picker (offline-first search + mobile offline GPS + optional address shortcut) */}
+                {/* Region picker (shared GeoPlacePicker; starts at 5 km, size is adjusted after selection) */}
                 {showPicker && normalizedEntries.length < MAX_GEO_ENTRIES && (
-                    <div className="p-2.5 rounded-xl bg-white border border-theme-subtle space-y-2.5" data-testid="geo-picker-panel">
+                    <div
+                        className="p-2.5 rounded-xl bg-white border border-theme-subtle space-y-2.5"
+                        data-testid="geo-picker-panel"
+                    >
                         <div className="flex items-center justify-between gap-2">
                             <span className="text-[11px] font-bold text-theme-secondary">
                                 {normalizedEntries.length === 0
-                                    ? t('profile.geo.pickFirstTitle', 'Wirkungsbereich festlegen (empfohlen)')
+                                    ? t('profile.geo.pickFirstTitle', 'Standort / Heimatregion festlegen (empfohlen)')
                                     : t('profile.geo.pickAnotherTitle', 'Weiteren Bereich hinzufügen')}
                             </span>
                             {normalizedEntries.length > 0 && (
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        cancelPendingSearch();
+                                        setSearchQuery('');
+                                        setPickerIsSearching(false);
                                         setIsPickerOpen(false);
                                     }}
                                     className="text-[11px] text-theme-light hover:text-theme-secondary cursor-pointer"
@@ -674,199 +678,79 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
                             )}
                         </div>
 
-                        {/* Initial size selector before choosing location */}
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                            {GEO_RADIUS_PRESETS.map((presetKm) => {
-                                const meta = PRESET_LABEL_KEYS[presetKm];
-                                return (
-                                    <button
-                                        key={presetKm}
-                                        type="button"
-                                        data-testid={`geo-default-tier-${presetKm}`}
-                                        onClick={() => setDefaultRadiusKm(presetKm)}
-                                        className={`px-1.5 py-1.5 rounded-lg text-[10.5px] sm:text-[11px] font-semibold border transition-colors cursor-pointer text-center leading-tight whitespace-normal break-words ${
-                                            defaultRadiusKm === presetKm
-                                                ? 'bg-theme-primary/15 text-theme-primary border-theme-primary/50'
-                                                : 'bg-bg-app/50 text-theme-light border-theme-subtle'
-                                        }`}
-                                    >
-                                        {t(meta.key, meta.fallback)}
-                                    </button>
-                                );
-                            })}
-                        </div>
+                        <GeoPlacePicker
+                            query={searchQuery}
+                            onQueryChange={setSearchQuery}
+                            addressForShortcut={addressForShortcut}
+                            onSelectAnchor={handlePlaceSelected}
+                            onPendingStateChange={handlePickerPendingChange}
+                            focusOnRequest={focusPending}
+                            onFocusConsumed={handleFocusConsumed}
+                        >
+                            <Advanced>
+                                <div className="pt-2 border-t border-theme-subtle/60 space-y-2">
+                                    <label className="flex items-center gap-2 cursor-pointer text-[11px] text-theme-secondary">
+                                        <input
+                                            type="checkbox"
+                                            checked={strongProtection}
+                                            onChange={(e) => setStrongProtection(e.target.checked)}
+                                            className="rounded text-theme-primary focus:ring-theme-primary cursor-pointer"
+                                            data-testid="geo-strong-protection-checkbox"
+                                        />
+                                        <span>
+                                            {t(
+                                                'profile.geo.strongProtectionLabel',
+                                                'Stärkerer Schutz (größerer Versatz bis halber Radius, z. B. dünn besiedelt)',
+                                            )}
+                                        </span>
+                                    </label>
 
-                        {/* Search input (offline city index runs immediately; online Nominatim only on click) */}
-                        <div className="flex flex-col sm:flex-row gap-2">
-                            <div className="flex-1">
-                                <Input
-                                    value={searchQuery}
-                                    onChange={(e) => {
-                                        cancelPendingSearch();
-                                        setSearchQuery(e.target.value);
-                                        setOnlineCandidates([]);
-                                        setLocalError(null);
-                                    }}
-                                    placeholder={t('profile.geo.searchPlaceholder', 'Ort oder PLZ eingeben...')}
-                                    maxLength={100}
-                                    data-testid="geo-place-search-input"
-                                />
-                            </div>
-                            <Button
-                                type="button"
-                                size="xs"
-                                variant="outline"
-                                disabled={isSearching || !searchQuery.trim()}
-                                onClick={() => void handleOnlineSearch()}
-                                className="max-w-full whitespace-normal w-full sm:w-auto justify-center text-center h-auto"
-                                data-testid="geo-online-search-btn"
-                            >
-                                <Search size={12} className="mr-1 shrink-0 text-theme-primary" />
-                                {t('profile.geo.onlineSearchBtn', 'Online suchen (OpenStreetMap)')}
-                            </Button>
-                        </div>
+                                    <label className="flex items-center gap-2 cursor-pointer text-[11px] text-theme-secondary">
+                                        <input
+                                            type="checkbox"
+                                            checked={exactCenter}
+                                            onChange={(e) => setExactCenter(e.target.checked)}
+                                            className="rounded text-theme-primary focus:ring-theme-primary cursor-pointer"
+                                            data-testid="geo-exact-center-checkbox"
+                                        />
+                                        <span>
+                                            {t(
+                                                'profile.geo.exactCenterLabel',
+                                                'Ohne Zufalls-Versatz (exakt auf Bezugsort zentrieren, z. B. für öffentliche Geschäfte)',
+                                            )}
+                                        </span>
+                                    </label>
 
-                        {/* Instant offline city matches (0 network requests) */}
-                        {offlineMatches.length > 0 && (
-                            <div className="space-y-1" data-testid="geo-offline-results">
-                                <span className="text-[10px] font-bold uppercase tracking-wider text-theme-light">
-                                    {t('profile.geo.offlineMatchesTitle', 'Sofort offline verfügbar')}
-                                </span>
-                                <div className="flex flex-wrap gap-1.5">
-                                    {offlineMatches.map((city) => (
-                                        <button
-                                            key={`${city.name}-${city.countryCode}-${city.lat}-${city.lon}`}
+                                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                                        <Input
+                                            value={manualEntryInput}
+                                            onChange={(e) => setManualEntryInput(e.target.value)}
+                                            placeholder="51.11:10.93:5"
+                                            maxLength={24}
+                                            className="w-full sm:w-44 text-xs font-mono"
+                                            data-testid="geo-manual-input"
+                                        />
+                                        <Button
                                             type="button"
-                                            data-testid={`geo-offline-city-${city.name}`}
-                                            onClick={() => {
-                                                cancelPendingSearch();
-                                                addCircleFromAnchor(
-                                                    city.lat,
-                                                    city.lon,
-                                                    city.countryCode ? `${city.name}, ${city.countryCode}` : city.name,
-                                                );
-                                            }}
-                                            className="px-2.5 py-1 rounded-lg bg-bg-app hover:bg-theme-primary/10 border border-theme-subtle hover:border-theme-primary/40 text-xs font-medium text-theme-secondary cursor-pointer"
+                                            size="xs"
+                                            variant="outline"
+                                            data-testid="geo-manual-add-btn"
+                                            disabled={!isValidGeoEntry(manualEntryInput.trim())}
+                                            onClick={handleAddManualEntry}
+                                            className="w-full sm:w-auto justify-center"
                                         >
-                                            {city.countryCode ? `${city.name} (${city.countryCode})` : city.name}
-                                        </button>
-                                    ))}
+                                            <Plus size={12} className="mr-1 shrink-0" />
+                                            {t('profile.geo.addManualBtn', 'Direkt hinzufügen')}
+                                        </Button>
+                                    </div>
                                 </div>
-                            </div>
-                        )}
-
-                        {/* Nominatim disambiguation candidates */}
-                        {onlineCandidates.length > 0 && (
-                            <div className="space-y-1" data-testid="geo-online-results">
-                                <span className="text-[10px] font-bold uppercase tracking-wider text-theme-light">
-                                    {t('profile.geo.selectPlaceTitle', 'Bitte passenden Ort auswählen:')}
-                                </span>
-                                <div className="space-y-1">
-                                    {onlineCandidates.map((cand, idx) => (
-                                        <button
-                                            key={`${cand.lat}-${cand.lon}-${idx}`}
-                                            type="button"
-                                            data-testid={`geo-online-candidate-${idx}`}
-                                            onClick={() => {
-                                                cancelPendingSearch();
-                                                addCircleFromAnchor(cand.lat, cand.lon, cand.shortLabel);
-                                            }}
-                                            className="w-full text-left px-2.5 py-1.5 rounded-lg bg-bg-app/70 hover:bg-theme-primary/10 border border-theme-subtle hover:border-theme-primary/40 text-xs text-theme-secondary cursor-pointer"
-                                        >
-                                            <span className="font-semibold block truncate">{cand.shortLabel}</span>
-                                            <span className="text-[10px] text-theme-light block truncate">{cand.displayName}</span>
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
-                        )}
-
-                        {/* Offline GPS + Address Shortcut */}
-                        <div className="flex flex-wrap items-center gap-2 pt-0.5 min-w-0">
-                            <Button
-                                type="button"
-                                size="xs"
-                                variant="outline"
-                                disabled={isSearching}
-                                onClick={() => void handleUseDeviceGps()}
-                                className="max-w-full whitespace-normal w-full sm:w-auto justify-center text-center h-auto"
-                                data-testid="geo-gps-btn"
-                            >
-                                <Navigation size={12} className="mr-1 shrink-0 text-theme-primary" />
-                                {t('profile.geo.useDeviceGpsBtn', 'Aktuellen Standort verwenden (GPS · offline)')}
-                            </Button>
-
-                            {hasAddressShortcut && (
-                                <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="outline"
-                                    disabled={isSearching}
-                                    onClick={() => void handleUseAddressShortcut()}
-                                    className="max-w-full whitespace-normal w-full sm:w-auto justify-center text-center h-auto"
-                                    data-testid="geo-from-address-btn"
-                                >
-                                    <MapPin size={12} className="mr-1 shrink-0 text-theme-primary" />
-                                    {t('profile.geo.deriveFromCity', 'Aus Profil-Adresse übernehmen')}
-                                </Button>
-                            )}
-                        </div>
-
-                        <Advanced>
-                            <div className="pt-2 border-t border-theme-subtle/60 space-y-2">
-                                <label className="flex items-center gap-2 cursor-pointer text-[11px] text-theme-secondary">
-                                    <input
-                                        type="checkbox"
-                                        checked={exactCenter}
-                                        onChange={(e) => setExactCenter(e.target.checked)}
-                                        className="rounded text-theme-primary focus:ring-theme-primary cursor-pointer"
-                                        data-testid="geo-exact-center-checkbox"
-                                    />
-                                    <span>
-                                        {t(
-                                            'profile.geo.exactCenterLabel',
-                                            'Ohne Zufalls-Versatz (exakt auf Bezugsort zentrieren, z. B. für öffentliche Geschäfte)',
-                                        )}
-                                    </span>
-                                </label>
-
-                                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                                    <Input
-                                        value={manualEntryInput}
-                                        onChange={(e) => setManualEntryInput(e.target.value)}
-                                        placeholder="51.11:10.93:5"
-                                        maxLength={24}
-                                        className="w-full sm:w-44 text-xs font-mono"
-                                        data-testid="geo-manual-input"
-                                    />
-                                    <Button
-                                        type="button"
-                                        size="xs"
-                                        variant="outline"
-                                        data-testid="geo-manual-add-btn"
-                                        disabled={!isValidGeoEntry(manualEntryInput.trim())}
-                                        onClick={handleAddManualEntry}
-                                        className="w-full sm:w-auto justify-center"
-                                    >
-                                        <Plus size={12} className="mr-1 shrink-0" />
-                                        {t('profile.geo.addManualBtn', 'Direkt hinzufügen')}
-                                    </Button>
-                                </div>
-                            </div>
-                        </Advanced>
+                            </Advanced>
+                        </GeoPlacePicker>
                     </div>
                 )}
 
-                {isSearching && (
-                    <p data-testid="profile-geo-locating" className="text-[11px] text-theme-light italic">
-                        {t('profile.locatingInProgress', 'Wird ermittelt...')}
-                    </p>
-                )}
-
-                <LocationErrorNotice error={localError} testId="profile-geo-error" />
-
-                {/* Collapsible 1-line privacy & GPS explanation */}
-                <div className="pt-0.5">
+                {/* Collapsible privacy & strong-protection explanation */}
+                <div className="pt-0.5 space-y-1.5">
                     <button
                         type="button"
                         data-testid="geo-privacy-info-toggle"
@@ -886,15 +770,36 @@ export const GeoRegionEditor: React.FC<GeoRegionEditorProps> = ({
                         />
                     </button>
                     {showPrivacyInfo && (
-                        <p
+                        <div
                             data-testid="geo-privacy-info-body"
-                            className="mt-1.5 p-2 rounded-xl bg-white/80 border border-theme-subtle text-[11px] text-theme-secondary leading-snug"
+                            className="p-2 rounded-xl bg-white/80 border border-theme-subtle text-[11px] text-theme-secondary leading-snug space-y-2"
                         >
-                            {t(
-                                'profile.geo.privacyInfoBody',
-                                'Dein Kreis wird einmalig leicht zufällig versetzt — von außen lässt sich dein genauer Wohnort nicht ableiten. Empfohlen ist „Wohnort (5 km)“; GPS arbeitet 100 % offline.',
+                            <p>
+                                {t(
+                                    'profile.geo.privacyInfoBody',
+                                    'Schützt Straße/Hausnummer (ca. 2–5 km Versatz). Dein Kreis wird einmalig leicht zufällig versetzt; GPS arbeitet 100 % offline.',
+                                )}
+                            </p>
+                            {!showPicker && (
+                                <Advanced>
+                                    <label className="flex items-center gap-2 cursor-pointer text-[11px] text-theme-secondary">
+                                        <input
+                                            type="checkbox"
+                                            checked={strongProtection}
+                                            onChange={(e) => setStrongProtection(e.target.checked)}
+                                            className="rounded text-theme-primary focus:ring-theme-primary cursor-pointer"
+                                            data-testid="geo-strong-protection-checkbox"
+                                        />
+                                        <span>
+                                            {t(
+                                                'profile.geo.strongProtectionLabel',
+                                                'Stärkerer Schutz (größerer Versatz bis halber Radius, z. B. dünn besiedelt)',
+                                            )}
+                                        </span>
+                                    </label>
+                                </Advanced>
                             )}
-                        </p>
+                        </div>
                     )}
                 </div>
             </Disclosure>

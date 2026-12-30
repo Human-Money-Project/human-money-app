@@ -1,6 +1,6 @@
 // src/components/voucher/CreatorIdentityForm.tsx
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
     UserCircle,
@@ -25,6 +25,7 @@ import { ExpertTabsLayout } from "../ui/ExpertTabsLayout";
 import { CreatorData } from "../../types";
 import { isBinaryIsoGender } from "../../utils/gender";
 import { GeoRegionEditor } from "../geo/GeoRegionEditor";
+import { GeoPlacePendingState } from "../geo/GeoPlacePicker";
 import {
     isInlineImageDataUri,
     listExtendedFieldLabels,
@@ -41,6 +42,10 @@ interface CreatorIdentityFormProps {
     lastNameRef: React.RefObject<HTMLInputElement | null>;
     requiresGender?: boolean;
     genderRef?: React.RefObject<HTMLSelectElement | null>;
+    onPendingGeoSearchChange?: (pending: GeoPlacePendingState) => void;
+    geoExpandSignal?: number;
+    geoFocusSignal?: number;
+    geoPendingError?: string | null;
 }
 
 export function CreatorIdentityForm({
@@ -53,10 +58,58 @@ export function CreatorIdentityForm({
     lastNameRef,
     requiresGender = false,
     genderRef,
+    onPendingGeoSearchChange,
+    geoExpandSignal = 0,
+    geoFocusSignal = 0,
+    geoPendingError = null,
 }: CreatorIdentityFormProps) {
     const { t } = useTranslation();
     const [isNeedsExpanded, setIsNeedsExpanded] = useState(false);
     const [isEditingSimple, setIsEditingSimple] = useState(false);
+    const [localGeoPending, setLocalGeoPending] = useState<GeoPlacePendingState>({
+        hasText: false,
+        isSearching: false,
+        query: "",
+    });
+    const [localGeoPendingError, setLocalGeoPendingError] = useState<string | null>(null);
+    const [localExpandSignal, setLocalExpandSignal] = useState(0);
+    const [localFocusSignal, setLocalFocusSignal] = useState(0);
+
+    const handleGeoPendingChange = useCallback(
+        (pending: GeoPlacePendingState) => {
+            setLocalGeoPending(pending);
+            if (!pending.hasText && !pending.isSearching) {
+                setLocalGeoPendingError(null);
+            }
+            onPendingGeoSearchChange?.(pending);
+        },
+        [onPendingGeoSearchChange],
+    );
+
+    const effectiveGeoPendingError = geoPendingError || localGeoPendingError;
+    const effectiveExpandSignal = geoExpandSignal + localExpandSignal;
+    const effectiveFocusSignal = geoFocusSignal + localFocusSignal;
+
+    const handleDoneSimple = () => {
+        if (localGeoPending.isSearching || localGeoPending.hasText) {
+            setLocalGeoPendingError(
+                localGeoPending.isSearching
+                    ? t(
+                          "profile.geo.pendingSearchInProgressError",
+                          "Ortssuche läuft noch — kurz warten oder mit X abbrechen.",
+                      )
+                    : t(
+                          "profile.geo.pendingSearchSaveError",
+                          "Eingabe noch nicht übernommen — „Ort suchen“ oder „Aktuellen Standort“ wählen, oder Feld leeren.",
+                      ),
+            );
+            setLocalExpandSignal((s) => s + 1);
+            setLocalFocusSignal((s) => s + 1);
+            return;
+        }
+        setLocalGeoPendingError(null);
+        setIsEditingSimple(false);
+    };
 
     const handleChange = (field: string, value: string) => {
         onIdentityChange({ ...identity, [field]: value });
@@ -544,6 +597,10 @@ export function CreatorIdentityForm({
                             geo={identity.geo || []}
                             onChange={(nextGeo) => onIdentityChange({ ...identity, geo: nextGeo })}
                             addressForShortcut={identity.address}
+                            onPendingSearchChange={handleGeoPendingChange}
+                            expandSignal={effectiveExpandSignal}
+                            focusSignal={effectiveFocusSignal}
+                            pendingError={effectiveGeoPendingError}
                             compact
                         />
 
@@ -553,7 +610,7 @@ export function CreatorIdentityForm({
                                     type="button"
                                     variant="secondary"
                                     size="sm"
-                                    onClick={() => setIsEditingSimple(false)}
+                                    onClick={handleDoneSimple}
                                     data-testid="creator-profile-done-btn"
                                 >
                                     {t("common.done", "Fertig")}
@@ -710,6 +767,10 @@ export function CreatorIdentityForm({
                         geo={identity.geo || []}
                         onChange={(nextGeo) => onIdentityChange({ ...identity, geo: nextGeo })}
                         addressForShortcut={identity.address}
+                        onPendingSearchChange={handleGeoPendingChange}
+                        expandSignal={effectiveExpandSignal}
+                        focusSignal={effectiveFocusSignal}
+                        pendingError={effectiveGeoPendingError}
                         compact
                     />
                 </div>

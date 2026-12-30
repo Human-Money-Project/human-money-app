@@ -472,24 +472,40 @@ describe("geoUtils", () => {
             expect(normalizeGeoList(null)).toEqual([]);
         });
 
-        it("applies deterministic non-zero CSPRNG privacy jitter within <= 0.5 * R, wraps antimeridian, and throws without CSPRNG", () => {
+        it("applies tiered CSPRNG privacy jitter (2/3/4/5 km default, 0.5*R strongProtection), wraps antimeridian, and throws without CSPRNG", () => {
             const getRandomSpy = vi
                 .spyOn(globalThis.crypto, "getRandomValues")
                 .mockImplementation(<T extends ArrayBufferView | null>(arr: T): T => {
                     if (arr instanceof Uint32Array) {
-                        // u ~= 0.75 -> offset ~= 0.5 * R * sqrt(0.75), v = 0.25 -> due east
+                        // u ~= 0.75 -> offset ~= cap * sqrt(0.75), v = 0.25 -> due east
                         arr[0] = 0xc000_0000;
                         arr[1] = 0x4000_0000;
                     }
                     return arr;
                 });
             try {
-                const jittered = applyPrivacyJitter(51.11, 10.93, 20);
-                const dist = calculateDistanceKm("51.11, 10.93", `${jittered.lat}, ${jittered.lon}`);
-                expect(dist).not.toBeNull();
-                // 0.5 * 20 * sqrt(0.75) ~= 8.66 km, well above 0 (would fail a no-op stub) and <= 10 km + rounding
-                expect(dist!).toBeGreaterThan(5);
-                expect(dist!).toBeLessThanOrEqual(0.5 * 20 + 1.6);
+                // Default tiered caps (2 km / 3 km / 4 km / 5 km) + <= ~0.85 km 2-decimal rounding grid
+                const cases: Array<[number, number]> = [
+                    [5, 2],
+                    [20, 3],
+                    [80, 4],
+                    [300, 5],
+                ];
+                for (const [radiusKm, capKm] of cases) {
+                    const jittered = applyPrivacyJitter(51.11, 10.93, radiusKm);
+                    const dist = calculateDistanceKm("51.11, 10.93", `${jittered.lat}, ${jittered.lon}`);
+                    expect(dist).not.toBeNull();
+                    const expectedKm = capKm * Math.sqrt(0.75);
+                    expect(dist!).toBeGreaterThan(expectedKm - 0.9);
+                    expect(dist!).toBeLessThanOrEqual(capKm + 0.9);
+                }
+
+                // Strong protection mode uses legacy 0.5 * R cap (~8.66 km for R=20)
+                const strong = applyPrivacyJitter(51.11, 10.93, 20, { strongProtection: true });
+                const strongDist = calculateDistanceKm("51.11, 10.93", `${strong.lat}, ${strong.lon}`);
+                expect(strongDist).not.toBeNull();
+                expect(strongDist!).toBeGreaterThan(5);
+                expect(strongDist!).toBeLessThanOrEqual(0.5 * 20 + 0.9);
 
                 // Antimeridian wraparound when jittering east from +179.99°
                 const wrapped = applyPrivacyJitter(-16.5, 179.99, 20);

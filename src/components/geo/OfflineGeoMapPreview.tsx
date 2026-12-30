@@ -23,6 +23,8 @@ export interface OfflineGeoMapPreviewProps {
     height?: number;
     colorIndex?: number;
     showAnchorLegend?: boolean;
+    /** Renders only a clean location dot + halo without dashed radius line or km label (for SearchOrigin preview). */
+    markerOnly?: boolean;
     className?: string;
 }
 
@@ -58,6 +60,7 @@ const OfflineGeoMapPreviewImpl: React.FC<OfflineGeoMapPreviewProps> = ({
     height,
     colorIndex = 0,
     showAnchorLegend = true,
+    markerOnly = false,
     className = '',
 }) => {
     const { t } = useTranslation();
@@ -197,6 +200,28 @@ const OfflineGeoMapPreviewImpl: React.FC<OfflineGeoMapPreviewProps> = ({
                                 Math.min(SVG_W - radiusLabelHalfW - 8, cx + rPx * 0.52),
                             );
                             const labelY = cy - 10 < 34 ? cy + 24 : cy - 10;
+                            if (markerOnly) {
+                                return (
+                                    <g key={`${circle.lat}:${circle.lon}:${idx}`} data-testid="geo-map-marker-only">
+                                        <circle
+                                            cx={cx.toFixed(1)}
+                                            cy={cy.toFixed(1)}
+                                            r="14"
+                                            fill={palette.fill}
+                                            stroke={palette.stroke}
+                                            strokeWidth="2"
+                                        />
+                                        <circle
+                                            cx={cx.toFixed(1)}
+                                            cy={cy.toFixed(1)}
+                                            r="5"
+                                            fill={palette.stroke}
+                                            stroke="#ffffff"
+                                            strokeWidth="2"
+                                        />
+                                    </g>
+                                );
+                            }
                             return (
                                 <g key={`${circle.lat}:${circle.lon}:${circle.radiusKm}:${idx}`}>
                                     <circle
@@ -359,6 +384,7 @@ export const OfflineGeoMapPreview = React.memo(
         prev.height === next.height &&
         prev.colorIndex === next.colorIndex &&
         prev.showAnchorLegend === next.showAnchorLegend &&
+        prev.markerOnly === next.markerOnly &&
         prev.className === next.className &&
         serializeCirclesKey(prev.circles) === serializeCirclesKey(next.circles) &&
         serializeAnchorsKey(prev.originAnchors) === serializeAnchorsKey(next.originAnchors),

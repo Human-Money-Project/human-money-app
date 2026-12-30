@@ -1406,4 +1406,158 @@ describe('ProfileCardEditor Component', () => {
     expect(geoSection.compareDocumentPosition(communityInput) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(geoSection.compareDocumentPosition(genderSelect) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
+
+  it('blocks Save when unconfirmed text remains in GeoRegionEditor (even collapsed), allows Cancel immediately without writing search origin, and seeds search origin once after Save', async () => {
+    localStorage.clear();
+    const { loadMarketSearchOrigin, saveMarketSearchOrigin } = await import('../../../utils/marketSearchOrigin');
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <ProfileCardEditor
+        isOpen={true}
+        onClose={onClose}
+        myProfile={{
+          ...mockMyProfile,
+          profile: { ...mockMyProfile.profile, id: 'did:key:alice-geo-seed', geo: [] },
+        }}
+        onSave={onSave}
+      />,
+    );
+
+    // Type PLZ without applying it, collapse section, switch to mobile Preview tab, and click Save
+    fireEvent.change(screen.getByTestId('geo-place-search-input'), { target: { value: '50667' } });
+    fireEvent.click(screen.getByTestId('geo-region-disclosure-toggle'));
+    fireEvent.click(screen.getByTestId('mobile-preview-toggle'));
+    expect(screen.getByTestId('mobile-preview-toggle')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByTestId('save-profile-card-button'));
+
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    // Switches back to Edit tab, re-expands section, focuses input, and shows clear inline error
+    expect(await screen.findByTestId('geo-pending-save-error')).toBeInTheDocument();
+    expect(screen.getByTestId('mobile-editor-tab')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('geo-place-search-input')).toHaveValue('50667');
+    expect(screen.getByTestId('geo-place-search-input')).toHaveFocus();
+
+    // Cancel closes immediately without persisting anything
+    fireEvent.click(screen.getByRole('button', { name: /abbrechen|cancel/i }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(loadMarketSearchOrigin('did:key:alice-geo-seed')).toBeNull();
+
+    // Re-open, select Erfurt, cancel first -> MUST NOT write marketSearchOrigin
+    onClose.mockClear();
+    rerender(
+      <ProfileCardEditor
+        isOpen={false}
+        onClose={onClose}
+        myProfile={{
+          ...mockMyProfile,
+          profile: { ...mockMyProfile.profile, id: 'did:key:alice-geo-seed', geo: [] },
+        }}
+        onSave={onSave}
+      />,
+    );
+    rerender(
+      <ProfileCardEditor
+        isOpen={true}
+        onClose={onClose}
+        myProfile={{
+          ...mockMyProfile,
+          profile: { ...mockMyProfile.profile, id: 'did:key:alice-geo-seed', geo: [] },
+        }}
+        onSave={onSave}
+      />,
+    );
+
+    fireEvent.change(screen.getByTestId('geo-place-search-input'), { target: { value: 'Erfurt' } });
+    fireEvent.click(screen.getByTestId('geo-offline-city-Erfurt'));
+    fireEvent.click(screen.getByRole('button', { name: /abbrechen|cancel/i }));
+    expect(loadMarketSearchOrigin('did:key:alice-geo-seed')).toBeNull();
+
+    // Re-open, select Erfurt, and Save -> seeds local search origin with rounded anchor and source 'card'
+    rerender(
+      <ProfileCardEditor
+        isOpen={false}
+        onClose={onClose}
+        myProfile={{
+          ...mockMyProfile,
+          profile: { ...mockMyProfile.profile, id: 'did:key:alice-geo-seed', geo: [] },
+        }}
+        onSave={onSave}
+      />,
+    );
+    rerender(
+      <ProfileCardEditor
+        isOpen={true}
+        onClose={onClose}
+        myProfile={{
+          ...mockMyProfile,
+          profile: { ...mockMyProfile.profile, id: 'did:key:alice-geo-seed', geo: [] },
+        }}
+        onSave={onSave}
+      />,
+    );
+    fireEvent.change(screen.getByTestId('geo-place-search-input'), { target: { value: 'Erfurt' } });
+    fireEvent.click(screen.getByTestId('geo-offline-city-Erfurt'));
+    fireEvent.click(screen.getByTestId('save-profile-card-button'));
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledTimes(1);
+    });
+    const seeded = loadMarketSearchOrigin('did:key:alice-geo-seed');
+    expect(seeded).toEqual({
+      lat: 50.98,
+      lon: 11.04,
+      label: 'Erfurt, DE',
+      source: 'card',
+    });
+    // Saved public profile.geo MUST remain canonical 2-decimal circle (never raw 3-decimal anchor)
+    const savedGeo = onSave.mock.calls[0][0].profile.geo as string[];
+    expect(savedGeo).toHaveLength(1);
+    expect(savedGeo[0]).toMatch(/^-?\d+(\.\d{1,2})?:-?\d+(\.\d{1,2})?:5$/);
+
+    // Existing manual/gps search origin must NEVER be overwritten on subsequent profile save
+    saveMarketSearchOrigin('did:key:alice-geo-seed', {
+      lat: 48.137,
+      lon: 11.576,
+      label: 'München',
+      source: 'gps',
+    });
+    onSave.mockClear();
+    rerender(
+      <ProfileCardEditor
+        isOpen={false}
+        onClose={onClose}
+        myProfile={{
+          ...mockMyProfile,
+          profile: { ...mockMyProfile.profile, id: 'did:key:alice-geo-seed', geo: [] },
+        }}
+        onSave={onSave}
+      />,
+    );
+    rerender(
+      <ProfileCardEditor
+        isOpen={true}
+        onClose={onClose}
+        myProfile={{
+          ...mockMyProfile,
+          profile: { ...mockMyProfile.profile, id: 'did:key:alice-geo-seed', geo: [] },
+        }}
+        onSave={onSave}
+      />,
+    );
+    fireEvent.change(screen.getByTestId('geo-place-search-input'), { target: { value: 'Berlin' } });
+    fireEvent.click(screen.getByTestId('geo-offline-city-Berlin'));
+    fireEvent.click(screen.getByTestId('save-profile-card-button'));
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledTimes(1);
+    });
+    expect(loadMarketSearchOrigin('did:key:alice-geo-seed')).toEqual({
+      lat: 48.137,
+      lon: 11.576,
+      label: 'München',
+      source: 'gps',
+    });
+    localStorage.clear();
+  });
 });

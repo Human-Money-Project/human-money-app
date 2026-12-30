@@ -8905,6 +8905,16 @@
       "it": "ai-translated"
     }
   },
+  "dashboard.setupChecklist.profileNeedsLocationHint": {
+    "source_text": "Name entered – now set your location / home region.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "dashboard.setupChecklist.showAllBtn": {
     "source_text": "Show all",
     "status": {
@@ -9016,7 +9026,7 @@
     }
   },
   "dashboard.setupChecklist.stepProfileCardDesc": {
-    "source_text": "Add your name or organization and optional details for sharing with contacts.",
+    "source_text": "Add your name, photo, and location / home region so people nearby can recognize you.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -9026,7 +9036,7 @@
     }
   },
   "dashboard.setupChecklist.stepProfileCardTitle": {
-    "source_text": "Fill out business card",
+    "source_text": "Profile Card & Location",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -11621,7 +11631,7 @@
     }
   },
   "help.geoRegion.long": {
-    "source_text": "**Why is this useful?**\nAn operating area helps you receive matching vouchers from your surroundings and lets others estimate marketplace distances realistically.\n\n**Which size fits?**\n• **Home (5 km):** Ideal for most people.\n• **Region (20 km) / Supra-regional (80 km) / Wide area (300 km):** Useful for commuters, travelers, or wider services (up to 3 areas).\n\n**How does your home stay private?**\nBy default, your circle center is shifted slightly at random once. Even if it happens to land near you, outsiders cannot deduce your exact address. The GPS button works 100% offline — only use it while you are inside the desired area.",
+    "source_text": "**Why is this useful?**\nSetting a location / home region helps you find matching local vouchers and marketplace offers, and lets others gauge distances realistically.\n\n**Which size fits?**\n• **Home (5 km):** Ideal for most people.\n• **Region (20 km) / Supra-regional (80 km) / Wide area (300 km):** Useful for commuters, travelers, or broader services (up to 3 areas).\n\n**How does your home stay private?**\nBy default, your circle center is shifted slightly at random once (approx. 2–5 km, protecting street/house number). Under Advanced you can enable stronger protection for sparsely populated areas. The GPS button works 100% offline.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -11641,7 +11651,7 @@
     }
   },
   "help.geoRegion.title": {
-    "source_text": "Operating Area & Redemption Regions",
+    "source_text": "Location / Home Region & Redemption Areas",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -15079,6 +15089,16 @@
       "it": "ai-translated"
     }
   },
+  "marketplace.geoCardPrimaryRegionHint": {
+    "source_text": "Used automatically as the starting point for your marketplace search.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "marketplace.hasBalanceFromPerson": {
     "source_text": "You have {{amount}} {{currency}} from this person",
     "status": {
@@ -16501,6 +16521,186 @@
   },
   "marketplace.searchBoardPlaceholder": {
     "source_text": "Search ads...",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.searchOrigin.activeChip": {
+    "source_text": "Search origin: {{place}}",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.searchOrigin.applyAsPrimaryBtn": {
+    "source_text": "Use as primary location",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.searchOrigin.assumedLabel": {
+    "source_text": "Assumed search origin · {{source}}",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.searchOrigin.changePlaceBtn": {
+    "source_text": "Choose another place",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.searchOrigin.chooseChip": {
+    "source_text": "Choose search origin",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.searchOrigin.copyCoordsBtn": {
+    "source_text": "Copy coordinates",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.searchOrigin.copyFallbackHint": {
+    "source_text": "Clipboard unavailable — copy directly here:",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.searchOrigin.gpsFallbackHint": {
+    "source_text": "GPS unavailable — enter a city or postal code.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.searchOrigin.localOnlyNotice": {
+    "source_text": "Saved only for your search.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.searchOrigin.missingFilterHint": {
+    "source_text": "Choose a search origin to filter by distance.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.searchOrigin.refreshGpsBtn": {
+    "source_text": "Refresh (GPS)",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.searchOrigin.resetBtn": {
+    "source_text": "Reset",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.searchOrigin.shortChip": {
+    "source_text": "Search origin",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.searchOrigin.sourceCard": {
+    "source_text": "From primary location",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.searchOrigin.sourceGps": {
+    "source_text": "GPS",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.searchOrigin.sourceManual": {
+    "source_text": "Manual",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.searchOrigin.subtitle": {
+    "source_text": "Stored locally only for your distances and radius filter.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "marketplace.searchOrigin.title": {
+    "source_text": "Marketplace Search Origin",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -18525,6 +18725,16 @@
       "it": "ai-translated"
     }
   },
+  "profile.geo.clearSearchAria": {
+    "source_text": "Clear search",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "profile.geo.coordsAreaLabel": {
     "source_text": "Area {{lat}}, {{lon}} (~{{radius}} km)",
     "status": {
@@ -18546,7 +18756,7 @@
     }
   },
   "profile.geo.emptyShortNotice": {
-    "source_text": "Recommended for local offers & vouchers — your circle is automatically shifted slightly at random.",
+    "source_text": "Recommended for local offers & vouchers — protects street/house number (approx. 2–5 km offset).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -18605,6 +18815,16 @@
       "it": "ai-translated"
     }
   },
+  "profile.geo.offlineEmptyHint": {
+    "source_text": "Not found offline – tap \"Find place\".",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
   "profile.geo.offlineMatchesTitle": {
     "source_text": "Available offline immediately",
     "status": {
@@ -18616,7 +18836,37 @@
     }
   },
   "profile.geo.onlineSearchBtn": {
-    "source_text": "Search online (OpenStreetMap)",
+    "source_text": "Find place",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "profile.geo.onlineSearchHint": {
+    "source_text": "OpenStreetMap · Online",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "profile.geo.pendingSearchInProgressError": {
+    "source_text": "Place search is still running — wait a moment or cancel with X.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "profile.geo.pendingSearchSaveError": {
+    "source_text": "Input not applied yet — tap \"Find place\" or \"Use current location\", or clear the field.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -18636,7 +18886,27 @@
     }
   },
   "profile.geo.pickFirstTitle": {
-    "source_text": "Set operating area (recommended)",
+    "source_text": "Set location / home region (recommended)",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "profile.geo.plzOnlineHint": {
+    "source_text": "Postal code? Tap \"Find place\" (online) – or enter the city name offline.",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "profile.geo.primaryLocationNote": {
+    "source_text": "1st entry = primary location (also default for your marketplace search).",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -18646,7 +18916,7 @@
     }
   },
   "profile.geo.privacyInfoBody": {
-    "source_text": "Your circle is shifted slightly at random once — outsiders cannot deduce your exact home. \"Home (5 km)\" is recommended; GPS works 100% offline.",
+    "source_text": "Protects street/house number (approx. 2–5 km offset). Your circle is shifted slightly at random once; GPS works 100% offline.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -18657,6 +18927,16 @@
   },
   "profile.geo.privacyInfoToggle": {
     "source_text": "How does random offset protect my home?",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "profile.geo.radiusExplanation": {
+    "source_text": "A smaller circle keeps your vouchers closer to home — and brings you more vouchers from your region.",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -18726,7 +19006,7 @@
     }
   },
   "profile.geo.searchPlaceholder": {
-    "source_text": "City or postal code...",
+    "source_text": "City or postal code",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -18747,6 +19027,16 @@
   },
   "profile.geo.selectedCount": {
     "source_text": "{{count}} / {{max}} active",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "profile.geo.strongProtectionLabel": {
+    "source_text": "Stronger protection (larger offset up to half radius, e.g. rural areas)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -18796,7 +19086,7 @@
     }
   },
   "profile.geo.titleShort": {
-    "source_text": "Operating Area",
+    "source_text": "Location / Home Region",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",
@@ -31803,26 +32093,6 @@
       "it": "ai-translated"
     }
   },
-  "voucher.trustAdditionalPaths_one": {
-    "source_text": "(+{{count}} path)",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
-  "voucher.trustAdditionalPaths_other": {
-    "source_text": "(+{{count}} paths)",
-    "status": {
-      "de": "ai-translated",
-      "en": "ai-translated",
-      "es": "ai-translated",
-      "fr": "ai-translated",
-      "it": "ai-translated"
-    }
-  },
   "voucher.trustAdditionalPathsCount_one": {
     "source_text": "+{{count}} additional independent path available",
     "status": {
@@ -31835,6 +32105,26 @@
   },
   "voucher.trustAdditionalPathsCount_other": {
     "source_text": "+{{count}} additional independent paths available",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.trustAdditionalPaths_one": {
+    "source_text": "(+{{count}} path)",
+    "status": {
+      "de": "ai-translated",
+      "en": "ai-translated",
+      "es": "ai-translated",
+      "fr": "ai-translated",
+      "it": "ai-translated"
+    }
+  },
+  "voucher.trustAdditionalPaths_other": {
+    "source_text": "(+{{count}} paths)",
     "status": {
       "de": "ai-translated",
       "en": "ai-translated",

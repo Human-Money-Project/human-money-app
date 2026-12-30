@@ -316,6 +316,7 @@ describe('UX Glossary Linting (docs/UX_GLOSSARY.md)', () => {
             'marketplace.radius100',
             'marketplace.radius25',
             'marketplace.radius50',
+            'marketplace.searchOrigin.sourceGps',
             'profile.emailPlaceholder',
             'profile.gpsButton',
             'profile.phonePlaceholder',

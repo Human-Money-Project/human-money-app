@@ -1,5 +1,14 @@
 // src/components/marketplace/useProfileCardEditor.ts
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+    GeoPlacePendingState,
+} from '../geo/GeoPlacePicker';
+import type { PrimaryOriginAnchor } from '../geo/GeoRegionEditor';
+import {
+    loadMarketSearchOrigin,
+    resolveSearchOriginLabelFromGps,
+    saveMarketSearchOrigin,
+} from '../../utils/marketSearchOrigin';
 import { useTranslation } from 'react-i18next';
 import {
     CardFieldVisibility,
@@ -107,7 +116,7 @@ function clampStreetVisibility(vis: CardFieldVisibility): CardFieldVisibility {
     };
 }
 
-function formatGeoCircleCenterCoords(entry: string | undefined): string | undefined {
+export function formatGeoCircleCenterCoords(entry: string | undefined): string | undefined {
     const circle = entry ? parseGeoCircle(entry) : null;
     return circle ? `${circle.lat.toFixed(2)}, ${circle.lon.toFixed(2)}` : undefined;
 }
@@ -198,6 +207,15 @@ export function useProfileCardEditor({
     const [coordNotice, setCoordNotice] = useState<CoordNotice | null>(null);
     const [isLocating, setIsLocating] = useState(false);
     const [geoError, setGeoError] = useState<string | GeoLocationError | null>(null);
+    const [pendingGeoSearch, setPendingGeoSearch] = useState<GeoPlacePendingState>({
+        hasText: false,
+        isSearching: false,
+        query: '',
+    });
+    const [geoPendingError, setGeoPendingError] = useState<string | null>(null);
+    const [geoExpandSignal, setGeoExpandSignal] = useState(0);
+    const [geoFocusSignal, setGeoFocusSignal] = useState(0);
+    const primaryOriginAnchorRef = useRef<PrimaryOriginAnchor | null>(null);
     const wasOpenRef = useRef(false);
     const loadedDidRef = useRef<string | null>(null);
     const coordsManuallyEditedRef = useRef(false);
@@ -456,10 +474,39 @@ export function useProfileCardEditor({
         setSkills(skills.map((s, i) => (i === index ? { ...s, [field]: value } : s)));
     };
 
+    const handlePendingGeoSearchChange = useCallback((pending: GeoPlacePendingState) => {
+        setPendingGeoSearch(pending);
+        if (!pending.hasText && !pending.isSearching) {
+            setGeoPendingError(null);
+        }
+    }, []);
+
+    const handlePrimaryOriginAnchorChange = useCallback((anchor: PrimaryOriginAnchor | null) => {
+        primaryOriginAnchorRef.current = anchor;
+    }, []);
+
     const handleSubmit = async (e?: React.FormEvent) => {
         e?.preventDefault();
         if (isSavingRef.current) return;
         setError(null);
+        setGeoPendingError(null);
+
+        if (pendingGeoSearch.isSearching || pendingGeoSearch.hasText) {
+            const msg = pendingGeoSearch.isSearching
+                ? t(
+                      'profile.geo.pendingSearchInProgressError',
+                      'Ortssuche läuft noch — kurz warten oder mit X abbrechen.',
+                  )
+                : t(
+                      'profile.geo.pendingSearchSaveError',
+                      'Eingabe noch nicht übernommen — „Ort suchen“ oder „Aktuellen Standort“ wählen, oder Feld leeren.',
+                  );
+            setError(msg);
+            setGeoPendingError(msg);
+            setGeoExpandSignal((s) => s + 1);
+            setGeoFocusSignal((s) => s + 1);
+            return;
+        }
 
         for (const s of skills) {
             if (!s.title.trim()) {
@@ -531,6 +578,21 @@ export function useProfileCardEditor({
                 allowInquiries: myProfile.allowInquiries,
                 published,
             });
+            // Seed strictly local marketplace search origin once (never on Cancel, never overwriting existing).
+            const savedProfileId = myProfile.profile.id ?? finalProfile.id;
+            const primaryAnchor = primaryOriginAnchorRef.current;
+            if (savedProfileId && primaryAnchor && finalGeo.length > 0 && !loadMarketSearchOrigin(savedProfileId)) {
+                const resolvedLabel =
+                    primaryAnchor.source === 'gps'
+                        ? resolveSearchOriginLabelFromGps(primaryAnchor.lat, primaryAnchor.lon)
+                        : primaryAnchor.label;
+                saveMarketSearchOrigin(savedProfileId, {
+                    lat: primaryAnchor.lat,
+                    lon: primaryAnchor.lon,
+                    ...(resolvedLabel ? { label: resolvedLabel } : {}),
+                    source: 'card',
+                });
+            }
             onClose();
         } catch (err) {
             setError(translateError(err, t));
@@ -560,10 +622,15 @@ export function useProfileCardEditor({
         coordNotice,
         isLocating,
         geoError,
+        geoPendingError,
+        geoExpandSignal,
+        geoFocusSignal,
         applyPreset,
         cycleVisibility,
         handlePrecisionChange,
         handleGeoChange,
+        handlePendingGeoSearchChange,
+        handlePrimaryOriginAnchorChange,
         handleCoordinatesChange,
         handleFetchGps,
         handleGeocodeAddress,

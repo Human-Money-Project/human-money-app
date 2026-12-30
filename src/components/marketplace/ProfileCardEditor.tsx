@@ -67,10 +67,15 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
         coordNotice,
         isLocating,
         geoError,
+        geoPendingError,
+        geoExpandSignal,
+        geoFocusSignal,
         applyPreset,
         cycleVisibility,
         handlePrecisionChange,
         handleGeoChange,
+        handlePendingGeoSearchChange,
+        handlePrimaryOriginAnchorChange,
         handleCoordinatesChange,
         handleFetchGps,
         handleGeocodeAddress,
@@ -82,6 +87,12 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
         handleSkillChange,
         handleSubmit,
     } = useProfileCardEditor({ isOpen, myProfile, onSave, onClose });
+
+    useEffect(() => {
+        if (geoExpandSignal > 0) {
+            setShowMobilePreview(false);
+        }
+    }, [geoExpandSignal]);
 
     const activePublishedAdsCount = (myProfile.ads || []).filter(
         (a) => a.published && a.status === 'active',
@@ -207,11 +218,16 @@ export const ProfileCardEditor: React.FC<ProfileCardEditorProps> = ({
                                         geo={profile.geo || []}
                                         onChange={handleGeoChange}
                                         addressForShortcut={profile.address}
+                                        onPendingSearchChange={handlePendingGeoSearchChange}
+                                        onPrimaryOriginAnchorChange={handlePrimaryOriginAnchorChange}
+                                        expandSignal={geoExpandSignal}
+                                        focusSignal={geoFocusSignal}
+                                        pendingError={geoPendingError}
                                     />
                                     <p className="text-[11px] text-theme-light leading-snug">
                                         {t(
                                             'marketplace.geoCardPrimaryRegionHint',
-                                            'Diese Region zeigt anderen, wo du aktiv bist. Für die genaue Umkreissuche unten optional einen Ort setzen.',
+                                            'Wird automatisch als Startwert für deine Marktplatz-Suche genutzt.',
                                         )}
                                     </p>
                                 </div>

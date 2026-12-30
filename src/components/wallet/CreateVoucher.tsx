@@ -1,4 +1,4 @@
-import { useState, useEffect, FormEvent, useRef, type ReactNode } from "react";
+import { useCallback, useState, useEffect, FormEvent, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { voucherService } from "../../services/voucherService";
 import { settingsService } from "../../services/settingsService";
@@ -37,6 +37,7 @@ import { summarizeDisclosedFields } from "../../utils/profileDisclosure";
 import { resolveCreationProtectionPreview } from "../../utils/voucherProtection";
 import { VoucherBasicsForm } from "../voucher/VoucherBasicsForm";
 import { CreatorIdentityForm } from "../voucher/CreatorIdentityForm";
+import type { GeoPlacePendingState } from "../geo/GeoPlacePicker";
 
 interface CreateVoucherProps {
     onVoucherCreated: () => void;
@@ -90,6 +91,21 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
     const [showConfirm, setShowConfirm] = useState(false);
     const [showTestVoucherWarning, setShowTestVoucherWarning] = useState(false);
     const [showL2UnavailableModal, setShowL2UnavailableModal] = useState(false);
+    const [pendingGeoSearch, setPendingGeoSearch] = useState<GeoPlacePendingState>({
+        hasText: false,
+        isSearching: false,
+        query: '',
+    });
+    const [geoPendingError, setGeoPendingError] = useState<string | null>(null);
+    const [geoExpandSignal, setGeoExpandSignal] = useState(0);
+    const [geoFocusSignal, setGeoFocusSignal] = useState(0);
+
+    const handlePendingGeoSearchChange = useCallback((pending: GeoPlacePendingState) => {
+        setPendingGeoSearch(pending);
+        if (!pending.hasText && !pending.isSearching) {
+            setGeoPendingError(null);
+        }
+    }, []);
 
     const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const feedbackRef = useRef<HTMLDivElement | null>(null);
@@ -155,6 +171,24 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
     const handleCreateClick = (event: FormEvent) => {
         event.preventDefault();
         if (isLoading || isParsingStandard || isLoadingLockOverview || syncAlertSummary.isSpendBlocked) return;
+
+        if (pendingGeoSearch.isSearching || pendingGeoSearch.hasText) {
+            setGeoPendingError(
+                pendingGeoSearch.isSearching
+                    ? t(
+                          'profile.geo.pendingSearchInProgressError',
+                          'Ortssuche läuft noch — kurz warten oder mit X abbrechen.',
+                      )
+                    : t(
+                          'profile.geo.pendingSearchSaveError',
+                          'Eingabe noch nicht übernommen — „Ort suchen“ oder „Aktuellen Standort“ wählen, oder Feld leeren.',
+                      ),
+            );
+            setGeoExpandSignal((s) => s + 1);
+            setGeoFocusSignal((s) => s + 1);
+            return;
+        }
+        setGeoPendingError(null);
         
         const currentErrors = validate();
         if (Object.keys(currentErrors).length > 0) {
@@ -305,6 +339,10 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                         lastNameRef={lastNameRef}
                         requiresGender={requiresGender}
                         genderRef={genderRef}
+                        onPendingGeoSearchChange={handlePendingGeoSearchChange}
+                        geoExpandSignal={geoExpandSignal}
+                        geoFocusSignal={geoFocusSignal}
+                        geoPendingError={geoPendingError}
                     />
 
                     {!nonRedeemable && (

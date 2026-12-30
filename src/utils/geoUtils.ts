@@ -101,7 +101,7 @@ export function extractCoordinatesFromUrl(url: string): string | null {
     return null;
 }
 
-function isValidCoordinate(lat: number, lon: number): boolean {
+export function isValidCoordinate(lat: number, lon: number): boolean {
     return Number.isFinite(lat) && Number.isFinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
 }
 
@@ -358,11 +358,39 @@ export function normalizeGeoList(list?: readonly string[] | null): string[] {
     return out;
 }
 
+export interface PrivacyJitterOptions {
+    /** When true, uses the wider legacy offset up to `0.5 * radiusKm` (e.g. for sparse rural areas). */
+    strongProtection?: boolean;
+}
+
 /**
- * Applies a uniform-in-area random privacy offset within `[0, 0.5 * radiusKm]` using `crypto.getRandomValues`
- * and rounds to 2 decimal places. Intended to be called once upon user action, never per payment request.
+ * Computes the target maximum privacy offset in km before 2-decimal rounding.
+ * Default mode uses tiered caps (`2 / 3 / 4 / 5 km`) to hide street/house number
+ * without pushing the circle unnecessarily far from the user's real town.
  */
-export function applyPrivacyJitter(lat: number, lon: number, radiusKm: number): { lat: number; lon: number } {
+export function getPrivacyJitterMaxKm(radiusKm: number, strongProtection = false): number {
+    const clampedRadius = Math.max(MIN_GEO_RADIUS_KM, Math.min(MAX_GEO_RADIUS_KM, radiusKm));
+    if (strongProtection) {
+        return 0.5 * clampedRadius;
+    }
+    if (clampedRadius <= 5) return 2;
+    if (clampedRadius <= 20) return 3;
+    if (clampedRadius <= 80) return 4;
+    return 5;
+}
+
+/**
+ * Applies a uniform-in-area random privacy offset using `crypto.getRandomValues`
+ * and rounds to 2 decimal places (`~1 km` grid, which can add up to `~0.8 km`
+ * diagonally on top of the pre-rounding target cap).
+ * Intended to be called once upon user action, never per payment request.
+ */
+export function applyPrivacyJitter(
+    lat: number,
+    lon: number,
+    radiusKm: number,
+    options?: PrivacyJitterOptions,
+): { lat: number; lon: number } {
     if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(radiusKm) || radiusKm <= 0) {
         return { lat, lon };
     }
@@ -376,8 +404,8 @@ export function applyPrivacyJitter(lat: number, lon: number, radiusKm: number): 
     const u = buf[0] / 0x1_0000_0000;
     const v = buf[1] / 0x1_0000_0000;
 
-    const clampedRadius = Math.max(MIN_GEO_RADIUS_KM, Math.min(MAX_GEO_RADIUS_KM, radiusKm));
-    const offsetKm = 0.5 * clampedRadius * Math.sqrt(u);
+    const maxOffsetKm = getPrivacyJitterMaxKm(radiusKm, Boolean(options?.strongProtection));
+    const offsetKm = maxOffsetKm * Math.sqrt(u);
     const bearing = 2 * Math.PI * v;
 
     const angDist = offsetKm / EARTH_RADIUS_KM;

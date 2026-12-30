@@ -31,6 +31,8 @@ export interface BoardTabProps {
     people?: FrontendMarketPerson[];
     myProfile?: FrontendMyMarketProfile;
     myCoordinates?: string | null;
+    searchOriginLabel?: string | null;
+    onOpenSearchOrigin?: () => void;
     maxDistanceKm?: number | null;
     onMaxDistanceChange?: (val: number | null) => void;
     hasSyncService: boolean;
@@ -65,6 +67,8 @@ export const BoardTab: React.FC<BoardTabProps> = ({
     people,
     myProfile,
     myCoordinates,
+    searchOriginLabel,
+    onOpenSearchOrigin,
     maxDistanceKm,
     onMaxDistanceChange,
     hasSyncService,
@@ -234,20 +238,37 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                     <div className="flex items-center gap-2">
                         <MapPin size={14} className="text-amber-600 shrink-0" />
                         <span>
-                            {t(
-                                'marketplace.radiusDisabledNoLocationHint',
-                                'Standort in deiner Visitenkarte angeben, um nach Umkreis zu filtern.'
-                            )}
+                            {onOpenSearchOrigin
+                                ? t(
+                                      'marketplace.searchOrigin.missingFilterHint',
+                                      'Suchort wählen, um nach Umkreis zu filtern.',
+                                  )
+                                : t(
+                                      'marketplace.radiusDisabledNoLocationHint',
+                                      'Standort in deiner Visitenkarte angeben, um nach Umkreis zu filtern.',
+                                  )}
                         </span>
                     </div>
-                    <button
-                        type="button"
-                        onClick={() => setEffectiveMaxDistance(null)}
-                        data-testid="board-reset-distance-btn"
-                        className="font-bold text-amber-800 hover:underline cursor-pointer"
-                    >
-                        {t('marketplace.resetFilterBtn', 'Filter zurücksetzen')}
-                    </button>
+                    <div className="flex items-center gap-3">
+                        {onOpenSearchOrigin && (
+                            <button
+                                type="button"
+                                onClick={onOpenSearchOrigin}
+                                data-testid="board-missing-search-origin-btn"
+                                className="font-bold text-theme-primary hover:underline cursor-pointer"
+                            >
+                                {t('marketplace.searchOrigin.chooseChip', 'Suchort wählen')}
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => setEffectiveMaxDistance(null)}
+                            data-testid="board-reset-distance-btn"
+                            className="font-bold text-amber-800 hover:underline cursor-pointer"
+                        >
+                            {t('marketplace.resetFilterBtn', 'Filter zurücksetzen')}
+                        </button>
+                    </div>
                 </div>
             )}
 
@@ -293,21 +314,38 @@ export const BoardTab: React.FC<BoardTabProps> = ({
                                     </select>
                                 </div>
                             ) : (
-                                onOpenProfileEditor && (
+                                (onOpenSearchOrigin || onOpenProfileEditor) && (
                                     <button
                                         type="button"
-                                        onClick={onOpenProfileEditor}
+                                        onClick={onOpenSearchOrigin || onOpenProfileEditor}
                                         data-testid="board-set-location-chip"
-                                        aria-label={t('marketplace.radiusSetLocationChip', 'Ort für Umkreis')}
-                                        className="inline-flex items-center justify-center gap-1 px-2.5 sm:px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-light hover:text-theme-primary hover:border-theme-primary/30 transition-colors cursor-pointer shrink-0"
+                                        aria-label={t('marketplace.searchOrigin.chooseChip', 'Suchort wählen')}
+                                        className="inline-flex items-center justify-center gap-1 px-2.5 sm:px-3 py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary hover:text-theme-primary hover:border-theme-primary/40 transition-colors cursor-pointer shrink-0"
                                     >
-                                        <MapPin size={13} aria-hidden="true" />
-                                        <span className="sm:hidden">{t('marketplace.radiusSetLocationShort', 'Ort')}</span>
-                                        <span className="hidden sm:inline">{t('marketplace.radiusSetLocationChip', 'Ort für Umkreis')}</span>
+                                        <MapPin size={13} className="text-theme-primary shrink-0" aria-hidden="true" />
+                                        <span className="sm:hidden">{t('marketplace.searchOrigin.shortChip', 'Suchort')}</span>
+                                        <span className="hidden sm:inline">{t('marketplace.searchOrigin.chooseChip', 'Suchort wählen')}</span>
                                     </button>
                                 )
                             )}
                         </div>
+                        {hasCoords && onOpenSearchOrigin && (
+                            <button
+                                type="button"
+                                onClick={onOpenSearchOrigin}
+                                data-testid="board-search-origin-chip"
+                                className="w-full sm:w-auto max-w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 sm:py-2 rounded-xl text-xs font-medium bg-white border border-theme-subtle text-theme-secondary hover:text-theme-primary hover:border-theme-primary/40 transition-colors cursor-pointer shrink-0"
+                            >
+                                <MapPin size={13} className="text-theme-primary shrink-0" aria-hidden="true" />
+                                <span className="truncate max-w-[180px]">
+                                    {searchOriginLabel
+                                        ? t('marketplace.searchOrigin.activeChip', 'Suchort: {{place}}', {
+                                              place: searchOriginLabel,
+                                          })
+                                        : t('marketplace.searchOrigin.chooseChip', 'Suchort wählen')}
+                                </span>
+                            </button>
+                        )}
                         {categoryOptions.length > 0 && (
                             <select
                                 value={effectiveFilterCategory}
