@@ -130,9 +130,9 @@ describe('ForkLockOverlay Component', () => {
       expect(invoke).toHaveBeenCalledWith('handover_to_this_device', {
         folderName: 'alice_folder',
         password: 'secret',
-        localInstanceId: 'inst_123',
         allowFromLock: true,
       });
+      expect(invoke).not.toHaveBeenCalledWith('get_local_instance_id');
       expect(mockClearLocks).toHaveBeenCalled();
       expect(mockNotifyLogin).toHaveBeenCalledWith('Alice', 'alice_folder');
     });
@@ -196,9 +196,9 @@ describe('ForkLockOverlay Component', () => {
       expect(invoke).toHaveBeenCalledWith('handover_to_this_device', {
         folderName: 'alice_2',
         password: 'secret',
-        localInstanceId: 'inst_new',
         allowFromLock: true,
       });
+      expect(invoke).not.toHaveBeenCalledWith('get_local_instance_id');
       expect(mockClearLocks).toHaveBeenCalled();
       expect(mockNotifyLogin).toHaveBeenCalledWith('Alice', 'alice_2');
       expect(mockNavigate).toHaveBeenCalledWith({ view: 'logged_in' });
@@ -243,9 +243,9 @@ describe('ForkLockOverlay Component', () => {
       expect(invoke).toHaveBeenCalledWith('handover_to_this_device', {
         folderName: 'alice_2',
         password: 'secret',
-        localInstanceId: 'inst_123',
         allowFromLock: true,
       });
+      expect(invoke).not.toHaveBeenCalledWith('get_local_instance_id');
     });
   });
 

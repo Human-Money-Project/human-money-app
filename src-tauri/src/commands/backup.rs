@@ -100,7 +100,6 @@ pub async fn restore_wallet_backup(
     passphrase: Option<String>,
     language: Option<MnemonicLanguage>,
     new_password: String,
-    local_instance_id: String,
     replace_folder_name: Option<String>,
     resolved_sync_targets: Option<Vec<crate::models::ResolvedSyncTargetDto>>,
     confirm_takeover: Option<bool>,
@@ -108,6 +107,8 @@ pub async fn restore_wallet_backup(
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<FrontendRestoreOutcomeDto, FrontendError> {
+    let device_id = crate::services::device_identity::resolve_device_id(&app)
+        .map_err(FrontendError::from)?;
     backup_service::restore_wallet_backup_impl(
         &source_path,
         &credential_mode,
@@ -116,7 +117,7 @@ pub async fn restore_wallet_backup(
         passphrase.as_deref(),
         language,
         &new_password,
-        local_instance_id,
+        device_id,
         replace_folder_name.as_deref(),
         resolved_sync_targets.as_deref(),
         confirm_takeover,
@@ -138,10 +139,11 @@ pub fn reset_local_password_via_backup(
     passphrase: Option<String>,
     language: Option<MnemonicLanguage>,
     new_password: String,
-    local_instance_id: String,
     state: tauri::State<AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), FrontendError> {
+    let device_id = crate::services::device_identity::resolve_device_id(&app)
+        .map_err(FrontendError::from)?;
     backup_service::reset_local_password_via_backup_for_app_impl(
         &target_folder_name,
         &source_path,
@@ -151,7 +153,7 @@ pub fn reset_local_password_via_backup(
         passphrase.as_deref(),
         language,
         &new_password,
-        local_instance_id,
+        device_id,
         &state,
         &app,
     )

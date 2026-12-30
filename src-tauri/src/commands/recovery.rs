@@ -193,12 +193,13 @@ pub async fn complete_social_recovery(
     new_password: String,
     profile_name: Option<String>,
     target_folder_name: Option<String>,
-    local_instance_id: String,
     allow_empty_fallback: Option<bool>,
     replace_folder_name: Option<String>,
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<RecoveryCompletionResultDto, FrontendError> {
+    let device_id = crate::services::device_identity::resolve_device_id(&app)
+        .map_err(FrontendError::from)?;
     let session_path = recovery_service::get_session_file_path(&app)?;
     let app_dir = app
         .path()
@@ -214,7 +215,7 @@ pub async fn complete_social_recovery(
         new_password,
         profile_name,
         target_folder_name,
-        local_instance_id,
+        device_id,
         allow_empty_fallback,
         replace_folder_name,
         &session_path,

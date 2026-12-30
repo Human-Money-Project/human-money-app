@@ -708,17 +708,11 @@ pub fn run() {
             );
 
             let wallet_path = data_dir.join("wallet_data");
-            if !wallet_path.exists() {
-                crate::services::fs_helpers::create_dir_all_restricted(&wallet_path)
-                    .expect("Failed to create wallet data directory");
-            }
-            crate::services::fs_helpers::exclude_path_from_os_backup(&data_dir);
-            crate::services::fs_helpers::exclude_path_from_os_backup(&wallet_path);
-            if let Ok(config_dir) = app.path().app_config_dir() {
-                if config_dir.exists() {
-                    crate::services::fs_helpers::exclude_path_from_os_backup(&config_dir);
-                }
-            }
+            crate::services::device_identity::ensure_protected_app_dirs(
+                app.handle(),
+                &data_dir,
+                &wallet_path,
+            );
             log::debug!("Wallet data directory initialized");
 
             if let Err(e) = crate::commands::utils::sync_bundled_standards_in_dir(

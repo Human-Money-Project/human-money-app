@@ -37,7 +37,6 @@ export interface ResetLocalPasswordViaBackupArgs {
     passphrase?: string | null;
     language?: MnemonicLanguage | null;
     newPassword: string;
-    localInstanceId: string;
 }
 
 export interface ExportBackupFileArgs {
@@ -71,7 +70,6 @@ export interface RestoreBackupArgs {
     passphrase?: string | null;
     language?: MnemonicLanguage | null;
     newPassword: string;
-    localInstanceId: string;
     replaceFolderName?: string | null;
     resolvedSyncTargets?: ResolvedSyncTargetDto[] | null;
     confirmTakeover?: boolean;
@@ -131,7 +129,6 @@ export const backupService = {
             passphrase: args.passphrase ?? null,
             language: args.language ?? null,
             newPassword: args.newPassword,
-            localInstanceId: args.localInstanceId,
             replaceFolderName: args.replaceFolderName ?? null,
             resolvedSyncTargets: args.resolvedSyncTargets ?? null,
             confirmTakeover: args.confirmTakeover ?? false,
@@ -149,7 +146,6 @@ export const backupService = {
             passphrase: args.passphrase ?? null,
             language: args.language ?? null,
             newPassword: args.newPassword,
-            localInstanceId: args.localInstanceId,
         });
     },
 

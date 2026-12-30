@@ -225,13 +225,11 @@ export function CreateNewProfile({
                 if (!isExpertMode && (!mnemonic.trim() || generatedSeed.length < 12)) {
                     mnemonic = await profileService.generateMnemonic(12, selectedLanguage);
                 }
-                const localInstanceId = await authService.getLocalInstanceId();
                 await profileService.createProfile({
                     profileName: trimmedName,
                     mnemonic,
                     passphrase: isExpertMode ? passphrase || undefined : undefined,
                     password,
-                    localInstanceId,
                     language: selectedLanguage,
                     retainMnemonic: isExpertMode ? retainMnemonic : true,
                     isSeedRecovery: false,

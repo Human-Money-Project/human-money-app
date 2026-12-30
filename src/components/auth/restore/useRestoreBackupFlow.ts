@@ -407,14 +407,12 @@ export function useRestoreBackupFlow({
 
         setIsBusy(true);
         try {
-            const localInstanceId = await authService.getLocalInstanceId();
             const createdFolder =
                 (await profileService.createProfile({
                     profileName: effectiveProfileName,
                     mnemonic: seedState.mnemonic,
                     passphrase: seedState.passphrase || undefined,
                     password: newPassword,
-                    localInstanceId,
                     language: seedState.language,
                     retainMnemonic: true,
                     isSeedRecovery: true,
@@ -461,13 +459,11 @@ export function useRestoreBackupFlow({
 
         setIsBusy(true);
         try {
-            const localInstanceId = await authService.getLocalInstanceId();
             await profileService.recoverWallet({
                 folderName: activeCollision.folderName,
                 mnemonic: seedState.mnemonic,
                 passphrase: seedState.passphrase || undefined,
                 newPassword,
-                localInstanceId,
                 language: seedState.language,
                 expectedUserId: activeCollision.userId,
             });
@@ -587,7 +583,6 @@ export function useRestoreBackupFlow({
 
         setIsBusy(true);
         try {
-            const localInstanceId = await authService.getLocalInstanceId();
             if (activeCollision && collisionChoice === 'reset_pw') {
                 await backupService.resetLocalPasswordViaBackup({
                     targetFolderName: activeCollision.folderName,
@@ -598,7 +593,6 @@ export function useRestoreBackupFlow({
                         activeCredSeed,
                     ),
                     newPassword,
-                    localInstanceId,
                 });
                 onRestoreSuccess({
                     folderName: activeCollision.folderName,
@@ -619,7 +613,6 @@ export function useRestoreBackupFlow({
                     activeCredSeed,
                 ),
                 newPassword,
-                localInstanceId,
                 replaceFolderName:
                     activeCollision && collisionChoice === 'replace'
                         ? activeCollision.folderName

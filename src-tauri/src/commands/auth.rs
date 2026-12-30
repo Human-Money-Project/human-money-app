@@ -1,9 +1,8 @@
 use crate::AppState;
 use crate::models::{FrontendError, MnemonicLanguage, ProfileInfo};
 use crate::pin_keystore::{self, MAX_PIN_ATTEMPTS, ProfilePinStatusDto};
-use crate::services::fs_helpers::{
-    load_profile_metadata, record_profile_metadata, resolve_or_create_local_instance_id,
-};
+use crate::services::device_identity::resolve_device_id;
+use crate::services::fs_helpers::{load_profile_metadata, record_profile_metadata};
 use crate::settings::{InternalLifecycleState, SecurityPolicy, UiPreferences};
 use crate::state::{
     PendingProfileLock, RequiredAccess, STORE_INTERNAL_LIFECYCLE, STORE_SECURITY_POLICY,
@@ -79,7 +78,6 @@ pub async fn create_profile(
     mnemonic: String,
     passphrase: Option<String>,
     password: String,
-    local_instance_id: String,
     language: MnemonicLanguage,
     retain_mnemonic: Option<bool>,
     is_seed_recovery: Option<bool>,
@@ -91,6 +89,7 @@ pub async fn create_profile(
     app: tauri::AppHandle,
 ) -> Result<String, FrontendError> {
     info!("Creating new profile (language={:?})...", language);
+    let device_id = resolve_device_id(&app).map_err(FrontendError::from)?;
     let takeover_min_epoch = if is_seed_recovery.unwrap_or(false) && confirm_takeover == Some(true)
     {
         let next_epoch = takeover_remote_epoch
@@ -128,7 +127,7 @@ pub async fn create_profile(
             passphrase.as_deref(),
             &password,
             core_language,
-            local_instance_id,
+            device_id,
             retain,
             creation_origin,
         ) {
@@ -322,14 +321,14 @@ pub fn login(
     folder_name: String,
     password: String,
     cleanup_on_login: bool,
-    local_instance_id: String,
     state: tauri::State<AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), FrontendError> {
     info!("Attempting to login...");
+    let device_id = resolve_device_id(&app).map_err(FrontendError::from)?;
     let pending_lock = state.acquire_profile_lock(&folder_name)?;
     let mut service = state.service.lock().unwrap();
-    match service.login(&folder_name, &password, cleanup_on_login, local_instance_id) {
+    match service.login(&folder_name, &password, cleanup_on_login, device_id) {
         Ok(()) => {
             info!("Login successful!");
 
@@ -497,12 +496,12 @@ pub fn recover_wallet_and_set_new_password(
     mnemonic: String,
     passphrase: Option<String>,
     new_password: String,
-    local_instance_id: String,
     language: MnemonicLanguage,
     expected_user_id: Option<String>,
     state: tauri::State<AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), FrontendError> {
+    let device_id = resolve_device_id(&app).map_err(FrontendError::from)?;
     let config_dir = app.path().app_config_dir().ok();
     let wallet_dir = app
         .path()
@@ -514,7 +513,7 @@ pub fn recover_wallet_and_set_new_password(
         &mnemonic,
         passphrase.as_deref(),
         &new_password,
-        local_instance_id,
+        device_id,
         language.into(),
         expected_user_id.as_deref(),
         &state,
@@ -753,11 +752,11 @@ pub(crate) async fn takeover_to_this_device_impl(
 pub async fn handover_to_this_device(
     folder_name: String,
     password: String,
-    local_instance_id: String,
     allow_from_lock: Option<bool>,
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), FrontendError> {
+    let device_id = resolve_device_id(&app).map_err(FrontendError::from)?;
     if allow_from_lock == Some(true) {
         let profile_dir = if folder_name.is_empty()
             || folder_name.contains('/')
@@ -774,7 +773,7 @@ pub async fn handover_to_this_device(
         takeover_to_this_device_impl(
             &folder_name,
             &password,
-            local_instance_id,
+            device_id,
             profile_dir.as_deref(),
             &state,
             Some(&app),
@@ -782,13 +781,7 @@ pub async fn handover_to_this_device(
         .await?;
         Ok(())
     } else {
-        handover_to_this_device_impl(
-            &folder_name,
-            &password,
-            local_instance_id,
-            &state,
-            Some(&app),
-        )
+        handover_to_this_device_impl(&folder_name, &password, device_id, &state, Some(&app))
     }
 }
 
@@ -1179,7 +1172,7 @@ fn resolve_pin_keystore_dir_and_device_id(
         .path()
         .app_config_dir()
         .map_err(|e| FrontendError::from(e.to_string()))?;
-    let device_id = resolve_or_create_local_instance_id(app).map_err(FrontendError::from)?;
+    let device_id = resolve_device_id(app).map_err(FrontendError::from)?;
     Ok((keystore_dir, device_id))
 }
 
@@ -1648,7 +1641,6 @@ pub fn login_with_pin(
     folder_name: String,
     pin: String,
     cleanup_on_login: bool,
-    local_instance_id: String,
     state: tauri::State<AppState>,
     app: tauri::AppHandle,
 ) -> Result<String, FrontendError> {
@@ -1658,7 +1650,7 @@ pub fn login_with_pin(
         &folder_name,
         &pin,
         cleanup_on_login,
-        local_instance_id,
+        device_id.clone(),
         &keystore_dir,
         &device_id,
         &state,
@@ -2315,12 +2307,12 @@ pub fn login_with_biometric_impl(
 pub async fn login_with_biometric(
     folder_name: String,
     cleanup_on_login: bool,
-    local_instance_id: String,
     prompt_title: Option<String>,
     prompt_subtitle: Option<String>,
     prompt_negative: Option<String>,
     app: tauri::AppHandle,
 ) -> Result<String, FrontendError> {
+    let device_id = resolve_device_id(&app).map_err(FrontendError::from)?;
     let keystore_dir = app
         .path()
         .app_config_dir()
@@ -2332,7 +2324,7 @@ pub async fn login_with_biometric(
         login_with_biometric_impl(
             &folder_name,
             cleanup_on_login,
-            local_instance_id,
+            device_id,
             &keystore_dir,
             &prompt,
             &backend,

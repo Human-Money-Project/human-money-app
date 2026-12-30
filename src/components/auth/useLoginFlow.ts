@@ -213,12 +213,10 @@ export function useLoginFlow({
 
         setTimeout(async () => {
             try {
-                const localInstanceId = await authService.getLocalInstanceId();
                 await authService.loginWithPin({
                     folderName: profileToLogin,
                     pin,
                     cleanupOnLogin: true,
-                    localInstanceId,
                 });
                 const loggedInProfile = profiles.find((p) => p.folderName === profileToLogin);
                 if (loggedInProfile) {
@@ -278,11 +276,9 @@ export function useLoginFlow({
         setFeedback('', null);
         const profileToLogin = selectedProfile;
         try {
-            const localInstanceId = await authService.getLocalInstanceId();
             await authService.loginWithBiometric({
                 folderName: profileToLogin,
                 cleanupOnLogin: true,
-                localInstanceId,
                 ...buildBiometricPromptStrings(t),
             });
             const loggedInProfile = profiles.find((p) => p.folderName === profileToLogin);
@@ -328,12 +324,10 @@ export function useLoginFlow({
 
         setTimeout(async () => {
             try {
-                const localInstanceId = await authService.getLocalInstanceId();
                 await authService.login({
                     folderName: profileToLogin,
                     password,
                     cleanupOnLogin: true,
-                    localInstanceId,
                 });
                 const loggedInProfile = profiles.find((p) => p.folderName === profileToLogin);
                 if (loggedInProfile) {
@@ -368,11 +362,9 @@ export function useLoginFlow({
         setReclaimError('');
         setFeedback(t('profile.linkingDevice'), 'info');
         try {
-            const localInstanceId = await authService.getLocalInstanceId();
             await authService.handoverToThisDevice({
                 folderName: selectedProfile,
                 password,
-                targetInstanceId: localInstanceId,
                 allowFromLock,
             });
             const userId = await profileService.getUserId();

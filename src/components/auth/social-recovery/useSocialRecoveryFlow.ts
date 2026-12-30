@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { TFunction } from 'i18next';
 import { RECOVERY_QUESTION_MAP } from '../../../constants/recoveryQuestions';
-import { authService } from '../../../services/authService';
 import { profileService } from '../../../services/profileService';
 import { recoveryService } from '../../../services/recoveryService';
 import type { ActiveRecoverySessionDto, RecoveryCompletionResultDto } from '../../../types';
@@ -341,7 +340,6 @@ export function useSocialRecoveryFlow({
         setUnreachableSyncError(false);
 
         try {
-            const localInstanceId = await authService.getLocalInstanceId();
             const result = await recoveryService.completeSocialRecovery({
                 ownerDid: session.ownerDid,
                 rotationEpoch: session.rotationEpoch,
@@ -354,7 +352,6 @@ export function useSocialRecoveryFlow({
                         ? profileName.trim() || undefined
                         : undefined,
                 targetFolderName: effectiveTargetFolder,
-                localInstanceId,
                 allowEmptyFallback: options?.allowEmptyFallback,
                 replaceFolderName: options?.replaceFolderName,
             });

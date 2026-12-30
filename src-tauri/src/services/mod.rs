@@ -1,6 +1,7 @@
 pub mod backup_service;
 pub mod balance_service;
 pub mod common;
+pub mod device_identity;
 pub mod fs_helpers;
 pub mod hmnn_service;
 pub mod l2_anchor_service;

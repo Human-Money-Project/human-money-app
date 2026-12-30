@@ -146,10 +146,10 @@ describe('WalletRecovery Component', () => {
                 mnemonic: mockSeed12,
                 passphrase: 'mysecret',
                 newPassword: 'NewPassword123!',
-                localInstanceId: 'test-instance-id',
                 language: 'english',
                 expectedUserId: 'privat:did:key:z6MkTestProfile1',
             });
+            expect(invoke).not.toHaveBeenCalledWith('get_local_instance_id');
             expect(mockOnRecoverySuccess).toHaveBeenCalled();
         });
     });

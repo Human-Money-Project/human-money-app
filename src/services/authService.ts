@@ -69,20 +69,17 @@ export interface LoginArgs {
     folderName: string;
     password?: string;
     cleanupOnLogin?: boolean;
-    localInstanceId?: string;
 }
 
 export interface PinLoginArgs {
     folderName: string;
     pin: string;
     cleanupOnLogin?: boolean;
-    localInstanceId?: string;
 }
 
 export interface HandoverArgs {
     folderName: string;
     password?: string;
-    targetInstanceId: string;
     allowFromLock?: boolean;
 }
 
@@ -100,8 +97,7 @@ export const authService = {
         return await invoke<void>("login", {
             folderName: args.folderName,
             password: args.password,
-            cleanupOnLogin: args.cleanupOnLogin,
-            localInstanceId: args.localInstanceId
+            cleanupOnLogin: args.cleanupOnLogin
         });
     },
 
@@ -113,7 +109,6 @@ export const authService = {
         return await invoke<void>("handover_to_this_device", {
             folderName: args.folderName,
             password: args.password,
-            localInstanceId: args.targetInstanceId,
             allowFromLock: args.allowFromLock ?? false
         });
     },
@@ -197,7 +192,6 @@ export const authService = {
             folderName: args.folderName,
             pin: args.pin,
             cleanupOnLogin: args.cleanupOnLogin ?? true,
-            localInstanceId: args.localInstanceId,
         });
     },
 
@@ -231,14 +225,12 @@ export const authService = {
         args: {
             folderName: string;
             cleanupOnLogin?: boolean;
-            localInstanceId?: string;
         } & BiometricPromptStrings
     ): Promise<SessionAccessMode> => {
         return await withBackgroundLogoutSuppressed(() =>
             invoke<SessionAccessMode>("login_with_biometric", {
                 folderName: args.folderName,
                 cleanupOnLogin: args.cleanupOnLogin ?? true,
-                localInstanceId: args.localInstanceId,
                 promptTitle: args.promptTitle ?? null,
                 promptSubtitle: args.promptSubtitle ?? null,
                 promptNegative: args.promptNegative ?? null,

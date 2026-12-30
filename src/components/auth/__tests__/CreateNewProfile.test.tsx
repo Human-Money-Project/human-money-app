@@ -637,13 +637,13 @@ describe('CreateNewProfile Component', () => {
           mnemonic: mockSeed12,
           passphrase: undefined,
           password: 'password123',
-          localInstanceId: 'test-instance-id',
           language: 'english',
           retainMnemonic: true,
           isSeedRecovery: false,
           initialReachPreset: 'medium',
           initialSyncTargets: null,
         });
+        expect(invoke).not.toHaveBeenCalledWith('get_local_instance_id');
         expect(mockOnProfileCreated).toHaveBeenCalledWith('Alice', 'alice_folder');
       });
     });

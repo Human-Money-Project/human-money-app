@@ -33,7 +33,6 @@ export interface CompleteSocialRecoveryParams {
     newPassword: string;
     profileName?: string;
     targetFolderName?: string;
-    localInstanceId: string;
     allowEmptyFallback?: boolean;
     replaceFolderName?: string;
 }
@@ -152,7 +151,6 @@ export const recoveryService = {
             newPassword: params.newPassword,
             profileName: params.profileName,
             targetFolderName: params.targetFolderName,
-            localInstanceId: params.localInstanceId,
             allowEmptyFallback: params.allowEmptyFallback ?? null,
             replaceFolderName: params.replaceFolderName ?? null,
         });

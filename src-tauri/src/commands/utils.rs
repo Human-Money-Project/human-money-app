@@ -347,8 +347,7 @@ pub async fn log_to_backend(level: String, message: String) -> Result<(), Fronte
 
 #[tauri::command]
 pub fn get_local_instance_id(app: tauri::AppHandle) -> Result<String, FrontendError> {
-    crate::services::fs_helpers::resolve_or_create_local_instance_id(&app)
-        .map_err(FrontendError::from)
+    crate::services::device_identity::resolve_device_id(&app).map_err(FrontendError::from)
 }
 
 fn read_log_tail_bounded_with_truncation(

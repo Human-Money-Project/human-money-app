@@ -7,7 +7,6 @@ export interface CreateProfileArgs {
     mnemonic: string;
     passphrase?: string;
     password: string;
-    localInstanceId: string;
     language: string;
     retainMnemonic?: boolean;
     isSeedRecovery?: boolean;
@@ -22,7 +21,6 @@ export interface RecoverWalletArgs {
     mnemonic: string;
     passphrase?: string;
     newPassword: string;
-    localInstanceId: string;
     language: string;
     expectedUserId?: string;
 }
@@ -75,7 +73,6 @@ export const profileService = {
             mnemonic: args.mnemonic,
             passphrase: args.passphrase,
             password: args.password,
-            localInstanceId: args.localInstanceId,
             language: args.language,
             retainMnemonic: args.retainMnemonic ?? true,
             isSeedRecovery: Boolean(args.isSeedRecovery),
@@ -100,7 +97,6 @@ export const profileService = {
             mnemonic: args.mnemonic,
             passphrase: args.passphrase,
             newPassword: args.newPassword,
-            localInstanceId: args.localInstanceId,
             language: args.language,
             expectedUserId: args.expectedUserId,
         });

@@ -139,8 +139,8 @@ describe('Login Component', () => {
           folderName: 'profile1',
           password: 'password123',
           cleanupOnLogin: true,
-          localInstanceId: 'test-instance-id',
         });
+        expect(invoke).not.toHaveBeenCalledWith('get_local_instance_id');
         expect(onSuccess).toHaveBeenCalledWith('Test Profile 1', 'profile1');
       },
       { timeout: 3000 }
@@ -406,8 +406,8 @@ describe('Login Component', () => {
         folderName: 'profile1',
         pin: '111111',
         cleanupOnLogin: true,
-        localInstanceId: 'test-instance-id',
       });
+      expect(invoke).not.toHaveBeenCalledWith('get_local_instance_id');
       expect(screen.getByText('Incorrect PIN. 4 attempt(s) remaining.')).toBeInTheDocument();
       expect(pinInput).toHaveValue('');
       expect(screen.getByTestId('login-pin-input')).toBeInTheDocument();
@@ -539,9 +539,9 @@ describe('Login Component', () => {
       expect(invoke).toHaveBeenCalledWith('handover_to_this_device', {
         folderName: 'profile1',
         password: 'SecretPass123',
-        localInstanceId: 'test-instance-id',
         allowFromLock: false,
       });
+      expect(invoke).not.toHaveBeenCalledWith('get_local_instance_id');
       expect(screen.queryByText('did:key:z6MkHandoverUser')).toBeNull();
       expect(screen.getByTestId('tech-id-value')).toHaveTextContent('did:…User');
     });
@@ -879,9 +879,9 @@ describe('Login Component', () => {
       expect(invoke).toHaveBeenCalledWith('handover_to_this_device', {
         folderName: 'profile1',
         password: 'Secret123!',
-        localInstanceId: 'test-instance-id',
         allowFromLock: true,
       });
+      expect(invoke).not.toHaveBeenCalledWith('get_local_instance_id');
     });
   });
 });

@@ -96,11 +96,9 @@ export function ForkLockOverlay({ onStartRecovery }: ForkLockOverlayProps) {
         setReclaimError('');
 
         try {
-            const localInstanceId = await authService.getLocalInstanceId();
             await authService.handoverToThisDevice({
                 folderName,
                 password: reclaimPassword,
-                targetInstanceId: localInstanceId,
                 allowFromLock: true,
             });
             clearLocks();

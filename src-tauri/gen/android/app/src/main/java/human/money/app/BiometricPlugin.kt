@@ -18,9 +18,15 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.security.InvalidAlgorithmParameterException
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import java.util.Arrays
+import javax.crypto.AEADBadTagException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
+import javax.crypto.IllegalBlockSizeException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
@@ -51,6 +57,17 @@ class BiometricWipeArgs {
     lateinit var alias: String
 }
 
+@InvokeArg
+class DeviceIdSealArgs {
+    lateinit var plaintext: String
+}
+
+@InvokeArg
+class DeviceIdUnsealArgs {
+    lateinit var ivB64: String
+    lateinit var ciphertextB64: String
+}
+
 @TauriPlugin
 class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
     companion object {
@@ -65,6 +82,10 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
 
         private const val PREFS_NAME = "humoco_bio_strikes"
         private const val PREF_PREFIX = "strikes_"
+
+        private const val DEVICE_ID_KEY_ALIAS = "humoco_device_id_v1"
+        private const val ERR_DEVICE_ID_MISSING = "DEVICE_ID_CLONE_OR_MISSING"
+        private const val ERR_DEVICE_ID_TRANSIENT = "DEVICE_ID_TRANSIENT_ERROR"
     }
 
     private fun strikesPrefs() = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -110,7 +131,11 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    private fun buildKeySpec(alias: String, useStrongBox: Boolean): KeyGenParameterSpec {
+    private fun buildKeySpec(
+        alias: String,
+        useStrongBox: Boolean,
+        requireUserAuth: Boolean = true
+    ): KeyGenParameterSpec {
         val builder = KeyGenParameterSpec.Builder(
             alias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
@@ -118,11 +143,14 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)
-            .setUserAuthenticationRequired(true)
-            .setInvalidatedByBiometricEnrollment(true)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+        if (requireUserAuth) {
+            builder
+                .setUserAuthenticationRequired(true)
+                .setInvalidatedByBiometricEnrollment(true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+            }
         }
 
         if (useStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -131,7 +159,7 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
         return builder.build()
     }
 
-    private fun generateHardwareKey(alias: String): SecretKey {
+    private fun generateHardwareKey(alias: String, requireUserAuth: Boolean = true): SecretKey {
         deleteAliasQuietly(alias)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
@@ -139,7 +167,7 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
                     KeyProperties.KEY_ALGORITHM_AES,
                     KEYSTORE_PROVIDER
                 )
-                generator.init(buildKeySpec(alias, useStrongBox = true))
+                generator.init(buildKeySpec(alias, useStrongBox = true, requireUserAuth = requireUserAuth))
                 return generator.generateKey()
             } catch (_: StrongBoxUnavailableException) {
                 // Fall back cleanly to standard TEE-backed AndroidKeyStore
@@ -151,7 +179,7 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
             KeyProperties.KEY_ALGORITHM_AES,
             KEYSTORE_PROVIDER
         )
-        generator.init(buildKeySpec(alias, useStrongBox = false))
+        generator.init(buildKeySpec(alias, useStrongBox = false, requireUserAuth = requireUserAuth))
         return generator.generateKey()
     }
 
@@ -430,6 +458,75 @@ class BiometricPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve()
         } catch (ex: Throwable) {
             invoke.reject("WIPE_FAILED:${ex.message}")
+        }
+    }
+
+    @Command
+    fun sealDeviceId(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(DeviceIdSealArgs::class.java)
+            val plainBytes = args.plaintext.toByteArray(Charsets.UTF_8)
+            val key = generateHardwareKey(DEVICE_ID_KEY_ALIAS, requireUserAuth = false)
+            val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val iv = cipher.iv
+            val ciphertext = cipher.doFinal(plainBytes)
+            val out = JSObject()
+            out.put("ivB64", Base64.encodeToString(iv, Base64.NO_WRAP))
+            out.put("ciphertextB64", Base64.encodeToString(ciphertext, Base64.NO_WRAP))
+            invoke.resolve(out)
+        } catch (ex: Throwable) {
+            invoke.reject("$ERR_DEVICE_ID_TRANSIENT:${ex.message}")
+        }
+    }
+
+    @Command
+    fun unsealDeviceId(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(DeviceIdUnsealArgs::class.java)
+            val key = loadHardwareKey(DEVICE_ID_KEY_ALIAS)
+            if (key == null) {
+                invoke.reject(ERR_DEVICE_ID_MISSING)
+                return
+            }
+            val ivBytes = try {
+                Base64.decode(args.ivB64, Base64.NO_WRAP)
+            } catch (_: IllegalArgumentException) {
+                invoke.reject(ERR_DEVICE_ID_MISSING)
+                return
+            }
+            val ciphertextBytes = try {
+                Base64.decode(args.ciphertextB64, Base64.NO_WRAP)
+            } catch (_: IllegalArgumentException) {
+                invoke.reject(ERR_DEVICE_ID_MISSING)
+                return
+            }
+            if (ivBytes.size != 12 || ciphertextBytes.size < 17) {
+                invoke.reject(ERR_DEVICE_ID_MISSING)
+                return
+            }
+            val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, ivBytes))
+            val plainBytes = cipher.doFinal(ciphertextBytes)
+            val out = JSObject()
+            out.put("plaintext", String(plainBytes, Charsets.UTF_8))
+            invoke.resolve(out)
+        } catch (_: AEADBadTagException) {
+            invoke.reject(ERR_DEVICE_ID_MISSING)
+        } catch (_: BadPaddingException) {
+            invoke.reject(ERR_DEVICE_ID_MISSING)
+        } catch (_: IllegalBlockSizeException) {
+            invoke.reject(ERR_DEVICE_ID_MISSING)
+        } catch (_: InvalidKeyException) {
+            invoke.reject(ERR_DEVICE_ID_MISSING)
+        } catch (_: InvalidAlgorithmParameterException) {
+            invoke.reject(ERR_DEVICE_ID_MISSING)
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            invoke.reject(ERR_DEVICE_ID_MISSING)
+        } catch (_: UnrecoverableKeyException) {
+            invoke.reject(ERR_DEVICE_ID_MISSING)
+        } catch (ex: Throwable) {
+            invoke.reject("$ERR_DEVICE_ID_TRANSIENT:${ex.message}")
         }
     }
 }

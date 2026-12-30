@@ -172,15 +172,12 @@ export function WalletRecovery({
         setFeedbackMsg(t('auth.recoveringWallet'));
         setFeedbackType('info');
         try {
-            const localInstanceId = await authService.getLocalInstanceId();
-            if (!mountedRef.current) return;
             const matchedProfile = profiles.find((p) => p.folderName === selectedProfile);
             await profileService.recoverWallet({
                 folderName: selectedProfile,
                 mnemonic: seedState.mnemonic,
                 passphrase: seedState.passphrase || undefined,
                 newPassword,
-                localInstanceId,
                 language: seedState.language,
                 expectedUserId: matchedProfile?.userId,
             });

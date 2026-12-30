@@ -1,7 +1,7 @@
 use crate::models::FrontendError;
 use chrono::Utc;
 use human_money_core::models::voucher_standard_definition::VoucherStandardDefinition;
-use log::{info, warn};
+use log::warn;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -15,62 +15,6 @@ const ACTIVE_RECOVERY_SESSION_MAX_AGE_SECS: u64 = 7 * 86_400;
 const MAX_CUSTOM_STANDARD_TOML_BYTES: usize = 1024 * 1024;
 
 static PROFILE_METADATA_PROCESS_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[cfg(any(target_os = "ios", target_os = "macos", test))]
-pub(crate) const APPLE_BACKUP_EXCLUDE_ATTR: &str = "com.apple.metadata:com_apple_backup_excludeItem";
-/// Binary plist representation of `"com.apple.backupd"` used by macOS Time Machine and iOS iCloud/Finder backups.
-#[cfg(any(target_os = "ios", target_os = "macos", test))]
-pub(crate) const APPLE_BACKUP_EXCLUDE_PLIST: &[u8] = &[
-    98, 112, 108, 105, 115, 116, 48, 48, 95, 16, 17, 99, 111, 109, 46, 97, 112, 112, 108, 101,
-    46, 98, 97, 99, 107, 117, 112, 100, 8, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 28,
-];
-
-/// Marks `path` as excluded from Apple iCloud/Finder/Time Machine backups (best-effort, never fails startup).
-pub(crate) fn exclude_path_from_os_backup(path: &Path) {
-    #[cfg(any(target_os = "ios", target_os = "macos"))]
-    {
-        use std::ffi::{c_char, c_int, c_void, CString};
-        use std::os::unix::ffi::OsStrExt;
-
-        extern "C" {
-            fn setxattr(
-                path: *const c_char,
-                name: *const c_char,
-                value: *const c_void,
-                size: usize,
-                position: u32,
-                options: c_int,
-            ) -> c_int;
-        }
-
-        let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
-            warn!("Cannot exclude path with NUL byte from OS backup: {:?}", path);
-            return;
-        };
-        let Ok(c_name) = CString::new(APPLE_BACKUP_EXCLUDE_ATTR) else {
-            return;
-        };
-        let rc = unsafe {
-            setxattr(
-                c_path.as_ptr(),
-                c_name.as_ptr(),
-                APPLE_BACKUP_EXCLUDE_PLIST.as_ptr() as *const c_void,
-                APPLE_BACKUP_EXCLUDE_PLIST.len(),
-                0,
-                0,
-            )
-        };
-        if rc != 0 {
-            let err = std::io::Error::last_os_error();
-            warn!("Failed to exclude {} from OS backup: {}", path.display(), err);
-        }
-    }
-    #[cfg(not(any(target_os = "ios", target_os = "macos")))]
-    {
-        let _ = path;
-    }
-}
 
 pub(crate) fn create_dir_all_restricted(path: &Path) -> Result<(), std::io::Error> {
     #[cfg(unix)]
@@ -274,99 +218,6 @@ pub(crate) fn remove_profile_metadata_entry_in_dir(
         }
         Ok(())
     })
-}
-
-/// Resolves the OS machine ID (on Desktop) or a persisted fallback UUID in `app_config_dir`.
-pub(crate) fn resolve_or_create_local_instance_id(
-    app: &tauri::AppHandle,
-) -> Result<String, String> {
-    #[cfg(feature = "e2e-pilot")]
-    if let Ok(override_id) = std::env::var("HUMOCO_E2E_INSTANCE_ID") {
-        let trimmed = override_id.trim();
-        if !trimmed.is_empty() {
-            info!("Device binding: Using HUMOCO_E2E_INSTANCE_ID override.");
-            return Ok(trimmed.to_string());
-        }
-    }
-
-    #[cfg(any(
-        target_os = "windows",
-        target_os = "macos",
-        target_os = "linux",
-        target_os = "freebsd"
-    ))]
-    {
-        match machine_uid::get() {
-            Ok(id) if !id.trim().is_empty() => {
-                info!("Device binding: Using OS Machine ID.");
-                return Ok(id.trim().to_string());
-            }
-            Ok(_) => {
-                warn!("OS Machine ID returned empty. Falling back to file-based ID.");
-            }
-            Err(e) => {
-                warn!(
-                    "Failed to read OS Machine ID: {}. Falling back to file-based ID.",
-                    e
-                );
-            }
-        }
-    }
-
-    let app_config_dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    resolve_or_create_fallback_instance_id_in_dir(&app_config_dir)
-}
-
-pub(crate) fn resolve_or_create_fallback_instance_id_in_dir(
-    app_config_dir: &Path,
-) -> Result<String, String> {
-    let fallback_path = app_config_dir.join("instance_id_fallback");
-
-    if let Ok(id) = fs::read_to_string(&fallback_path) {
-        let trimmed = id.trim().to_string();
-        if !trimmed.is_empty() {
-            info!("Device binding: Using fallback file-based ID.");
-            return Ok(trimmed);
-        }
-    }
-
-    create_dir_all_restricted(app_config_dir).map_err(|e| e.to_string())?;
-    exclude_path_from_os_backup(app_config_dir);
-    let new_id = uuid::Uuid::new_v4().to_string();
-
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-
-    match opts.open(&fallback_path) {
-        Ok(mut file) => {
-            if let Err(e) = file
-                .write_all(new_id.as_bytes())
-                .and_then(|()| file.sync_all())
-            {
-                let _ = fs::remove_file(&fallback_path);
-                return Err(e.to_string());
-            }
-            warn!("Device binding: Generated new fallback instance ID for sandboxed environment.");
-            Ok(new_id)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            let existing = fs::read_to_string(&fallback_path).map_err(|err| err.to_string())?;
-            let trimmed = existing.trim().to_string();
-            if !trimmed.is_empty() {
-                info!("Device binding: Using fallback file-based ID.");
-                return Ok(trimmed);
-            }
-            write_file_atomic(&fallback_path, new_id.as_bytes()).map_err(|err| err.message)?;
-            warn!("Device binding: Replaced empty fallback instance ID.");
-            Ok(new_id)
-        }
-        Err(e) => Err(e.to_string()),
-    }
 }
 
 /// Validates that `s` is a single safe path component (no separators, traversal, colons,
@@ -1004,39 +855,6 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_or_create_fallback_instance_id_stable_and_replaces_empty() {
-        let dir_guard = TempDirGuard(crate::test_support::temp_test_dir("fs_fallback_id"));
-        let dir = &dir_guard.0;
-        let cfg_dir = dir.join("cfg");
-
-        let id1 = resolve_or_create_fallback_instance_id_in_dir(&cfg_dir).unwrap();
-        let id2 = resolve_or_create_fallback_instance_id_in_dir(&cfg_dir).unwrap();
-        assert_eq!(id1, id2);
-        assert!(uuid::Uuid::parse_str(&id1).is_ok());
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(cfg_dir.join("instance_id_fallback"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(mode, 0o600);
-        }
-
-        // Whitespace-only fallback file is replaced with a fresh valid UUID and persisted
-        std::fs::write(cfg_dir.join("instance_id_fallback"), b"   \n\t ").unwrap();
-        let replacement = resolve_or_create_fallback_instance_id_in_dir(&cfg_dir).unwrap();
-        assert!(uuid::Uuid::parse_str(&replacement).is_ok());
-        assert_ne!(replacement, id1);
-        assert_eq!(
-            std::fs::read_to_string(cfg_dir.join("instance_id_fallback")).unwrap(),
-            replacement
-        );
-    }
-
-    #[test]
     fn test_cleanup_stale_tmp_restore_files_at_respects_ttls_prefixes_and_symlinks() {
         let dir_guard = TempDirGuard(crate::test_support::temp_test_dir("fs_cleanup_ttl"));
         let dir = &dir_guard.0;
@@ -1214,17 +1032,5 @@ mod tests {
             ),
             Err(TryLockError::Error(ref e)) if e.kind() == ErrorKind::Unsupported
         ));
-    }
-
-    #[test]
-    fn test_apple_backup_exclude_plist_is_valid_binary_plist() {
-        assert!(APPLE_BACKUP_EXCLUDE_PLIST.starts_with(b"bplist00"));
-        assert!(APPLE_BACKUP_EXCLUDE_PLIST
-            .windows(b"com.apple.backupd".len())
-            .any(|w| w == b"com.apple.backupd"));
-        assert_eq!(
-            APPLE_BACKUP_EXCLUDE_ATTR,
-            "com.apple.metadata:com_apple_backup_excludeItem"
-        );
     }
 }
