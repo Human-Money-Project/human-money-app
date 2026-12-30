@@ -20,6 +20,9 @@ import {
 } from 'lucide-react';
 import { Contact, FrontendKnownCardSummary, FrontendSyncDescriptor } from '../../types';
 import type { ResolvedCreatorBalance } from '../../hooks/useCreatorBalances';
+import { useOptionalNavigation } from '../../context/NavigationContext';
+import { wotService } from '../../services/wotService';
+import { openTrustTargetInAtlas } from '../../utils/trustPresentation';
 import { CreatorBalanceBadge } from '../common/CreatorBalanceBadge';
 import { Advanced } from '../ui/Advanced';
 import { TechId } from '../ui/TechId';
@@ -208,6 +211,23 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
             ? TRUST_BADGE_STYLES[contact.trustLevel]
             : undefined;
     const isUnratedActionable = !trustBadge;
+    const navigation = useOptionalNavigation();
+    const openingAtlasRef = React.useRef(false);
+    const canOpenAtlas = Boolean(navigation && (contact.trustLevel ?? 0) >= 1);
+
+    const handleOpenAtlas = async (e: React.MouseEvent<HTMLButtonElement>) => {
+        e.stopPropagation();
+        if (!canOpenAtlas || openingAtlasRef.current) return;
+        openingAtlasRef.current = true;
+        try {
+            const trust = await wotService.evaluateVoucherTrustPreview(contact.did, []);
+            openTrustTargetInAtlas(navigation, trust);
+        } catch {
+            // Leave address book cleanly open if trust preview fails
+        } finally {
+            openingAtlasRef.current = false;
+        }
+    };
 
     const hasMessagePostSync = hasContactPostSync(contact);
     const {
@@ -332,12 +352,25 @@ export const ContactListItem: React.FC<ContactListItemProps> = ({
                             )}
 
                             {trustBadge ? (
-                                <span
-                                    title={t('contacts.trustLevelHint')}
-                                    className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider border shadow-sm ${trustBadge.style}`}
-                                >
-                                    {t(trustBadge.key)}
-                                </span>
+                                canOpenAtlas ? (
+                                    <button
+                                        type="button"
+                                        data-testid="contact-trust-atlas-link"
+                                        onClick={(e) => void handleOpenAtlas(e)}
+                                        title={`${t('contacts.trustLevelHint')} – ${t('wotAtlas.openInAtlas', 'Im Netzwerk-Atlas anzeigen')}`}
+                                        aria-label={`${t(trustBadge.key)} – ${t('wotAtlas.openInAtlas', 'Im Netzwerk-Atlas anzeigen')}`}
+                                        className={`pointer-events-auto relative z-10 px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider border shadow-sm cursor-pointer hover:opacity-85 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-primary/40 ${trustBadge.style}`}
+                                    >
+                                        {t(trustBadge.key)}
+                                    </button>
+                                ) : (
+                                    <span
+                                        title={t('contacts.trustLevelHint')}
+                                        className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider border shadow-sm ${trustBadge.style}`}
+                                    >
+                                        {t(trustBadge.key)}
+                                    </span>
+                                )
                             ) : isUnratedActionable ? (
                                 <button
                                     type="button"

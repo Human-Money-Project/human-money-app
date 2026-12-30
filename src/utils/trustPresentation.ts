@@ -1,5 +1,5 @@
 // src/utils/trustPresentation.ts
-import type { FrontendTrustTier, VoucherTrustDto } from '../types';
+import type { AppState, FrontendTrustTier, VoucherTrustDto } from '../types';
 
 export type TrustVisualKind =
     | 'offender'
@@ -86,4 +86,33 @@ export function resolveMarketTrustDto(
         bestPathNames: [],
         isDirectVerifiedHuman: false,
     };
+}
+
+/**
+ * Computes the clamped initial Atlas depth (2..3) for a trust DTO so depth-3
+ * targets load in a single request without getting wiped by a depth-2 render.
+ */
+export function resolveAtlasDepthForTrust(trust: VoucherTrustDto): number {
+    const rawHops = trust.shortestHops ?? 2;
+    const targetHops = trust.viaGuarantor ? Math.max(1, rawHops - 1) : rawHops;
+    return Math.min(3, Math.max(2, targetHops));
+}
+
+/**
+ * Navigates to the Network Atlas focused on the reachable target from a trust DTO.
+ * Returns `true` when navigation occurred, `false` when no Atlas target exists.
+ */
+export function openTrustTargetInAtlas(
+    navigation: { navigate: (state: AppState) => void } | null | undefined,
+    trust: VoucherTrustDto | null | undefined,
+): boolean {
+    if (!navigation || !trust?.targetNodeKey) {
+        return false;
+    }
+    navigation.navigate({
+        view: 'network_atlas',
+        initialTargetKey: trust.targetNodeKey,
+        initialDepth: resolveAtlasDepthForTrust(trust),
+    });
+    return true;
 }

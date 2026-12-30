@@ -15,6 +15,7 @@ export interface VoucherTrustDto {
     primaryBridgeIsProvider?: boolean;
     bestPathNames: string[];
     isDirectVerifiedHuman?: boolean;
+    targetNodeKey?: string | null;
 }
 
 export interface WotSummaryDto {

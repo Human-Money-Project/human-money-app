@@ -21,6 +21,9 @@ import {
 } from 'lucide-react';
 import type { Contact, FrontendKnownCardSummary } from '../../types';
 import type { ResolvedCreatorBalance } from '../../hooks/useCreatorBalances';
+import { useOptionalNavigation } from '../../context/NavigationContext';
+import { wotService } from '../../services/wotService';
+import { openTrustTargetInAtlas } from '../../utils/trustPresentation';
 import { copyToClipboard } from '../../utils/clipboard';
 import { buildContactUri, normalizeSyncUrlInput, wrapShareLink } from '../../utils/humocoUri';
 import { hasContactPostSync } from '../../utils/syncCapability';
@@ -109,6 +112,9 @@ export const ContactViewDialog: React.FC<ContactViewDialogProps> = ({
         };
     }, []);
 
+    const navigation = useOptionalNavigation();
+    const openingAtlasRef = useRef(false);
+
     useEffect(() => {
         setShareCopied(false);
         if (copyResetTimerRef.current) {
@@ -149,6 +155,20 @@ export const ContactViewDialog: React.FC<ContactViewDialogProps> = ({
         contact.trustLevel !== null && contact.trustLevel !== undefined
             ? TRUST_BADGE_STYLES[contact.trustLevel]
             : undefined;
+    const canOpenAtlas = Boolean(navigation && (contact.trustLevel ?? 0) >= 1);
+
+    const handleOpenAtlas = async () => {
+        if (!canOpenAtlas || openingAtlasRef.current) return;
+        openingAtlasRef.current = true;
+        try {
+            const trust = await wotService.evaluateVoucherTrustPreview(contact.did, []);
+            openTrustTargetInAtlas(navigation, trust);
+        } catch {
+            // Leave dialog open cleanly if trust preview fails
+        } finally {
+            openingAtlasRef.current = false;
+        }
+    };
     const hasMessagePostSync = hasContactPostSync(contact);
     const trimmedNotes = (contact.notes || '').trim();
     const hasTags = contact.tags.length > 0;
@@ -286,12 +306,25 @@ export const ContactViewDialog: React.FC<ContactViewDialogProps> = ({
             <div data-testid="contact-view-dialog" className="space-y-3.5 py-1">
                 <div className="flex flex-wrap items-center gap-1.5">
                     {trustBadge ? (
-                        <span
-                            title={t('contacts.trustLevelHint')}
-                            className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider border ${trustBadge.style}`}
-                        >
-                            {t(trustBadge.key)}
-                        </span>
+                        canOpenAtlas ? (
+                            <button
+                                type="button"
+                                data-testid="contact-view-trust-atlas-link"
+                                onClick={() => void handleOpenAtlas()}
+                                title={`${t('contacts.trustLevelHint')} – ${t('wotAtlas.openInAtlas', 'Im Netzwerk-Atlas anzeigen')}`}
+                                aria-label={`${t(trustBadge.key)} – ${t('wotAtlas.openInAtlas', 'Im Netzwerk-Atlas anzeigen')}`}
+                                className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider border cursor-pointer hover:opacity-85 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-primary/40 ${trustBadge.style}`}
+                            >
+                                {t(trustBadge.key)}
+                            </button>
+                        ) : (
+                            <span
+                                title={t('contacts.trustLevelHint')}
+                                className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider border ${trustBadge.style}`}
+                            >
+                                {t(trustBadge.key)}
+                            </span>
+                        )
                     ) : (
                         <button
                             type="button"

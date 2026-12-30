@@ -4,9 +4,15 @@ import { TrustBadge } from '../TrustBadge';
 import { VoucherTrustDto } from '../../../types';
 
 let mockIsExpert = true;
+const mockNavigate = vi.fn();
+let mockHasNavigation = true;
 
 vi.mock('../../../context/UiModeContext', () => ({
   useUiMode: () => ({ isExpert: mockIsExpert }),
+}));
+
+vi.mock('../../../context/NavigationContext', () => ({
+  useOptionalNavigation: () => (mockHasNavigation ? { navigate: mockNavigate } : null),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -34,6 +40,8 @@ vi.mock('react-i18next', () => ({
 describe('TrustBadge', () => {
   beforeEach(() => {
     mockIsExpert = true;
+    mockHasNavigation = true;
+    mockNavigate.mockClear();
   });
   it('returns null if no trust object is provided', () => {
     const { container } = render(<TrustBadge trust={null} />);
@@ -540,5 +548,103 @@ describe('TrustBadge', () => {
 
     rerender(<TrustBadge trust={{ ...verifiedHuman, isOwnVoucher: true }} />);
     expect(screen.getByTestId('trust-badge')).toHaveTextContent('voucher.trustOwn');
+  });
+
+  it('navigates to Network Atlas with targetNodeKey and clamped depth when clicking the popover path row', () => {
+    const parentClick = vi.fn();
+    const trust: VoucherTrustDto = {
+      score: 0.3,
+      trustPercent: 30,
+      isOwnVoucher: false,
+      blockedByOffender: false,
+      shortestHops: 3,
+      primaryBridgeName: 'Clara',
+      additionalPathsCount: 0,
+      viaGuarantor: false,
+      bestPathNames: ['Clara', 'Dave'],
+      targetNodeKey: 'abc123def4567890',
+    };
+    render(
+      <div onClick={parentClick}>
+        <TrustBadge trust={trust} />
+      </div>,
+    );
+    fireEvent.click(screen.getByTestId('trust-badge'));
+    fireEvent.click(screen.getByTestId('trust-badge-atlas-link'));
+
+    expect(mockNavigate).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).toHaveBeenCalledWith({
+      view: 'network_atlas',
+      initialTargetKey: 'abc123def4567890',
+      initialDepth: 3,
+    });
+    expect(screen.queryByTestId('trust-badge-popover')).toBeNull();
+    expect(parentClick).not.toHaveBeenCalled();
+  });
+
+  it('navigates from the popover header for 1-hop contacts with targetNodeKey and subtracts guarantor hop for depth', () => {
+    const directTrust: VoucherTrustDto = {
+      score: 0.85,
+      trustPercent: 85,
+      isOwnVoucher: false,
+      blockedByOffender: false,
+      shortestHops: 1,
+      primaryBridgeName: 'Bob',
+      additionalPathsCount: 0,
+      viaGuarantor: false,
+      bestPathNames: [],
+      targetNodeKey: 'bobkey0000000001',
+    };
+    const { rerender } = render(<TrustBadge trust={directTrust} />);
+    fireEvent.click(screen.getByTestId('trust-badge'));
+    fireEvent.click(screen.getByTestId('trust-badge-atlas-link'));
+
+    expect(mockNavigate).toHaveBeenCalledWith({
+      view: 'network_atlas',
+      initialTargetKey: 'bobkey0000000001',
+      initialDepth: 2,
+    });
+
+    mockNavigate.mockClear();
+    rerender(
+      <TrustBadge
+        trust={{
+          ...directTrust,
+          shortestHops: 3,
+          viaGuarantor: true,
+          bestPathNames: ['Clara'],
+          targetNodeKey: 'guarantorkey0001',
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('trust-badge'));
+    fireEvent.click(screen.getByTestId('trust-badge-atlas-link'));
+    expect(mockNavigate).toHaveBeenCalledWith({
+      view: 'network_atlas',
+      initialTargetKey: 'guarantorkey0001',
+      initialDepth: 2,
+    });
+  });
+
+  it('omits Atlas navigation link when targetNodeKey or navigation context is absent', () => {
+    const trust: VoucherTrustDto = {
+      score: 0.3,
+      trustPercent: 30,
+      isOwnVoucher: false,
+      blockedByOffender: false,
+      shortestHops: 2,
+      primaryBridgeName: 'Clara',
+      additionalPathsCount: 0,
+      viaGuarantor: false,
+      bestPathNames: ['Clara'],
+      targetNodeKey: null,
+    };
+    const { rerender } = render(<TrustBadge trust={trust} />);
+    fireEvent.click(screen.getByTestId('trust-badge'));
+    expect(screen.queryByTestId('trust-badge-atlas-link')).toBeNull();
+
+    mockHasNavigation = false;
+    rerender(<TrustBadge trust={{ ...trust, targetNodeKey: 'abc123def4567890' }} />);
+    expect(screen.queryByTestId('trust-badge-atlas-link')).toBeNull();
   });
 });

@@ -3631,6 +3631,7 @@
   "wotAtlas.mutualTitle": "Contactos en común ({{count}})",
   "wotAtlas.mutualToggle": "Comunes",
   "wotAtlas.onShortestPath": "Parte del camino más corto",
+  "wotAtlas.openInAtlas": "Mostrar en el atlas de red",
   "wotAtlas.pathTitle": "Conexión contigo",
   "wotAtlas.reachableBadge": "{{count}} accesibles",
   "wotAtlas.ring23Legend": "Nivel 2–3",
@@ -3641,6 +3642,7 @@
   "wotAtlas.showAllNodes": "Mostrar todo",
   "wotAtlas.stepsCount_one": "{{count}} paso",
   "wotAtlas.stepsCount_other": "{{count}} pasos",
+  "wotAtlas.targetNotFound": "No se encontró a la persona en esta vista de la red.",
   "wotAtlas.title": "Atlas de red",
   "wotAtlas.truncatedNotice": "Muestra: {{shown}} de {{total}} en este nivel",
   "wotAtlas.twoFingerHint": "Usa dos dedos para mover y hacer zoom"

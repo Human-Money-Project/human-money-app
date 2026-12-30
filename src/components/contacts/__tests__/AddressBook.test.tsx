@@ -1792,4 +1792,76 @@ describe('AddressBook Component', () => {
       /über einem Jahr|over a year/i
     );
   });
+
+  it('opens Network Atlas when clicking trust badge on level>=1 contact without opening ContactViewDialog, and keeps level-0 non-clickable', async () => {
+    const ratedContacts: Contact[] = [
+      {
+        did: 'did:key:zLevel2Peer',
+        profile: { id: 'did:key:zLevel2Peer', firstName: 'Lena', lastName: 'Level2' },
+        tags: [],
+        addedAt: '2026-01-01',
+        trustLevel: 2,
+        syncs: [],
+      },
+      {
+        did: 'did:key:zLevel0Peer',
+        profile: { id: 'did:key:zLevel0Peer', firstName: 'Lukas', lastName: 'Level0' },
+        tags: [],
+        addedAt: '2026-01-01',
+        trustLevel: 0,
+        syncs: [],
+      },
+    ];
+    (invoke as Mock).mockImplementation((cmd: string, args?: { creatorId?: string; guarantorIds?: string[] }) => {
+      if (cmd === 'get_contacts') return Promise.resolve(ratedContacts);
+      if (cmd === 'evaluate_voucher_trust_preview' && args?.creatorId === 'did:key:zLevel2Peer') {
+        return Promise.resolve({
+          score: 0.6,
+          trustPercent: 60,
+          isOwnVoucher: false,
+          blockedByOffender: false,
+          shortestHops: 1,
+          additionalPathsCount: 0,
+          viaGuarantor: false,
+          bestPathNames: [],
+          targetNodeKey: 'lena-atlas-key01',
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <AddressBook onBack={mockOnBack} />
+      </UiModeProvider>
+    );
+
+    const atlasBtn = await screen.findByTestId('contact-trust-atlas-link');
+    expect(screen.getAllByTestId('contact-trust-atlas-link')).toHaveLength(1);
+    fireEvent.click(atlasBtn);
+
+    await waitFor(() => {
+      expect(mockNavigate).toHaveBeenCalledWith({
+        view: 'network_atlas',
+        initialTargetKey: 'lena-atlas-key01',
+        initialDepth: 2,
+      });
+    });
+    expect(screen.queryByTestId('contact-view-dialog')).toBeNull();
+    expect(invoke).toHaveBeenCalledWith('evaluate_voucher_trust_preview', {
+      creatorId: 'did:key:zLevel2Peer',
+      guarantorIds: [],
+    });
+
+    mockNavigate.mockClear();
+    fireEvent.click(screen.getByTestId('view-contact-did:key:zLevel2Peer'));
+    fireEvent.click(await screen.findByTestId('contact-view-trust-atlas-link'));
+    await waitFor(() => {
+      expect(mockNavigate).toHaveBeenCalledWith({
+        view: 'network_atlas',
+        initialTargetKey: 'lena-atlas-key01',
+        initialDepth: 2,
+      });
+    });
+  });
 });

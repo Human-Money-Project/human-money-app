@@ -65,6 +65,9 @@ vi.mock('../../../context/NavigationContext', () => ({
   useNavigation: () => ({
     navigate: mockNavigate,
   }),
+  useOptionalNavigation: () => ({
+    navigate: mockNavigate,
+  }),
 }));
 
 vi.mock('../../../context/SessionContext', () => {

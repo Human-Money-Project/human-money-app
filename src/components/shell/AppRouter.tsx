@@ -246,6 +246,7 @@ export const AppRouter: React.FC<AppRouterProps> = ({ onFinishLaunchItem }) => {
                 <NetworkAtlasView
                     onBack={goBack}
                     initialTargetKey={appState.initialTargetKey}
+                    initialDepth={appState.initialDepth}
                 />
             );
         case "messages":

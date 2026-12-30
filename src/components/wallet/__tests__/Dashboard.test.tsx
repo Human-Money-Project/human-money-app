@@ -36,6 +36,11 @@ vi.mock('../../../context/NavigationContext', () => ({
         goBack: mockGoBack,
         appState: { view: 'logged_in' },
     }),
+    useOptionalNavigation: () => ({
+        navigate: mockNavigate,
+        goBack: mockGoBack,
+        appState: { view: 'logged_in' },
+    }),
 }));
 
 let mockIntegrityReport: IntegrityReport | null = null;

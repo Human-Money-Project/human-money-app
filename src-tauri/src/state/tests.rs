@@ -4716,6 +4716,149 @@ fn test_evaluate_voucher_trust_direct_verified_human_and_priorities() {
     assert!(bob_offender_dto.blocked_by_offender);
     assert_eq!(bob_offender_dto.trust_percent, 0);
     assert!(!bob_offender_dto.is_direct_verified_human);
+    assert_eq!(bob_offender_dto.target_node_key, None);
+    assert_eq!(own_dto.target_node_key, None);
+    assert_eq!(bob_dto.target_node_key, None);
+    assert_eq!(unknown_dto.target_node_key, None);
+    assert_eq!(
+        carol_dto.target_node_key.as_deref(),
+        Some(crate::services::wot_service::atlas_node_key(&alice_did, &carol_did).as_str())
+    );
+    assert!(
+        !carol_dto
+            .target_node_key
+            .as_deref()
+            .unwrap()
+            .contains("did:key:")
+    );
+}
+
+#[test]
+fn evaluate_voucher_trust_target_node_key_handles_guarantor_and_seal_boundaries() {
+    // Invariant: target_node_key must only be populated when the Atlas-visible target
+    // (the reachable guarantor for via_guarantor paths, or the creator otherwise) exists
+    // in EgoGraphCache within 3 hops (never for seal-only nodes or unreachable creators).
+    use ed25519_dalek::SigningKey;
+    use humoco_wot::{TrustRegister, WotSigner};
+
+    let temp_dir = TempDirGuard(
+        std::env::temp_dir().join(format!("humoco_trust_atlas_{}", uuid::Uuid::new_v4())),
+    );
+    let pw = "test-pw-123";
+    let alice_service = crate::test_support::setup_test_app(
+        &temp_dir.0.join("alice"),
+        "Alice",
+        crate::test_support::ALICE_PHRASE,
+        pw,
+    );
+    let alice_did = alice_service
+        .with_wallet(|w| w.get_user_id().to_string())
+        .unwrap();
+    let state = crate::test_support::create_test_state(alice_service);
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+
+    let make_identity = |seed: u8| -> (SigningKey, String) {
+        let sk = SigningKey::from_bytes(&[seed; 32]);
+        let signer = humoco_wot::Ed25519WotSigner::new(sk.clone()).unwrap();
+        let did = signer.did().to_string();
+        (sk, did)
+    };
+
+    let (bob_sk, bob_did) = make_identity(61);
+    let (_carol_sk, carol_did) = make_identity(62);
+    let (seal_sk, seal_did) = make_identity(63);
+    let (_dave_sk, dave_did) = make_identity(64);
+    let (_unknown_sk, unknown_creator_did) = make_identity(65);
+    let (r2_sk, r2_did) = make_identity(66);
+    let (r3_sk, r3_did) = make_identity(67);
+    let (_r4_sk, r4_did) = make_identity(68);
+
+    let mut reg = TrustRegister::new(&alice_did, humoco_wot::WotPolicy::default()).unwrap();
+    reg.set_contact_trust(&bob_did, 2, 3, now).unwrap();
+
+    let bob_signer = humoco_wot::Ed25519WotSigner::new(bob_sk).unwrap();
+    let (_, bob_list) = humoco_wot::create_and_sign_sd_jwt(
+        &bob_signer,
+        1,
+        now,
+        3,
+        &[(carol_did.clone(), 2, 3), (r2_did.clone(), 2, 3)],
+    )
+    .unwrap();
+    reg.raw_list_store.insert(bob_did.clone(), bob_list);
+
+    let r2_signer = humoco_wot::Ed25519WotSigner::new(r2_sk).unwrap();
+    let (_, r2_list) =
+        humoco_wot::create_and_sign_sd_jwt(&r2_signer, 1, now, 3, &[(r3_did.clone(), 2, 3)])
+            .unwrap();
+    reg.raw_list_store.insert(r2_did.clone(), r2_list);
+
+    let r3_signer = humoco_wot::Ed25519WotSigner::new(r3_sk).unwrap();
+    let (_, r3_list) =
+        humoco_wot::create_and_sign_sd_jwt(&r3_signer, 1, now, 3, &[(r4_did.clone(), 2, 3)])
+            .unwrap();
+    reg.raw_list_store.insert(r3_did.clone(), r3_list);
+
+    let seal_signer = humoco_wot::Ed25519WotSigner::new(seal_sk).unwrap();
+    let raw_seal = humoco_wot::create_and_sign_provider_filter(
+        &seal_signer,
+        "Test Seal",
+        1,
+        now,
+        humoco_wot::ProviderFilterMetadata::default(),
+        &[(dave_did.clone(), 3)],
+    )
+    .unwrap();
+    reg.import_provider_filter(&raw_seal, now).unwrap();
+    reg.set_provider_trust(&seal_did, 2).unwrap();
+
+    let mut s = state.lock_service().unwrap();
+    state.save_wot_register(&mut s, &reg, Some(pw)).unwrap();
+
+    // 1. Direct contact bridge (Alice -> Bob -> Carol) targets Carol
+    let carol_dto = s
+        .with_wallet(|w| state.evaluate_voucher_trust_internal(w, &carol_did, &[]))
+        .unwrap();
+    assert_eq!(
+        carol_dto.target_node_key.as_deref(),
+        Some(crate::services::wot_service::atlas_node_key(&alice_did, &carol_did).as_str())
+    );
+
+    // 2. Guarantor-backed unreachable creator targets the reachable guarantor (Carol)
+    let guarantor_dto = s
+        .with_wallet(|w| {
+            state.evaluate_voucher_trust_internal(w, &unknown_creator_did, &[carol_did.as_str()])
+        })
+        .unwrap();
+    assert!(guarantor_dto.via_guarantor);
+    assert_eq!(
+        guarantor_dto.target_node_key.as_deref(),
+        Some(crate::services::wot_service::atlas_node_key(&alice_did, &carol_did).as_str())
+    );
+
+    // 3. Seal-only creator (not in EgoGraphCache) has NO Atlas target key
+    let seal_only_dto = s
+        .with_wallet(|w| state.evaluate_voucher_trust_internal(w, &dave_did, &[]))
+        .unwrap();
+    assert!(seal_only_dto.primary_bridge_is_provider);
+    assert_eq!(seal_only_dto.target_node_key, None);
+
+    // 4. Distance-3 contact IS reachable in Atlas (max depth 3)
+    let r3_dto = s
+        .with_wallet(|w| state.evaluate_voucher_trust_internal(w, &r3_did, &[]))
+        .unwrap();
+    assert_eq!(r3_dto.shortest_hops, Some(3));
+    assert_eq!(
+        r3_dto.target_node_key.as_deref(),
+        Some(crate::services::wot_service::atlas_node_key(&alice_did, &r3_did).as_str())
+    );
+
+    // 5. Distance-4 contact exceeds Atlas max depth (3) -> NO Atlas target key
+    let r4_dto = s
+        .with_wallet(|w| state.evaluate_voucher_trust_internal(w, &r4_did, &[]))
+        .unwrap();
+    assert_eq!(r4_dto.shortest_hops, Some(4));
+    assert_eq!(r4_dto.target_node_key, None);
 }
 
 #[test]

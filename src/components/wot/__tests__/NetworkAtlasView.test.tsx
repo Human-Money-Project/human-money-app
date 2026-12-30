@@ -255,4 +255,85 @@ describe('NetworkAtlasView', () => {
         expect(screen.getByTestId('atlas-body-grid').className).toContain('grid-rows-[minmax(200px,1fr)_auto]');
         expect(screen.getByTestId('atlas-detail-drawer').className).toContain('max-h-[45dvh]');
     });
+
+    it('loads initialDepth=3 once and keeps the target selected without a depth-2 wipe', async () => {
+        const ring3Graph = {
+            nodes: [
+                ...mockedGraph.nodes,
+                { nodeKey: 'r3-key', shortId: '…r333', isKnownContact: false, distance: 3, trustLevel: 2 },
+            ],
+            edges: [
+                ...mockedGraph.edges,
+                { fromIdx: 3, toIdx: 4, level: 2, isTree: true },
+            ],
+            totalReachable: 4,
+            totalInDepth: 4,
+            truncated: false,
+            appliedMaxDepth: 3,
+        };
+        vi.mocked(wotService.getNetworkGraph).mockResolvedValue(ring3Graph);
+        vi.mocked(wotService.getNodeDetails).mockResolvedValue({
+            ...mockedDetails,
+            nodeKey: 'r3-key',
+            shortId: '…r333',
+            distance: 3,
+        });
+
+        render(<NetworkAtlasView onBack={vi.fn()} initialTargetKey="r3-key" initialDepth={3} />);
+
+        await waitFor(() => {
+            expect(screen.getByTestId('atlas-selection-pill').textContent).toContain('…r333');
+        });
+        expect(wotService.getNetworkGraph).toHaveBeenCalledTimes(1);
+        expect(wotService.getNetworkGraph).toHaveBeenCalledWith(3, false);
+    });
+
+    it('retries once with unlimitedNodes when initialTargetKey is missing from a truncated graph', async () => {
+        const fullGraph = {
+            ...mockedGraph,
+            nodes: [
+                ...mockedGraph.nodes,
+                { nodeKey: 'cap-key', shortId: '…c001', isKnownContact: false, distance: 3, trustLevel: 1 },
+            ],
+            edges: [
+                ...mockedGraph.edges,
+                { fromIdx: 3, toIdx: 4, level: 1, isTree: true },
+            ],
+            totalReachable: 5,
+            totalInDepth: 5,
+            truncated: false,
+            appliedMaxDepth: 3,
+        };
+        vi.mocked(wotService.getNetworkGraph)
+            .mockResolvedValueOnce({ ...mockedGraph, truncated: true, totalInDepth: 300, appliedMaxDepth: 3 })
+            .mockResolvedValueOnce(fullGraph);
+        vi.mocked(wotService.getNodeDetails).mockResolvedValue({
+            ...mockedDetails,
+            nodeKey: 'cap-key',
+            shortId: '…c001',
+            distance: 3,
+        });
+
+        render(<NetworkAtlasView onBack={vi.fn()} initialTargetKey="cap-key" initialDepth={3} />);
+
+        await waitFor(() => {
+            expect(screen.getByTestId('atlas-selection-pill').textContent).toContain('…c001');
+        });
+        expect(wotService.getNetworkGraph).toHaveBeenNthCalledWith(1, 3, false);
+        expect(wotService.getNetworkGraph).toHaveBeenNthCalledWith(2, 3, true);
+    });
+
+    it('shows a calm notice when initialTargetKey is still missing after unlimited reload', async () => {
+        vi.mocked(wotService.getNetworkGraph)
+            .mockResolvedValueOnce({ ...mockedGraph, truncated: true, totalInDepth: 300, appliedMaxDepth: 3 })
+            .mockResolvedValueOnce({ ...mockedGraph, truncated: false, appliedMaxDepth: 3 });
+
+        render(<NetworkAtlasView onBack={vi.fn()} initialTargetKey="gone-key" initialDepth={3} />);
+
+        await waitFor(() => {
+            expect(screen.getByTestId('atlas-target-not-found')).toBeInTheDocument();
+        });
+        expect(screen.queryByTestId('atlas-selection-pill')).toBeNull();
+        expect(wotService.getNetworkGraph).toHaveBeenCalledTimes(2);
+    });
 });

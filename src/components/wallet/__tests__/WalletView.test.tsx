@@ -27,6 +27,11 @@ vi.mock('../../../context/NavigationContext', () => ({
         goBack: mockGoBack,
         appState: { view: 'wallet' },
     }),
+    useOptionalNavigation: () => ({
+        navigate: mockNavigate,
+        goBack: mockGoBack,
+        appState: { view: 'wallet' },
+    }),
 }));
 
 vi.mock('../../../services/voucherService', () => ({

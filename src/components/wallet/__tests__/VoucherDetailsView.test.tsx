@@ -23,6 +23,11 @@ vi.mock('../../../context/NavigationContext', () => ({
         goBack: mockGoBack,
         appState: { view: 'voucher_details', voucherId: 'local-v1' },
     }),
+    useOptionalNavigation: () => ({
+        navigate: mockNavigate,
+        goBack: mockGoBack,
+        appState: { view: 'voucher_details', voucherId: 'local-v1' },
+    }),
 }));
 
 vi.mock('../../../context/SessionContext', () => ({
@@ -385,6 +390,64 @@ describe('VoucherDetailsView L2 unreachable holder guidance (S04-Q2)', () => {
         expect(
             await screen.findByText(/Maria Brücke → did:key:z6MkuHiddenBridge99999999999 → Alice Issuer/),
         ).toBeInTheDocument();
+    });
+
+    it('navigates to Network Atlas when clicking the trust path row with targetNodeKey and hides link without it', async () => {
+        vi.mocked(voucherService.getDetails).mockResolvedValue({
+            ...mockAnchoredDetails,
+            trust: {
+                score: 0.3,
+                trustPercent: 30,
+                shortestHops: 3,
+                primaryBridgeName: 'Maria Brücke',
+                bestPathNames: ['Maria Brücke', 'Klaus'],
+                additionalPathsCount: 0,
+                viaGuarantor: false,
+                isOwnVoucher: false,
+                blockedByOffender: false,
+                targetNodeKey: 'alice-atlas-key3',
+            },
+        });
+
+        const firstRender = render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+
+        fireEvent.click(await screen.findByTestId('voucher-trust-atlas-link'));
+        expect(mockNavigate).toHaveBeenCalledWith({
+            view: 'network_atlas',
+            initialTargetKey: 'alice-atlas-key3',
+            initialDepth: 3,
+        });
+        firstRender.unmount();
+
+        mockNavigate.mockClear();
+        vi.mocked(voucherService.getDetails).mockResolvedValue({
+            ...mockAnchoredDetails,
+            trust: {
+                score: 0.3,
+                trustPercent: 30,
+                shortestHops: 2,
+                primaryBridgeName: 'Bio-Siegel',
+                bestPathNames: ['Bio-Siegel'],
+                additionalPathsCount: 0,
+                viaGuarantor: false,
+                isOwnVoucher: false,
+                blockedByOffender: false,
+                targetNodeKey: null,
+            },
+        });
+
+        render(
+            <UiModeProvider initialMode="simple">
+                <VoucherDetailsView />
+            </UiModeProvider>,
+        );
+
+        await screen.findByText(/Bio-Siegel → Alice Issuer/);
+        expect(screen.queryByTestId('voucher-trust-atlas-link')).toBeNull();
     });
 
     it('shows verified-human note instead of no-path hint for a direct level-0 contact issuer', async () => {

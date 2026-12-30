@@ -39,6 +39,7 @@ import {
 export interface NetworkAtlasViewProps {
     onBack?: () => void;
     initialTargetKey?: string;
+    initialDepth?: number;
 }
 
 function edgeKey(a: number, b: number): string {
@@ -64,15 +65,19 @@ function nodeRadiusFor(distance: number, total: number): number {
 export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
     onBack,
     initialTargetKey,
+    initialDepth,
 }) => {
     const { t } = useTranslation();
     const selfLabel = t('wotAtlas.selfLabel', 'Du');
 
-    const [maxDepth, setMaxDepth] = useState<number>(2);
+    const [maxDepth, setMaxDepth] = useState<number>(() =>
+        Math.min(3, Math.max(2, initialDepth ?? 2)),
+    );
     const [showAllEdges, setShowAllEdges] = useState<boolean>(false);
     const [unlimitedNodes, setUnlimitedNodes] = useState<boolean>(false);
     const [showMutual, setShowMutual] = useState<boolean>(true);
     const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
+    const [targetNotFoundNotice, setTargetNotFoundNotice] = useState<boolean>(false);
 
     const [graph, setGraph] = useState<WotNetworkGraphDto | null>(null);
     const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -123,6 +128,7 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
     const justDraggedRef = useRef<boolean>(false);
     const loadSeqRef = useRef<number>(0);
     const searchSeqRef = useRef<number>(0);
+    const retriedUnlimitedForTargetRef = useRef<string | null>(null);
     const drawCanvasRef = useRef<() => void>(() => {});
     const useCanvasRef = useRef<boolean>(false);
     const selectedKeyRef = useRef<string | null>(selectedKey);
@@ -556,23 +562,37 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
                 if (seq !== loadSeqRef.current) return;
                 const keyMap = new Map<string, number>();
                 data.nodes.forEach((n, idx) => keyMap.set(n.nodeKey, idx));
+                const activeKey = selectedKeyRef.current;
+                if (activeKey && !keyMap.has(activeKey)) {
+                    if (
+                        data.truncated &&
+                        !unlimitedNodes &&
+                        retriedUnlimitedForTargetRef.current !== activeKey
+                    ) {
+                        retriedUnlimitedForTargetRef.current = activeKey;
+                        setUnlimitedNodes(true);
+                        return;
+                    }
+                    setSelectedKey(null);
+                    setDetails(null);
+                    setDrawerOpen(false);
+                    if (activeKey === initialTargetKey) {
+                        setTargetNotFoundNotice(true);
+                    }
+                } else if (activeKey && keyMap.has(activeKey)) {
+                    setTargetNotFoundNotice(false);
+                }
                 keyToIdxRef.current = keyMap;
                 positionsRef.current = buildInitialAtlasPositions(data.nodes, data.edges);
                 setGraph(data);
                 setIsLoading(false);
-                const activeKey = selectedKeyRef.current;
-                if (activeKey && !keyMap.has(activeKey)) {
-                    setSelectedKey(null);
-                    setDetails(null);
-                    setDrawerOpen(false);
-                }
             })
             .catch((err) => {
                 if (seq !== loadSeqRef.current) return;
                 setErrorMsg(err instanceof Error ? err.message : String(err));
                 setIsLoading(false);
             });
-    }, [maxDepth, unlimitedNodes, stopPhysics]);
+    }, [maxDepth, unlimitedNodes, initialTargetKey, stopPhysics]);
 
     // Kick off self-stopping physics whenever graph or edge mode updates
     useEffect(() => {
@@ -679,6 +699,7 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
     };
 
     const handleSelectKey = (key: string | null) => {
+        setTargetNotFoundNotice(false);
         if (!key || key === 'self') {
             setSelectedKey(null);
             setDetails(null);
@@ -1360,6 +1381,29 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
                                         handleSelectKey(hit?.nodeKey ?? null);
                                     }}
                                 />
+
+                                {targetNotFoundNotice && (
+                                    <div
+                                        data-testid="atlas-target-not-found"
+                                        role="status"
+                                        className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3 py-1 rounded-full bg-slate-900/90 text-white text-xs font-medium shadow-md"
+                                    >
+                                        <span>
+                                            {t(
+                                                'wotAtlas.targetNotFound',
+                                                'Person nicht im aktuellen Netzwerk-Ausschnitt gefunden.',
+                                            )}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={() => setTargetNotFoundNotice(false)}
+                                            aria-label={t('common.close', 'Schließen')}
+                                            className="p-0.5 rounded-full hover:bg-white/20 cursor-pointer"
+                                        >
+                                            <X size={12} />
+                                        </button>
+                                    </div>
+                                )}
 
                                 {graph.truncated && (
                                     <div className="absolute top-3 left-3 px-3 py-1 rounded-full bg-amber-50/95 border border-amber-200 text-amber-900 text-xs font-medium pointer-events-none">

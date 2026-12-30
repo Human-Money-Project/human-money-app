@@ -3631,6 +3631,7 @@
   "wotAtlas.mutualTitle": "Contacts communs ({{count}})",
   "wotAtlas.mutualToggle": "Communs",
   "wotAtlas.onShortestPath": "Sur le chemin le plus court",
+  "wotAtlas.openInAtlas": "Afficher dans l’atlas du réseau",
   "wotAtlas.pathTitle": "Lien avec toi",
   "wotAtlas.reachableBadge": "{{count}} joignables",
   "wotAtlas.ring23Legend": "Niveau 2–3",
@@ -3641,6 +3642,7 @@
   "wotAtlas.showAllNodes": "Tout afficher",
   "wotAtlas.stepsCount_one": "{{count}} étape",
   "wotAtlas.stepsCount_other": "{{count}} étapes",
+  "wotAtlas.targetNotFound": "Personne introuvable dans cette vue du réseau.",
   "wotAtlas.title": "Atlas du réseau",
   "wotAtlas.truncatedNotice": "Aperçu : {{shown}} sur {{total}} à ce niveau",
   "wotAtlas.twoFingerHint": "Utilise deux doigts pour déplacer et zoomer"

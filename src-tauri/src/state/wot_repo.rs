@@ -254,6 +254,7 @@ impl AppState {
         let mut via_guarantor = false;
         let mut primary_bridge_is_provider = false;
         let mut best_path_names = Vec::new();
+        let mut target_node_key = None;
 
         let resolve_name = |did: &str| -> Option<String> {
             super::resolve_display_name(contacts_ref, card_store_ref, did).or_else(|| {
@@ -283,6 +284,34 @@ impl AppState {
                         }
                     }
                 }
+
+                // For guarantor-backed paths, the creator may only exist via a temporary
+                // scoring edge (guarantor -> creator), so link to the reachable guarantor.
+                let candidate_target = if via_guarantor && hops.len() >= 3 {
+                    hops[hops.len() - 2].as_str()
+                } else {
+                    hops[hops.len() - 1].as_str()
+                };
+                if candidate_target != reg.self_did.as_str() {
+                    let max_atlas_hops = 3u8;
+                    let direct_hop_count = hops.len().saturating_sub(1);
+                    let fast_reachable = reg.provider_filters.is_empty()
+                        && !via_guarantor
+                        && (1..=max_atlas_hops as usize).contains(&direct_hop_count);
+                    let reachable_in_atlas = fast_reachable
+                        || reg
+                            .shortest_path_to_did(candidate_target, max_atlas_hops)
+                            .is_some();
+                    if reachable_in_atlas {
+                        let key = crate::services::wot_service::atlas_node_key(
+                            &reg.self_did,
+                            candidate_target,
+                        );
+                        if key != "self" {
+                            target_node_key = Some(key);
+                        }
+                    }
+                }
             }
 
             if hops.len() > 2 {
@@ -306,6 +335,7 @@ impl AppState {
             primary_bridge_is_provider,
             best_path_names,
             is_direct_verified_human,
+            target_node_key,
         }
     }
 

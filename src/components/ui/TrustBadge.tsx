@@ -1,10 +1,11 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { Shield, ShieldCheck, ShieldAlert, BadgeCheck, ArrowRight } from 'lucide-react';
+import { Shield, ShieldCheck, ShieldAlert, BadgeCheck, ArrowRight, ArrowUpRight } from 'lucide-react';
+import { useOptionalNavigation } from '../../context/NavigationContext';
 import { useUiMode } from '../../context/UiModeContext';
 import { VoucherTrustDto } from '../../types';
-import { classifyTrustVisual } from '../../utils/trustPresentation';
+import { classifyTrustVisual, openTrustTargetInAtlas } from '../../utils/trustPresentation';
 
 export interface TrustBadgeProps {
   trust?: VoucherTrustDto | null;
@@ -27,6 +28,7 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
 }) => {
   const { t } = useTranslation();
   const { isExpert } = useUiMode();
+  const navigation = useOptionalNavigation();
   const [showPopover, setShowPopover] = useState(false);
   const [coords, setCoords] = useState<{ top: number; left: number; isAbove: boolean }>({
     top: 0,
@@ -289,6 +291,38 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
       ? 'text-[10px] px-2 py-0.5 gap-1'
       : 'text-xs px-2.5 py-1 gap-1.5';
   const iconSize = size === 'sm' ? 12 : 14;
+  const canOpenAtlas = Boolean(navigation && trust.targetNodeKey);
+  const hasPathPreview = Boolean(trust.bestPathNames && trust.bestPathNames.length > 0);
+  const openAtlasLabel = t('wotAtlas.openInAtlas', 'Im Netzwerk-Atlas anzeigen');
+
+  const handleOpenAtlas = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (!canOpenAtlas) return;
+    if (closeTimeoutRef.current) {
+      clearTimeout(closeTimeoutRef.current);
+      closeTimeoutRef.current = null;
+    }
+    setShowPopover(false);
+    openTrustTargetInAtlas(navigation, trust);
+  };
+
+  const pathListContent = hasPathPreview ? (
+    <div className="flex flex-wrap items-center gap-1 font-mono text-[11px] text-sky-300">
+      <span>{t('voucher.trustPathYou')}</span>
+      {trust.bestPathNames.map((name, i) => {
+        const isDidLike = !name || name.startsWith('did:') || name.includes('@did:');
+        const displayName = isDidLike
+          ? (isExpert && name ? name : t('contacts.unknownPerson', 'Unbekannte Person'))
+          : name;
+        return (
+          <React.Fragment key={i}>
+            <ArrowRight size={10} className="text-white/40" />
+            <span>{displayName}</span>
+          </React.Fragment>
+        );
+      })}
+    </div>
+  ) : null;
 
   return (
     <div
@@ -329,8 +363,22 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
           }}
           className="z-[9999] w-72 p-3 bg-slate-900/95 backdrop-blur-md text-white rounded-2xl shadow-2xl border border-white/20 text-xs space-y-2 pointer-events-auto"
         >
-          <div className="font-bold border-b border-white/10 pb-1 flex items-center justify-between text-white/90">
-            <span>{t('voucher.trustBadgeModalTitle')}</span>
+          <div className="font-bold border-b border-white/10 pb-1 flex items-center justify-between gap-2 text-white/90">
+            {canOpenAtlas && !hasPathPreview ? (
+              <button
+                type="button"
+                data-testid="trust-badge-atlas-link"
+                onClick={handleOpenAtlas}
+                title={openAtlasLabel}
+                aria-label={`${t('voucher.trustBadgeModalTitle')} – ${openAtlasLabel}`}
+                className="inline-flex items-center gap-1 hover:text-sky-300 transition-colors cursor-pointer text-left rounded focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-400"
+              >
+                <span>{t('voucher.trustBadgeModalTitle')}</span>
+                <ArrowUpRight size={11} className="text-sky-300/80 shrink-0" aria-hidden="true" />
+              </button>
+            ) : (
+              <span>{t('voucher.trustBadgeModalTitle')}</span>
+            )}
             {isExpert && (
               <span data-testid="trust-badge-popover-percent" className="font-mono text-emerald-400">
                 {trust.trustPercent}%
@@ -388,27 +436,30 @@ export const TrustBadge: React.FC<TrustBadgeProps> = ({
             </div>
           )}
 
-          {trust.bestPathNames && trust.bestPathNames.length > 0 && (
-            <div className="pt-1 border-t border-white/10 space-y-1">
-              <span className="text-[10px] uppercase font-bold text-white/50 tracking-wider">
-                {t('voucher.trustPathLabel')}:
-              </span>
-              <div className="flex flex-wrap items-center gap-1 font-mono text-[11px] text-sky-300">
-                <span>{t('voucher.trustPathYou')}</span>
-                {trust.bestPathNames.map((name, i) => {
-                  const isDidLike = !name || name.startsWith('did:') || name.includes('@did:');
-                  const displayName = isDidLike
-                    ? (isExpert && name ? name : t('contacts.unknownPerson', 'Unbekannte Person'))
-                    : name;
-                  return (
-                    <React.Fragment key={i}>
-                      <ArrowRight size={10} className="text-white/40" />
-                      <span>{displayName}</span>
-                    </React.Fragment>
-                  );
-                })}
+          {hasPathPreview && (
+            canOpenAtlas ? (
+              <button
+                type="button"
+                data-testid="trust-badge-atlas-link"
+                onClick={handleOpenAtlas}
+                title={openAtlasLabel}
+                aria-label={`${t('voucher.trustPathLabel')} – ${openAtlasLabel}`}
+                className="w-full text-left pt-1.5 pb-1 px-1.5 -mx-1.5 border-t border-white/10 space-y-1 rounded-lg hover:bg-white/10 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-400"
+              >
+                <span className="text-[10px] uppercase font-bold text-white/50 tracking-wider inline-flex items-center gap-1">
+                  <span>{t('voucher.trustPathLabel')}:</span>
+                  <ArrowUpRight size={10} className="text-sky-300/80 shrink-0" aria-hidden="true" />
+                </span>
+                {pathListContent}
+              </button>
+            ) : (
+              <div className="pt-1 border-t border-white/10 space-y-1">
+                <span className="text-[10px] uppercase font-bold text-white/50 tracking-wider">
+                  {t('voucher.trustPathLabel')}:
+                </span>
+                {pathListContent}
               </div>
-            </div>
+            )
           )}
 
           {trust.additionalPathsCount > 0 && (

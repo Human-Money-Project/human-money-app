@@ -43,6 +43,11 @@ vi.mock('../../../context/NavigationContext', () => ({
     goBack: vi.fn(),
     appState: { view: 'send_vouchers' },
   }),
+  useOptionalNavigation: () => ({
+    navigate: mockNavigate,
+    goBack: vi.fn(),
+    appState: { view: 'send_vouchers' },
+  }),
 }));
 
 describe('SendView Component (FreeTaler Standard)', () => {

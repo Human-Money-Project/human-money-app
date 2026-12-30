@@ -751,7 +751,7 @@ const UNLIMITED_ATLAS_MAX_EDGES: usize = 25_000;
 const MAX_ATLAS_MUTUAL_RESULTS: usize = 40;
 const MAX_ATLAS_SEARCH_RESULTS: usize = 12;
 
-fn atlas_node_key(self_did: &str, did: &str) -> String {
+pub(crate) fn atlas_node_key(self_did: &str, did: &str) -> String {
     if did == self_did {
         return "self".to_string();
     }

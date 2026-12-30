@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { VoucherStatus } from '../../types';
 import { useNavigation } from '../../context/NavigationContext';
+import { openTrustTargetInAtlas } from '../../utils/trustPresentation';
 import { marketService } from '../../services/marketService';
 import { postService } from '../../services/postService';
 import { formatSentAge } from '../voucher/SignatureRequestBanner';
@@ -69,7 +70,7 @@ function getStatusInfo(status: VoucherStatus, t: (key: string) => string): Vouch
 
 export function VoucherDetailsView() {
     const { t } = useTranslation();
-    const { appState } = useNavigation();
+    const { appState, navigate } = useNavigation();
     const voucherId = appState.view === 'voucher_details' ? appState.voucherId : '';
     const state = useVoucherDetails(voucherId);
     const [creatorMarketPerson, setCreatorMarketPerson] = useState<{
@@ -540,34 +541,50 @@ export function VoucherDetailsView() {
                                 <div className="text-xs">
                                     {details.trust &&
                                     details.trust.shortestHops != null &&
-                                    details.trust.trustPercent > 0 ? (
-                                        <div>
-                                            <p className="text-[10px] font-black uppercase text-theme-light mb-1.5">
-                                                {t('voucher.trustPathLabel')}
-                                            </p>
-                                            <p className="font-medium text-theme-secondary flex items-center flex-wrap gap-1 leading-relaxed">
-                                                {[
-                                                    t('voucher.trustPathYou'),
-                                                    ...(details.trust.bestPathNames || []),
-                                                    `${voucher.creator.firstName || ''} ${voucher.creator.lastName || ''}`.trim() ||
-                                                        t('voucher.trustPathIssuer'),
-                                                ].map((entry, idx) => (
-                                                    <Fragment key={`${idx}-${entry}`}>
-                                                        {idx > 0 ? ' → ' : null}
-                                                        {entry.startsWith('did:') || entry.includes('@did:') ? (
-                                                            <Advanced
-                                                                fallback={t('contacts.unknownPerson', 'Unbekannte Person')}
-                                                            >
-                                                                {entry}
-                                                            </Advanced>
-                                                        ) : (
-                                                            entry
-                                                        )}
-                                                    </Fragment>
-                                                ))}
-                                            </p>
-                                        </div>
-                                    ) : details.trust?.isDirectVerifiedHuman ? (
+                                    details.trust.trustPercent > 0 ? (() => {
+                                        const pathContent = (
+                                            <>
+                                                <p className="text-[10px] font-black uppercase text-theme-light mb-1.5">
+                                                    {t('voucher.trustPathLabel')}
+                                                </p>
+                                                <p className="font-medium text-theme-secondary flex items-center flex-wrap gap-1 leading-relaxed">
+                                                    {[
+                                                        t('voucher.trustPathYou'),
+                                                        ...(details.trust.bestPathNames || []),
+                                                        `${voucher.creator.firstName || ''} ${voucher.creator.lastName || ''}`.trim() ||
+                                                            t('voucher.trustPathIssuer'),
+                                                    ].map((entry, idx) => (
+                                                        <Fragment key={`${idx}-${entry}`}>
+                                                            {idx > 0 ? ' → ' : null}
+                                                            {entry.startsWith('did:') || entry.includes('@did:') ? (
+                                                                <Advanced
+                                                                    fallback={t('contacts.unknownPerson', 'Unbekannte Person')}
+                                                                >
+                                                                    {entry}
+                                                                </Advanced>
+                                                            ) : (
+                                                                entry
+                                                            )}
+                                                        </Fragment>
+                                                    ))}
+                                                </p>
+                                            </>
+                                        );
+                                        return details.trust.targetNodeKey ? (
+                                            <button
+                                                type="button"
+                                                data-testid="voucher-trust-atlas-link"
+                                                onClick={() => openTrustTargetInAtlas({ navigate }, details.trust)}
+                                                title={t('wotAtlas.openInAtlas', 'Im Netzwerk-Atlas anzeigen')}
+                                                aria-label={`${t('voucher.trustPathLabel')} – ${t('wotAtlas.openInAtlas', 'Im Netzwerk-Atlas anzeigen')}`}
+                                                className="w-full text-left rounded-lg -mx-1.5 px-1.5 py-1 hover:bg-theme-subtle/20 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-primary/40"
+                                            >
+                                                {pathContent}
+                                            </button>
+                                        ) : (
+                                            <div>{pathContent}</div>
+                                        );
+                                    })() : details.trust?.isDirectVerifiedHuman ? (
                                         <p
                                             data-testid="voucher-trust-verified-human-hint"
                                             className="text-theme-secondary text-xs leading-relaxed"

@@ -16,6 +16,8 @@ pub struct FrontendVoucherTrustDto {
     pub best_path_names: Vec<String>,
     #[serde(default)]
     pub is_direct_verified_human: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_node_key: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
