@@ -606,11 +606,30 @@ fn remote_seal_requires_takeover_confirmation(
     inspection: &FrontendBackupInspectionDto,
 ) -> bool {
     let remote_epoch = u64::from(remote.payload.epoch);
-    remote_epoch > inspection.epoch
-        || (remote_epoch == inspection.epoch
-            && (remote.payload.tx_nonce > inspection.tx_nonce
-                || (remote.payload.tx_nonce == inspection.tx_nonce
-                    && remote.payload.timestamp != inspection.seal_timestamp)))
+    if remote_epoch > inspection.epoch {
+        return true;
+    }
+    if remote_epoch == inspection.epoch {
+        if inspection
+            .seal_instance_id
+            .as_deref()
+            .is_some_and(|inst| inst != remote.payload.instance_id)
+        {
+            return true;
+        }
+        if remote.payload.tx_nonce > inspection.tx_nonce {
+            return true;
+        }
+        if remote.payload.tx_nonce == inspection.tx_nonce {
+            if let (Some(backup_hash), Ok(remote_hash)) =
+                (inspection.seal_hash.as_deref(), remote.compute_hash())
+            {
+                return backup_hash != remote_hash;
+            }
+            return remote.payload.timestamp != inspection.seal_timestamp;
+        }
+    }
+    false
 }
 
 async fn inspect_highest_remote_seal(
@@ -1054,6 +1073,8 @@ mod tests {
             epoch,
             tx_nonce,
             seal_timestamp: seal_timestamp.to_string(),
+            seal_hash: None,
+            seal_instance_id: None,
             blob_count: 1,
             custom_standard_count: 0,
             protection_mode: "mnemonic".to_string(),
@@ -1084,6 +1105,45 @@ mod tests {
         assert!(
             !remote_seal_requires_takeover_confirmation(&mk_seal(0, 99, "2026-01-01T00:00:00Z"), &base),
             "older remote epoch must not require takeover confirmation"
+        );
+    }
+
+    #[test]
+    fn remote_seal_requires_takeover_confirmation_detects_hash_and_instance_mismatch() {
+        let mut base_seal = mk_seal(1, 4, "2026-01-01T00:00:00Z");
+        let base_hash = base_seal.compute_hash().unwrap();
+        let inspection = FrontendBackupInspectionDto {
+            profile_name: "Alice".to_string(),
+            user_id: "did:key:zAlice".to_string(),
+            epoch: 1,
+            tx_nonce: 4,
+            seal_timestamp: "2026-01-01T00:00:00Z".to_string(),
+            seal_hash: Some(base_hash),
+            seal_instance_id: Some("dev-a".to_string()),
+            blob_count: 1,
+            custom_standard_count: 0,
+            protection_mode: "mnemonic".to_string(),
+            local_collision: None,
+        };
+
+        assert!(
+            !remote_seal_requires_takeover_confirmation(&base_seal, &inspection),
+            "identical seal hash and instance_id must not require takeover"
+        );
+
+        // Same epoch, nonce, timestamp, and instance_id — only state_hash differs.
+        base_seal.payload.state_hash = "different-state".to_string();
+        assert!(
+            remote_seal_requires_takeover_confirmation(&base_seal, &inspection),
+            "divergent seal_hash at identical timestamp/nonce must require takeover"
+        );
+
+        // Same epoch, even lower tx_nonce, but different instance_id -> would trigger clone lock.
+        let mut foreign_seal = mk_seal(1, 2, "2026-01-01T00:00:00Z");
+        foreign_seal.payload.instance_id = "dev-b".to_string();
+        assert!(
+            remote_seal_requires_takeover_confirmation(&foreign_seal, &inspection),
+            "distinct instance_id in same epoch must require takeover confirmation"
         );
     }
 }

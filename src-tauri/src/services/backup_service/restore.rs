@@ -415,25 +415,22 @@ pub(crate) async fn finalize_restored_wallet_and_reconcile_l2_with_takeover(
         let _ = fs::remove_file(source_path);
     }
 
+    if takeover_remote_epoch.is_some() && state.is_generation_current(restored_session.generation) {
+        crate::services::seal_sync::run_immediate_seal_sync_and_propagate_lock(
+            state,
+            app_opt,
+            new_password.to_string(),
+            std::time::Duration::from_secs(5),
+        )
+        .await?;
+    }
+
     if let Some(app) = app_opt {
         crate::services::common::spawn_pending_l2_reconciliation(
             app,
             restored_session.clone(),
             new_password,
         );
-    }
-
-    if takeover_remote_epoch.is_some() && state.is_generation_current(restored_session.generation) {
-        let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            crate::services::seal_sync::poll_and_sync_seal_impl(
-                state,
-                app_opt,
-                Some(new_password.to_string()),
-                true,
-            ),
-        )
-        .await;
     }
 
     state.wake_sync_coordinator(crate::state::SyncWakeRequest {

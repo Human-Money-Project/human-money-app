@@ -55,8 +55,58 @@ pub struct SealSyncPassResult {
     pub checked_mirrors: usize,
     pub uploaded_to: usize,
     pub locked_down: bool,
+    pub lock_reason: Option<SealLockReason>,
     pub stale_backup_detected: bool,
     pub errors: Vec<String>,
+}
+
+fn seal_lock_reason_from_classification(
+    classification: &RemoteSealClassification,
+) -> Option<SealLockReason> {
+    match classification {
+        RemoteSealClassification::SupersededByHandover {
+            target_epoch,
+            is_seed_recovery,
+        } => Some(SealLockReason::SupersededByHandover {
+            target_epoch: *target_epoch,
+            is_seed_recovery: *is_seed_recovery,
+            detected_at: Utc::now().to_rfc3339(),
+        }),
+        RemoteSealClassification::ConcurrentCloneDetected => {
+            Some(SealLockReason::ConcurrentCloneDetected {
+                detected_at: Utc::now().to_rfc3339(),
+            })
+        }
+        RemoteSealClassification::ForkDetected => Some(SealLockReason::ForkDetected),
+        RemoteSealClassification::StaleLocalBackup { .. }
+        | RemoteSealClassification::Synchronized
+        | RemoteSealClassification::LocalIsNewer => None,
+    }
+}
+
+/// Runs an immediate `poll_and_sync_seal_impl(..., force_upload = true)` within `timeout`
+/// and maps any resulting lockdown back into its concrete `FrontendError` instead of
+/// swallowing re-lockdowns behind `Ok(...)`. Timeouts or offline errors stay non-fatal.
+pub(crate) async fn run_immediate_seal_sync_and_propagate_lock(
+    state: &AppState,
+    app: Option<&tauri::AppHandle>,
+    password: String,
+    timeout: std::time::Duration,
+) -> Result<(), FrontendError> {
+    if let Ok(Ok(res)) = tokio::time::timeout(
+        timeout,
+        poll_and_sync_seal_impl(state, app, Some(password), true),
+    )
+    .await
+    {
+        if res.locked_down {
+            let reason = res.lock_reason.unwrap_or(SealLockReason::ForkDetected);
+            return Err(crate::services::post_service::outbox::map_seal_lock_error(
+                reason,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Applies a remote state classification uniformly across Postbox `seal`, Postbox `backup`,
@@ -78,61 +128,33 @@ pub(crate) fn apply_remote_seal_classification(
     local_tx_nonce: u64,
     has_signed_ack_proof: bool,
 ) -> Result<bool, FrontendError> {
-    match classification {
-        RemoteSealClassification::SupersededByHandover {
+    if let Some(lock_reason) = seal_lock_reason_from_classification(classification) {
+        let (reason, target_epoch, is_seed_recovery) = match &lock_reason {
+            SealLockReason::SupersededByHandover {
+                target_epoch,
+                is_seed_recovery,
+                ..
+            } => (
+                "handover".to_string(),
+                Some(*target_epoch),
+                Some(*is_seed_recovery),
+            ),
+            SealLockReason::ConcurrentCloneDetected { .. } => {
+                ("clone".to_string(), remote_epoch_hint, None)
+            }
+            SealLockReason::ForkDetected => ("fork".to_string(), remote_epoch_hint, None),
+        };
+        let payload = SecurityLockdownEventPayload {
+            reason,
             target_epoch,
             is_seed_recovery,
-        } => {
-            let lock_reason = SealLockReason::SupersededByHandover {
-                target_epoch: *target_epoch,
-                is_seed_recovery: *is_seed_recovery,
-                detected_at: Utc::now().to_rfc3339(),
-            };
-            let payload = SecurityLockdownEventPayload {
-                reason: "handover".to_string(),
-                target_epoch: Some(*target_epoch),
-                is_seed_recovery: Some(*is_seed_recovery),
-                mirror_url: (!mirror_url.is_empty()).then(|| mirror_url.to_string()),
-                folder_name: None,
-            };
-            execute_atomic_security_lockdown(state, app, session, pw, lock_reason, payload)
-        }
-        RemoteSealClassification::ConcurrentCloneDetected => {
-            let payload = SecurityLockdownEventPayload {
-                reason: "clone".to_string(),
-                target_epoch: remote_epoch_hint,
-                is_seed_recovery: None,
-                mirror_url: (!mirror_url.is_empty()).then(|| mirror_url.to_string()),
-                folder_name: None,
-            };
-            execute_atomic_security_lockdown(
-                state,
-                app,
-                session,
-                pw,
-                SealLockReason::ConcurrentCloneDetected {
-                    detected_at: Utc::now().to_rfc3339(),
-                },
-                payload,
-            )
-        }
-        RemoteSealClassification::ForkDetected => {
-            let payload = SecurityLockdownEventPayload {
-                reason: "fork".to_string(),
-                target_epoch: remote_epoch_hint,
-                is_seed_recovery: None,
-                mirror_url: (!mirror_url.is_empty()).then(|| mirror_url.to_string()),
-                folder_name: None,
-            };
-            execute_atomic_security_lockdown(
-                state,
-                app,
-                session,
-                pw,
-                SealLockReason::ForkDetected,
-                payload,
-            )
-        }
+            mirror_url: (!mirror_url.is_empty()).then(|| mirror_url.to_string()),
+            folder_name: None,
+        };
+        return execute_atomic_security_lockdown(state, app, session, pw, lock_reason, payload);
+    }
+
+    match classification {
         RemoteSealClassification::StaleLocalBackup {
             remote_epoch,
             remote_tx_nonce,
@@ -157,9 +179,7 @@ pub(crate) fn apply_remote_seal_classification(
             }
             Ok(false)
         }
-        RemoteSealClassification::Synchronized | RemoteSealClassification::LocalIsNewer => {
-            Ok(false)
-        }
+        _ => Ok(false),
     }
 }
 
@@ -801,6 +821,8 @@ pub(crate) async fn poll_and_sync_seal_impl(
                 Ok((cls, fetched_etag, coords, locked_down)) => {
                     if locked_down {
                         result.locked_down = true;
+                        result.lock_reason =
+                            cls.as_ref().and_then(seal_lock_reason_from_classification);
                         return Ok(result);
                     }
                     if cls.is_none() {
@@ -974,6 +996,8 @@ pub(crate) async fn poll_and_sync_seal_impl(
                     Ok((cls, fetched_etag, _remote_coords, locked_down)) => {
                         if locked_down {
                             result.locked_down = true;
+                            result.lock_reason =
+                                cls.as_ref().and_then(seal_lock_reason_from_classification);
                             return Ok(result);
                         }
                         if matches!(cls, Some(RemoteSealClassification::StaleLocalBackup { .. })) {
@@ -2340,5 +2364,139 @@ mod tests {
         );
         hang_srv.abort();
         healthy_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn same_device_takeover_from_locked_profile_publishes_higher_epoch_without_relocking() {
+        let dir_a = TempDirGuard(crate::test_support::temp_test_dir("seal_same_dev_takeover"));
+        let pw = "pw-same-dev-takeover";
+        let postbox_state = Arc::new(StdMutex::new(MockPostboxState::default()));
+        let drop_pub = hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[0x57u8; 32])
+                .verifying_key()
+                .to_bytes(),
+        );
+        let (desc, srv) = spawn_mock_seal_postbox(Arc::clone(&postbox_state), drop_pub).await;
+        let (state_a, folder_a) =
+            setup_profile_with_seal_target(&dir_a.0, pw, &desc, false, false);
+
+        // Determine the exact same local instance_id and upload an epoch-0 remote seal with it.
+        let same_instance_id = {
+            let mut s = state_a.lock_service().unwrap();
+            let iid = s
+                .with_wallet_and_identity(|w, _| w.local_instance_id.clone())
+                .unwrap();
+            let (env0, _, _, _) = s.export_encrypted_seal_envelope(Some(pw)).unwrap();
+            let mut g = postbox_state.lock().unwrap();
+            g.seal_blob = Some(env0.clone());
+            g.seal_etag = Some(crate::sync_client::slot_content_etag(&env0));
+            drop(g);
+
+            // Simulate ForkDetected lock on the same device.
+            let mut fs_a =
+                human_money_core::storage::file_storage::FileStorage::new(dir_a.0.join(&folder_a));
+            let mut rec = fs_a
+                .load_seal(&human_money_core::AuthMethod::Password(pw))
+                .unwrap()
+                .unwrap();
+            rec.lock_reason = Some(SealLockReason::ForkDetected);
+            fs_a.save_seal(&human_money_core::AuthMethod::Password(pw), &rec)
+                .unwrap();
+            s.logout();
+            iid
+        };
+
+        let profile_dir_a = dir_a.0.join(&folder_a);
+        let committed_epoch = crate::commands::auth::takeover_to_this_device_impl(
+            &folder_a,
+            pw,
+            same_instance_id,
+            Some(&profile_dir_a),
+            &state_a,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(committed_epoch, 1);
+        assert!(
+            state_a.lock_service().unwrap().is_wallet_unlocked(),
+            "same-device takeover must not immediately re-lock on older epoch-0 remote seal"
+        );
+
+        let follow_up = poll_and_sync_seal_impl(&state_a, None, Some(pw.to_string()), false)
+            .await
+            .unwrap();
+        assert!(!follow_up.locked_down);
+        assert!(state_a.lock_service().unwrap().is_wallet_unlocked());
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn takeover_to_this_device_propagates_relock_when_remote_supersedes_during_sync() {
+        let dir_a = TempDirGuard(crate::test_support::temp_test_dir("seal_relock_prop_a"));
+        let dir_b = TempDirGuard(crate::test_support::temp_test_dir("seal_relock_prop_b"));
+        let pw = "pw-relock-prop";
+        let postbox_state = Arc::new(StdMutex::new(MockPostboxState::default()));
+        let drop_pub = hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[0x58u8; 32])
+                .verifying_key()
+                .to_bytes(),
+        );
+        let (desc, srv) = spawn_mock_seal_postbox(Arc::clone(&postbox_state), drop_pub).await;
+        let (state_a, folder_a) =
+            setup_profile_with_seal_target(&dir_a.0, pw, &desc, false, false);
+        {
+            let mut s = state_a.lock_service().unwrap();
+            let mut fs_a =
+                human_money_core::storage::file_storage::FileStorage::new(dir_a.0.join(&folder_a));
+            let mut rec = fs_a
+                .load_seal(&human_money_core::AuthMethod::Password(pw))
+                .unwrap()
+                .unwrap();
+            rec.lock_reason = Some(SealLockReason::ForkDetected);
+            fs_a.save_seal(&human_money_core::AuthMethod::Password(pw), &rec)
+                .unwrap();
+            s.logout();
+        }
+
+        // Another device holds epoch 3 on the postbox. Passing profile_dir = None skips pre-probe
+        // so immediate sync hits epoch 3 and locks down with SupersededByHandover(3).
+        let mut svc_b = human_money_core::app_service::AppService::new(&dir_b.0).unwrap();
+        svc_b
+            .create_profile(
+                "Alice-Higher",
+                crate::test_support::ALICE_PHRASE,
+                None,
+                pw,
+                human_money_core::MnemonicLanguage::English,
+                "other-device-ep3".to_string(),
+                false,
+                human_money_core::models::seal::ProfileCreationOrigin::SeedRecoveryTakeover {
+                    min_epoch: 3,
+                },
+            )
+            .unwrap();
+        svc_b.unlock_session(pw, 600).unwrap();
+        let (env3, _, _, _) = svc_b.export_encrypted_seal_envelope(Some(pw)).unwrap();
+        {
+            let mut g = postbox_state.lock().unwrap();
+            g.seal_blob = Some(env3.clone());
+            g.seal_etag = Some(crate::sync_client::slot_content_etag(&env3));
+        }
+
+        let err = crate::commands::auth::takeover_to_this_device_impl(
+            &folder_a,
+            pw,
+            "same-dev-a".to_string(),
+            None,
+            &state_a,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "error.security.supersededByHandover");
+        assert_eq!(err.details.get("targetEpoch").map(String::as_str), Some("3"));
+        assert!(!state_a.lock_service().unwrap().is_wallet_unlocked());
+        srv.abort();
     }
 }

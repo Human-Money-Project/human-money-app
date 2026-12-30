@@ -525,12 +525,17 @@ pub(crate) fn inspect_backup_with_collision_impl(
         )
     });
 
+    let seal_hash = report.manifest.seal.compute_hash().ok();
+    let seal_instance_id = Some(report.manifest.seal.payload.instance_id.clone());
+
     Ok(FrontendBackupInspectionDto {
         profile_name: report.manifest.profile_name,
         user_id: report.manifest.seal.payload.user_id,
         epoch: report.manifest.seal.payload.epoch as u64,
         tx_nonce: report.manifest.seal.payload.tx_nonce,
         seal_timestamp: report.manifest.seal.payload.timestamp,
+        seal_hash,
+        seal_instance_id,
         blob_count,
         custom_standard_count,
         protection_mode: enc_manifest.protection_mode,

@@ -8878,3 +8878,94 @@ async fn get_slot_resumable_restarts_cleanly_on_206_mismatched_etag() {
         "final completion after 200 full restart must report resumed == false"
     );
 }
+
+#[tokio::test]
+async fn seed_recovery_empty_profile_same_instance_id_blocks_remote_backup_overwrite() {
+    use crate::test_support::{create_test_state, MockSyncServer, ALICE_PHRASE};
+
+    let base_dir = temp_test_dir("seed_recovery_same_pc_guard");
+    let dir_a = base_dir.join("dev_a");
+    let dir_b = base_dir.join("dev_b");
+    let password = "TestPassword123!";
+    let same_pc_id = "same-windows-pc-guid";
+
+    let (sealed_a, _master_seed, my_ed_sk) = build_sealed_backup_slot_for_test(
+        &dir_a,
+        "Alice Original",
+        ALICE_PHRASE,
+        password,
+        same_pc_id,
+        human_money_core::ProfileCreationOrigin::Fresh,
+    );
+    let (_adm_sk, adm_vk, _) = humoco_market::derive_drop_admin_keypair(&[0x59u8; 32], 0);
+    let drop_pub = hex::encode(adm_vk.to_bytes());
+    let server = MockSyncServer::start("guard_same_pc".to_string(), drop_pub.clone()).await;
+    let stealth_pk = humoco_market::derive_member_stealth_pubkey(&my_ed_sk, &drop_pub).unwrap();
+    server.members.lock().unwrap().push(stealth_pk.clone());
+    let slot_key = format!("{stealth_pk}.backup");
+    let orig_etag = sha256_hex(&sealed_a);
+    server
+        .slots
+        .lock()
+        .unwrap()
+        .insert(slot_key.clone(), sealed_a.clone());
+    server
+        .etags
+        .lock()
+        .unwrap()
+        .insert(slot_key.clone(), orig_etag);
+
+    // Same PC (same instance_id!), fresh SeedOnlyRecovery without takeover confirmation.
+    let mut svc_b = AppService::new(&dir_b).unwrap();
+    svc_b
+        .create_profile(
+            "Alice Reinstalled",
+            ALICE_PHRASE,
+            None,
+            password,
+            human_money_core::MnemonicLanguage::English,
+            same_pc_id.to_string(),
+            true,
+            human_money_core::ProfileCreationOrigin::SeedOnlyRecovery,
+        )
+        .unwrap();
+    svc_b.unlock_session(password, 600).unwrap();
+    let state_b = create_test_state(svc_b);
+    {
+        let mut s = state_b.service.lock().unwrap();
+        state_b
+            .mutate_security_policy(&mut s, Some(password), |policy| {
+                policy.sync_backup_enabled = true;
+                policy.market_selected_syncs = vec![crate::models::FrontendSyncDescriptor {
+                    write_url: format!("{}/sync.php", server.base_url),
+                    read_url: format!("{}/guard_same_pc", server.base_url),
+                    drop_pub: drop_pub.clone(),
+                    status: "active".to_string(),
+                    ..Default::default()
+                }];
+            })
+            .unwrap();
+    }
+
+    let sync_res = super::sync_backup_with_standards_impl(
+        Some(password.to_string()),
+        None,
+        HashMap::new(),
+        &state_b,
+    )
+    .await
+    .unwrap();
+    assert_eq!(sync_res.uploaded_to, 0);
+    assert!(
+        sync_res
+            .errors
+            .iter()
+            .any(|e| e.contains("SEED_RECOVERY_EXISTING_BACKUP_GUARD")),
+        "same-device unconfirmed SeedOnlyRecovery must not overwrite existing remote backup, got {:?}",
+        sync_res.errors
+    );
+    assert_eq!(
+        server.slots.lock().unwrap().get(&slot_key).cloned().unwrap(),
+        sealed_a
+    );
+}

@@ -296,16 +296,13 @@ pub async fn create_profile(
 
     if configured_any_sync_target && state.is_generation_current(session.generation) {
         if seed_recovery_mode {
-            let _ = tokio::time::timeout(
+            crate::services::seal_sync::run_immediate_seal_sync_and_propagate_lock(
+                &state,
+                Some(&app),
+                password.clone(),
                 std::time::Duration::from_secs(6),
-                crate::services::seal_sync::poll_and_sync_seal_impl(
-                    &state,
-                    Some(&app),
-                    Some(password.clone()),
-                    true,
-                ),
             )
-            .await;
+            .await?;
         }
         if state.is_generation_current(session.generation) {
             state.wake_sync_coordinator(crate::state::SyncWakeRequest {
@@ -728,16 +725,13 @@ pub(crate) async fn takeover_to_this_device_impl(
     };
 
     if state.is_generation_current(session.generation) {
-        let _ = tokio::time::timeout(
+        crate::services::seal_sync::run_immediate_seal_sync_and_propagate_lock(
+            state,
+            app,
+            password.to_string(),
             std::time::Duration::from_secs(5),
-            crate::services::seal_sync::poll_and_sync_seal_impl(
-                state,
-                app,
-                Some(password.to_string()),
-                true,
-            ),
         )
-        .await;
+        .await?;
     }
 
     state.wake_sync_coordinator(crate::state::SyncWakeRequest {

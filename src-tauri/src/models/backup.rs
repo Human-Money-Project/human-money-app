@@ -95,6 +95,10 @@ pub struct FrontendBackupInspectionDto {
     pub epoch: u64,
     pub tx_nonce: u64,
     pub seal_timestamp: String,
+    #[serde(skip)]
+    pub seal_hash: Option<String>,
+    #[serde(skip)]
+    pub seal_instance_id: Option<String>,
     pub blob_count: usize,
     pub custom_standard_count: usize,
     pub protection_mode: String,

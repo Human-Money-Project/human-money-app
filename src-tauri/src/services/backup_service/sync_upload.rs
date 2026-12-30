@@ -1531,9 +1531,6 @@ async fn inspect_remote_mirrors_for_anomalies(
                             .map_err(FrontendError::from)?
                             .takeover_confirmed_epoch
                             == Some(preflight_epoch);
-                        let local_instance_id = service
-                            .with_wallet_and_identity(|w, _id| w.local_instance_id.clone())
-                            .map_err(FrontendError::from)?;
                         let cls = match report.sync_state {
                             Some(human_money_core::SealSyncState::RemoteIsNewer)
                             | Some(human_money_core::SealSyncState::ForkDetected) => Some(
@@ -1550,7 +1547,7 @@ async fn inspect_remote_mirrors_for_anomalies(
                         Ok((
                             Some(report),
                             cls,
-                            Some((local_is_seed_recovery, takeover_confirmed, local_instance_id)),
+                            Some((local_is_seed_recovery, takeover_confirmed)),
                             None,
                         ))
                     },
@@ -1566,13 +1563,10 @@ async fn inspect_remote_mirrors_for_anomalies(
             let report = report.expect("report present when inspect_err is None");
 
             // CRITICAL data-loss guard (checked BEFORE LocalIsNewer/classification!):
-            // A freshly seed-recovered empty wallet (Epoch 1) that has NEVER uploaded to any
-            // mirror must NEVER silently overwrite a valid remote backup from another device
-            // (e.g. Device A's Epoch-0 backup).
-            if let Some((true, false, ref local_instance_id)) = local_seed_recovery_info {
-                if mirror_opt.is_none()
-                    && report.manifest.seal.payload.instance_id != *local_instance_id
-                {
+            // A freshly seed-recovered empty wallet (Epoch >= 1) that has NEVER uploaded to any
+            // mirror must NEVER silently overwrite a valid remote backup (including on the same PC).
+            if let Some((true, false)) = local_seed_recovery_info {
+                if mirror_opt.is_none() {
                     let has_signed_ack_proof = mirror_opt
                         .as_ref()
                         .and_then(|m| m.last_slot_ack.as_ref())
