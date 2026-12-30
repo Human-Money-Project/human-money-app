@@ -335,6 +335,70 @@ fn prepare_transfer_plan_returns_round_up_options_on_split_and_roundtrips_split_
     );
 }
 
+#[test]
+fn prepare_transfer_plan_returns_full_ranked_ids_with_selected_first() {
+    let dir = TempDirGuard(temp_test_dir("plan_ranked_ids"));
+    let mut alice_svc = setup_test_app(&dir.0, "Alice", ALICE_PHRASE, TEST_PW);
+    alice_svc.unlock_session(TEST_PW, 3600).unwrap();
+    let (_bob_sk, bob_did) = actor_identity(41);
+    let (_charlie_sk, charlie_did) = actor_identity(42);
+    let (_dave_sk, dave_did) = actor_identity(43);
+
+    let soon = (Utc::now() + Duration::days(40)).to_rfc3339();
+    let medium = (Utc::now() + Duration::days(300)).to_rfc3339();
+    let later = (Utc::now() + Duration::days(320)).to_rfc3339();
+    {
+        let (w, alice_ident) = alice_svc.get_unlocked_mut_for_test();
+        w.add_voucher_instance(
+            "lid-dave-later".into(),
+            synthetic_voucher("v-dave", &dave_did, alice_ident, vec![], "50", &later, None),
+            VoucherStatus::Active,
+        );
+        w.add_voucher_instance(
+            "lid-charlie-soon".into(),
+            synthetic_voucher(
+                "v-charlie",
+                &charlie_did,
+                alice_ident,
+                vec![],
+                "50",
+                &soon,
+                None,
+            ),
+            VoucherStatus::Active,
+        );
+        w.add_voucher_instance(
+            "lid-bob-return".into(),
+            synthetic_voucher("v-bob", &bob_did, alice_ident, vec![], "50", &medium, None),
+            VoucherStatus::Active,
+        );
+    }
+
+    let state = create_test_state(alice_svc);
+    let std_uuid = REGULAR_TEST_STANDARD.0.immutable.identity.uuid.clone();
+    let std_map = HashMap::from([(std_uuid.clone(), REGULAR_TEST_STANDARD_TOML.clone())]);
+
+    let plan = prepare_transfer_plan_impl(
+        None,
+        "50".into(),
+        Some(std_uuid),
+        bob_did,
+        Some(true),
+        None,
+        None,
+        Some(std_map),
+        &state,
+    )
+    .unwrap();
+
+    assert_eq!(plan.selected.len(), 1);
+    assert_eq!(plan.selected[0].local_instance_id, "lid-bob-return");
+    assert_eq!(
+        plan.ranked_ids,
+        vec!["lid-bob-return", "lid-charlie-soon", "lid-dave-later"]
+    );
+}
+
 async fn setup_post_pay_req_party(
     dir: &std::path::Path,
     name: &str,

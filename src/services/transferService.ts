@@ -78,6 +78,7 @@ export interface RoundUpOption {
 
 export interface TransferPlan {
     selected: RankedVoucher[];
+    rankedIds?: string[];
     totalSelected: string;
     target: string;
     needsSplit: boolean;

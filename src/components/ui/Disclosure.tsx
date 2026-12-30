@@ -12,6 +12,7 @@ export interface DisclosureProps {
     defaultOpen?: boolean;
     open?: boolean;
     onOpenChange?: (open: boolean) => void;
+    disabled?: boolean;
     storageKey?: string;
     toggleTestId?: string;
     contentTestId?: string;
@@ -48,6 +49,7 @@ export const Disclosure = forwardRef<HTMLDivElement, DisclosureProps>(function D
         defaultOpen = false,
         open,
         onOpenChange,
+        disabled = false,
         storageKey,
         toggleTestId,
         contentTestId,
@@ -77,6 +79,7 @@ export const Disclosure = forwardRef<HTMLDivElement, DisclosureProps>(function D
     const isOpen = isControlled ? Boolean(open) : uncontrolledOpen;
 
     const handleToggle = () => {
+        if (disabled) return;
         const next = !isOpen;
         if (!isControlled) {
             setUncontrolledOpen(next);
@@ -94,6 +97,7 @@ export const Disclosure = forwardRef<HTMLDivElement, DisclosureProps>(function D
     const toggleButton = (
         <button
             type="button"
+            disabled={disabled}
             onClick={handleToggle}
             aria-expanded={isOpen}
             aria-controls={contentId}

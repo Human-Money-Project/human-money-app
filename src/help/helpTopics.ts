@@ -19,6 +19,7 @@ export type HelpTopicId =
     | 'conceptFuture'
     // Gutscheine im Alltag / Everyday Vouchers
     | 'sendReceive'
+    | 'autoVoucherSelection'
     | 'voucherMode'
     | 'voucherStandards'
     | 'voucherExpiry'
@@ -171,7 +172,16 @@ export const HELP_TOPICS: Record<HelpTopicId, HelpTopic> = {
         titleKey: 'help.sendReceive.title',
         shortKey: 'help.sendReceive.short',
         longKey: 'help.sendReceive.long',
-        related: ['voucherBasics', 'offlineRisk', 'connection', 'senderName'],
+        related: ['autoVoucherSelection', 'voucherBasics', 'offlineRisk', 'connection', 'senderName'],
+    },
+    autoVoucherSelection: {
+        id: 'autoVoucherSelection',
+        group: 'dailyVouchers',
+        audience: 'everyone',
+        titleKey: 'help.autoVoucherSelection.title',
+        shortKey: 'help.autoVoucherSelection.short',
+        longKey: 'help.autoVoucherSelection.long',
+        related: ['sendReceive', 'voucherTrust', 'offlineRisk'],
     },
     voucherMode: {
         id: 'voucherMode',

@@ -302,6 +302,7 @@ describe('UX Glossary Linting (docs/UX_GLOSSARY.md)', () => {
 
     it('F3: ensures es/fr/it contain zero untranslated English strings outside explicit per-language cognate allowlists', () => {
         const PROPER_NOUN_OR_COGNATE_ALLOWLIST = new Set([
+            'auth.pinBadge',
             'common.appName',
             'common.logo',
             'common.noticeSignaturesPart',
@@ -323,6 +324,7 @@ describe('UX Glossary Linting (docs/UX_GLOSSARY.md)', () => {
             'profile.pictureUrlPlaceholder',
             'profile.websitePlaceholder',
             'settings.serverUrlPlaceholder',
+            'settings.syncHostServerVersionLabel',
             'transfer.pillars.l1FormatOnly',
             'transfer.receiveSuccess.countableItem',
             'voucher.hint.connectorComma',

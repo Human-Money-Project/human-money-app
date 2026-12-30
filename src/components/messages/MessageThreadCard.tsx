@@ -7,7 +7,6 @@ import {
     ChevronDown,
     ChevronUp,
     CreditCard,
-    MessageSquare,
     Send,
     Tag,
     Trash2,
@@ -191,22 +190,10 @@ export const MessageThreadCard: React.FC<MessageThreadCardProps> = ({
                 </button>
             );
         }
-        return (
-            <button
-                type="button"
-                data-testid={`message-context-link-${thread.threadId}`}
-                onClick={(e) => {
-                    e.stopPropagation();
-                    markReadIfNeeded();
-                    onOpenContext?.(thread);
-                }}
-                className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 px-2.5 py-1 rounded-full bg-slate-100 hover:bg-slate-200/80 transition-colors cursor-pointer"
-            >
-                <MessageSquare size={12} className="shrink-0" />
-                <span>{t("messages.contextDirectLabel", "Direktnachricht")}</span>
-            </button>
-        );
+        return null;
     };
+
+    const contextBadge = renderContextBadge();
 
     return (
         <>
@@ -230,19 +217,21 @@ export const MessageThreadCard: React.FC<MessageThreadCardProps> = ({
         >
             {/* Header row: context pill + unread badge + date + pay & dismiss actions */}
             <div className="flex items-start justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                    {thread.unread && (
-                        <span
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-theme-primary text-white shrink-0"
-                            data-testid={`message-unread-${thread.threadId}`}
-                        >
-                            {t("common.newBadge", "Neu")}
-                        </span>
-                    )}
-                    {renderContextBadge()}
-                </div>
+                {(thread.unread || contextBadge) && (
+                    <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                        {thread.unread && (
+                            <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-theme-primary text-white shrink-0"
+                                data-testid={`message-unread-${thread.threadId}`}
+                            >
+                                {t("common.newBadge", "Neu")}
+                            </span>
+                        )}
+                        {contextBadge}
+                    </div>
+                )}
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-2 shrink-0 ml-auto">
                     {onPay && (
                         <Button
                             size="xs"

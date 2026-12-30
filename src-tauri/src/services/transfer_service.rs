@@ -1339,6 +1339,29 @@ pub fn prepare_transfer_plan_impl(
             sanitized_geo.as_deref(),
         )
         .map_err(FrontendError::from)?;
+    let ranked = service
+        .rank_vouchers_with_rules(
+            &target_amount,
+            standard_uuid_filter.as_deref(),
+            is_test_voucher,
+            &recipient_id,
+            Some(&bonuses),
+            Some(&standard_rules),
+            sanitized_geo.as_deref(),
+        )
+        .map_err(FrontendError::from)?;
+    let mut ranked_ids: Vec<String> = Vec::with_capacity(ranked.len().max(plan.selected.len()));
+    let mut seen_ids = std::collections::HashSet::with_capacity(ranked.len().max(plan.selected.len()));
+    for rv in &plan.selected {
+        if seen_ids.insert(rv.local_instance_id.clone()) {
+            ranked_ids.push(rv.local_instance_id.clone());
+        }
+    }
+    for rv in &ranked {
+        if seen_ids.insert(rv.local_instance_id.clone()) {
+            ranked_ids.push(rv.local_instance_id.clone());
+        }
+    }
     let min_recipient_trust_percent = if recipient_list_known && !plan.selected.is_empty() {
         plan.selected
             .iter()
@@ -1353,6 +1376,7 @@ pub fn prepare_transfer_plan_impl(
         None
     };
     let mut frontend_plan: FrontendTransferPlan = plan.into();
+    frontend_plan.ranked_ids = ranked_ids;
     frontend_plan.min_recipient_trust_percent = min_recipient_trust_percent;
     Ok(frontend_plan)
 }

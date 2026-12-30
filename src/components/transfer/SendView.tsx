@@ -243,6 +243,9 @@ export function SendView({
                         standardIdToUuidMap={flow.standardIdToUuidMap}
                         currentPlan={flow.currentPlan}
                         recipientSelected={state.recipientId.trim().length >= 10}
+                        recipientKey={state.recipientId.trim()}
+                        isResolvingRecipient={flow.isResolvingCard}
+                        isSortedByPlan={flow.isSortedByPlan}
                         hasOffenderVouchersInClass={flow.hasOffenderVouchersInClass}
                         hasSelectedOffenderVoucher={flow.hasSelectedOffenderVoucher}
                         roundUpAnchor={flow.roundUpAnchor}

@@ -172,4 +172,23 @@ describe("MessageThreadCard", () => {
             screen.getByText(/Kein Rückkanal|No reply channel/i),
         ).toBeInTheDocument();
     });
+
+    it("omits the context badge for direct message threads while keeping header actions", () => {
+        const onPay = vi.fn();
+        const onOpenContext = vi.fn();
+
+        render(
+            <MessageThreadCard
+                thread={makeThread({ unread: false, context: { kind: "direct" } })}
+                expanded={false}
+                onPay={onPay}
+                onOpenContext={onOpenContext}
+            />,
+        );
+
+        expect(screen.getByTestId("message-thread-thr_1")).toBeInTheDocument();
+        expect(screen.getByTestId("message-pay-btn-thr_1")).toBeInTheDocument();
+        expect(screen.queryByTestId("message-context-link-thr_1")).not.toBeInTheDocument();
+        expect(screen.queryByText(/Direktnachricht|Direct message/i)).not.toBeInTheDocument();
+    });
 });

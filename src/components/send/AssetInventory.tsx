@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Coins, Filter, CreditCard, ShieldCheck, AlertCircle, WifiOff } from 'lucide-react';
 import { Button } from '../ui/Button';
@@ -6,6 +6,7 @@ import { Card } from '../ui/Card';
 import { Input } from '../ui/Input';
 import { VoucherCard } from '../ui/VoucherCard';
 import { Disclosure } from '../ui/Disclosure';
+import { HelpIcon } from '../ui/HelpIcon';
 import { TransferPlan, type RoundUpOption } from '../../services/transferService';
 import { VoucherSummary, AssetClassSummary } from '../../types';
 import { classifySelectedOfflineStatus } from '../../utils/voucherProtection';
@@ -36,6 +37,9 @@ interface AssetInventoryProps {
   standardIdToUuidMap: Map<string, string>;
   currentPlan?: TransferPlan | null;
   recipientSelected?: boolean;
+  recipientKey?: string;
+  isResolvingRecipient?: boolean;
+  isSortedByPlan?: boolean;
   hasOffenderVouchersInClass?: boolean;
   hasSelectedOffenderVoucher?: boolean;
   roundUpAnchor?: { baseTarget: string; options: RoundUpOption[] } | null;
@@ -65,6 +69,9 @@ export function AssetInventory({
   standardIdToUuidMap,
   currentPlan,
   recipientSelected = false,
+  recipientKey,
+  isResolvingRecipient = false,
+  isSortedByPlan = false,
   hasOffenderVouchersInClass = false,
   hasSelectedOffenderVoucher = false,
   roundUpAnchor = null,
@@ -139,6 +146,11 @@ export function AssetInventory({
     selection.size > 0 &&
     (Boolean(roundUpAnchor) || (Boolean(currentPlan?.needsSplit) && roundUpOptions.length > 0));
   const selectedOfflineStatus = classifySelectedOfflineStatus(selection, filteredVouchers);
+  const canEditAmount = recipientSelected && !isResolvingRecipient;
+
+  useEffect(() => {
+    setIsManualOpen(false);
+  }, [canEditAmount, recipientKey]);
 
   return (
     <Card header={
@@ -156,6 +168,7 @@ export function AssetInventory({
                 <Input
                   id="target-amount"
                   value={targetAmountStr}
+                  disabled={!canEditAmount}
                   onChange={(e) => {
                     setIsManualOpen(false);
                     onTargetAmountChange(e.target.value);
@@ -165,7 +178,7 @@ export function AssetInventory({
                   max={maxAvailableAmount || undefined}
                   step="any"
                   placeholder="0.00"
-                  className="py-4 px-5 rounded-2xl font-black text-2xl tracking-tighter"
+                  className="py-4 px-5 rounded-2xl font-black text-2xl tracking-tighter disabled:bg-slate-50 disabled:text-slate-400 disabled:cursor-not-allowed"
                 />
                 {activeAssetClasses.length === 0 && displayCurrencyUnit && (
                   <div className="absolute right-5 top-1/2 -translate-y-1/2 font-black text-theme-primary uppercase tracking-widest text-sm">
@@ -184,6 +197,7 @@ export function AssetInventory({
                 <select
                   data-testid="currency-select"
                   aria-label={t('transfer.currencyLabel')}
+                  disabled={!canEditAmount}
                   value={currentSelectValue}
                   onChange={(e) => {
                     const val = e.target.value;
@@ -195,7 +209,7 @@ export function AssetInventory({
                       onStandardSelect(resolveStandardId(chosen.standardUuid), chosen.isTestVoucher);
                     }
                   }}
-                  className="w-full sm:w-auto sm:max-w-[55%] bg-white border border-theme-subtle rounded-2xl py-3 px-4 pr-8 text-sm font-bold text-theme-primary focus:outline-none focus:ring-2 focus:ring-theme-primary/20 shrink-0"
+                  className="w-full sm:w-auto sm:max-w-[55%] bg-white border border-theme-subtle rounded-2xl py-3 px-4 pr-8 text-sm font-bold text-theme-primary focus:outline-none focus:ring-2 focus:ring-theme-primary/20 shrink-0 disabled:bg-slate-50 disabled:text-slate-400 disabled:cursor-not-allowed"
                 >
                   {(() => {
                     const realGroups = activeAssetClasses.filter(g => !g.isTestVoucher);
@@ -233,15 +247,31 @@ export function AssetInventory({
                 </select>
               ) : null}
             </div>
-            {!isManualOpen && selectionMode === 'auto' && (
+            {!canEditAmount ? (
               <p
-                data-testid="target-amount-auto-hint"
+                data-testid="recipient-first-hint"
                 className="text-[11px] text-theme-light leading-snug"
               >
-                {t('transfer.autoSelectHint', 'Gutscheine werden automatisch ausgewählt.')}
+                {t(
+                  'transfer.selectRecipientFirstHint',
+                  'Wähle zuerst einen Empfänger – danach wählt die App automatisch die passendsten Gutscheine für diesen Empfänger.',
+                )}
               </p>
-            )}
-            {amountHint && (
+            ) : !isManualOpen && selectionMode === 'auto' ? (
+              <div
+                data-testid="target-amount-auto-hint"
+                className="flex items-start gap-1.5 text-[11px] text-theme-light leading-snug"
+              >
+                <span>
+                  {t(
+                    'transfer.autoSelectHint',
+                    'Automatische Gutscheinwahl aktiv – berücksichtigt u. a. Rückfluss, Vertrauen beim Empfänger, Ablaufdatum und wenig Teilen.',
+                  )}
+                </span>
+                <HelpIcon topic="autoVoucherSelection" size={14} className="shrink-0 mt-0.5" />
+              </div>
+            ) : null}
+            {canEditAmount && amountHint && (
               <p
                 data-testid="amount-validation-hint"
                 className="text-xs font-medium text-amber-700 flex items-center gap-1.5"
@@ -368,20 +398,32 @@ export function AssetInventory({
 
         {hasAnyActiveVouchers ? (
           <Disclosure
-            open={isManualOpen}
-            onOpenChange={setIsManualOpen}
+            open={canEditAmount && isManualOpen}
+            disabled={!canEditAmount}
+            onOpenChange={(open) => {
+              if (canEditAmount) {
+                setIsManualOpen(open);
+              }
+            }}
             title={t('transfer.selectVouchersManually')}
             toggleTestId="manual-voucher-selection-toggle"
-            className="border border-theme-subtle rounded-2xl overflow-hidden bg-white/50"
-            buttonClassName="w-full flex items-center justify-between gap-3 px-4 py-3 bg-slate-50/70 hover:bg-slate-100/70 transition-colors text-left cursor-pointer text-xs font-bold text-theme-secondary"
+            contentTestId="manual-voucher-selection-panel"
+            className={`border border-theme-subtle rounded-2xl overflow-hidden bg-white/50 ${!canEditAmount ? 'opacity-60' : ''}`}
+            buttonClassName={`w-full flex items-center justify-between gap-3 px-4 py-3 bg-slate-50/70 transition-colors text-left text-xs font-bold text-theme-secondary ${canEditAmount ? 'hover:bg-slate-100/70 cursor-pointer' : 'pointer-events-none cursor-not-allowed'}`}
             contentClassName="p-4 border-t border-theme-subtle bg-white"
           >
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-[10px] font-black text-theme-light uppercase tracking-widest">{t('transfer.availableVouchers')}</h3>
-                <span title={t('transfer.sortOptimalHint')} className="text-theme-light flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest cursor-help">
-                  <Filter size={10}/> {t('transfer.sortOptimal')}
-                </span>
+                {isSortedByPlan && (
+                  <span
+                    data-testid="sort-optimal-badge"
+                    title={t('transfer.sortOptimalHint')}
+                    className="text-theme-light flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest cursor-help"
+                  >
+                    <Filter size={10}/> {t('transfer.sortOptimal')}
+                  </span>
+                )}
               </div>
 
               <div className="space-y-3 max-h-[360px] overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-theme-subtle">

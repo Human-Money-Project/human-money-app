@@ -186,6 +186,7 @@ export function useSendTransfer({
     const [selectionMode, setSelectionMode] = useState<'auto' | 'manual'>(() =>
         initialVoucherId ? 'manual' : 'auto',
     );
+    const [rankedVoucherIds, setRankedVoucherIds] = useState<string[]>([]);
     const [isResolvingCard, setIsResolvingCard] = useState(false);
     const [confirmedSnapshot, setConfirmedSnapshot] = useState<ConfirmedTransferSnapshot | null>(null);
     const [recipientGeo, setRecipientGeo] = useState<string[]>(() => initialRecipientGeo ?? []);
@@ -209,7 +210,6 @@ export function useSendTransfer({
         toggleVoucher,
         selectSingleVoucher,
         setVoucherAmount,
-        selectAmount,
         clearSelection,
         invalidatePreview,
         previewRevision,
@@ -340,9 +340,12 @@ export function useSendTransfer({
         return null;
     }, [state.targetAmountStr, selectedPrecision, t]);
 
+    const hasRecipient = state.recipientId.trim().length >= 10;
+
     const isPreviewPending =
         isResolvingCard ||
-        (selectionMode === 'auto' &&
+        (hasRecipient &&
+            selectionMode === 'auto' &&
             !preserveInitialVoucherRef.current &&
             !isNaN(parsedTargetAmount) &&
             parsedTargetAmount > 0 &&
@@ -382,6 +385,7 @@ export function useSendTransfer({
         appliedInitialUriRef.current = null;
         preserveInitialVoucherRef.current = Boolean(initialVoucherId);
         setSelectionMode(initialVoucherId ? 'manual' : 'auto');
+        setRankedVoucherIds([]);
         setIsResolvingCard(false);
         setConfirmedSnapshot(null);
         clearSelection();
@@ -520,7 +524,7 @@ export function useSendTransfer({
         };
     }, [state.recipientId]);
 
-    const filteredVouchers = useMemo(() => {
+    const classVouchers = useMemo(() => {
         if (!state.selectedStandardId) return availableVouchers;
         const selectedUuid = standardIdToUuidMap.get(state.selectedStandardId) || state.selectedStandardId;
         if (!selectedUuid) return [];
@@ -528,6 +532,18 @@ export function useSendTransfer({
             (v) => v.voucherStandardUuid === selectedUuid && (state.selectedIsTest === null || v.isTestVoucher === state.selectedIsTest),
         );
     }, [availableVouchers, state.selectedStandardId, state.selectedIsTest, standardIdToUuidMap]);
+
+    // Sort strictly from the frozen plan ranking (`rankedVoucherIds`), never from live `selectedMap`,
+    // so manually toggling checkboxes never shuffles rows under the user's cursor.
+    const filteredVouchers = useMemo(() => {
+        if (rankedVoucherIds.length === 0) return classVouchers;
+        const rankOrder = new Map(rankedVoucherIds.map((id, idx) => [id, idx]));
+        return [...classVouchers].sort((a, b) => {
+            const rankA = rankOrder.get(a.localInstanceId) ?? Number.MAX_SAFE_INTEGER;
+            const rankB = rankOrder.get(b.localInstanceId) ?? Number.MAX_SAFE_INTEGER;
+            return rankA - rankB;
+        });
+    }, [classVouchers, rankedVoucherIds]);
 
     useEffect(() => {
         if (
@@ -539,10 +555,17 @@ export function useSendTransfer({
         }
         const seq = ++autoSelectSeqRef.current;
         let active = true;
-        const voucher = filteredVouchers[0];
+        if (!hasRecipient) {
+            setRankedVoucherIds([]);
+            clearSelection();
+            setConfirmedSnapshot(null);
+            return;
+        }
+        const voucher = classVouchers[0];
         const precision = voucher ? (uuidToPrecisionMap.get(voucher.voucherStandardUuid) ?? 4) : 4;
         const parsedAmount = parseStrictPositiveDecimal(state.targetAmountStr, precision);
         if (!parsedAmount || !state.selectedStandardId) {
+            setRankedVoucherIds([]);
             if (state.targetAmountStr.trim()) {
                 clearSelection();
                 setConfirmedSnapshot(null);
@@ -574,24 +597,34 @@ export function useSendTransfer({
                     ephemeralWotList,
                     standardDefinitionsToml,
                 },
-            ).catch((e) => {
-                if (!active || seq !== autoSelectSeqRef.current) return;
-                logger.error(`Gravitational auto-select failed: ${stringifyError(e)}`);
-                clearSelection();
-                setConfirmedSnapshot(null);
-                const translated = translateError(e, t);
-                const hasOffenderInClass = filteredVouchers.some((v) => v.trust?.blockedByOffender);
-                dispatch({
-                    type: 'SET_FEEDBACK',
-                    msg: hasOffenderInClass
-                        ? t('transfer.offenderSkippedAutoSelectHint', {
-                              error: translated,
-                              defaultValue:
-                                  '{{error}} Gutscheine von gemeldeten Ausstellern werden bei der automatischen Auswahl übersprungen. Gültige aktive Zweige können über „Bestimmte Gutscheine auswählen“ manuell gesendet werden.',
-                          })
-                        : translated,
+            )
+                .then((plan) => {
+                    if (!active || seq !== autoSelectSeqRef.current || !plan) return;
+                    const ids =
+                        plan.rankedIds && plan.rankedIds.length > 0
+                            ? plan.rankedIds
+                            : plan.selected.map((rv) => rv.localInstanceId);
+                    setRankedVoucherIds(ids);
+                })
+                .catch((e) => {
+                    if (!active || seq !== autoSelectSeqRef.current) return;
+                    logger.error(`Gravitational auto-select failed: ${stringifyError(e)}`);
+                    setRankedVoucherIds([]);
+                    clearSelection();
+                    setConfirmedSnapshot(null);
+                    const translated = translateError(e, t);
+                    const hasOffenderInClass = classVouchers.some((v) => v.trust?.blockedByOffender);
+                    dispatch({
+                        type: 'SET_FEEDBACK',
+                        msg: hasOffenderInClass
+                            ? t('transfer.offenderSkippedAutoSelectHint', {
+                                  error: translated,
+                                  defaultValue:
+                                      '{{error}} Gutscheine von gemeldeten Ausstellern werden bei der automatischen Auswahl übersprungen. Gültige aktive Zweige können über „Bestimmte Gutscheine auswählen“ manuell gesendet werden.',
+                              })
+                            : translated,
+                    });
                 });
-            });
         };
         if (skipNextDebounceRef.current) {
             skipNextDebounceRef.current = false;
@@ -608,11 +641,12 @@ export function useSendTransfer({
     }, [
         selectionMode,
         isResolvingCard,
+        hasRecipient,
         state.targetAmountStr,
         state.recipientId,
         state.selectedStandardId,
         state.selectedIsTest,
-        filteredVouchers,
+        classVouchers,
         standardIdToUuidMap,
         uuidToPrecisionMap,
         recipientGeo,
@@ -630,17 +664,27 @@ export function useSendTransfer({
             setIsResolvingCard(false);
             setConfirmedSnapshot(null);
             setRoundUpAnchor(null);
+            setRankedVoucherIds([]);
             setRecipientGeo([]);
             setRecipientOpenTokenB64(null);
             setRecipientSyncs([]);
             setEphemeralWotList(null);
-            if (selectionMode === 'auto') {
-                autoSelectSeqRef.current += 1;
-                invalidatePreview();
+            const cleared = !id.trim();
+            if (cleared && !courtesyRedeemMeta) {
+                preserveInitialVoucherRef.current = false;
+                setSelectionMode('auto');
+            } else if (!preserveInitialVoucherRef.current) {
+                setSelectionMode('auto');
+            }
+            autoSelectSeqRef.current += 1;
+            invalidatePreview();
+            if (cleared) {
+                setClampedHint(null);
+                clearSelection();
             }
             dispatch({ type: 'SET_RECIPIENT', id });
         },
-        [selectionMode, invalidatePreview],
+        [invalidatePreview, clearSelection, courtesyRedeemMeta],
     );
 
     const clearRecipient = useCallback(() => {
@@ -656,6 +700,9 @@ export function useSendTransfer({
                 courtesyRedeemMeta.localInstanceId,
                 valStr.trim().replace(',', '.') || '0',
             );
+            return;
+        }
+        if (!hasRecipient) {
             return;
         }
         preserveInitialVoucherRef.current = false;
@@ -698,30 +745,9 @@ export function useSendTransfer({
         dispatch({ type: 'SET_TARGET_AMOUNT', amount: effectiveValStr });
         const parsedPreview = parseStrictPositiveDecimal(effectiveValStr, previewPrecision);
         if (!parsedPreview) {
+            setRankedVoucherIds([]);
             clearSelection();
             return;
-        }
-
-        if (state.recipientId.trim().length < 10) {
-            const match = availableVouchers.find(
-                (v) => (!effUuid || v.voucherStandardUuid === effUuid) && (effectiveIsTest === null || v.isTestVoucher === effectiveIsTest),
-            );
-            if (match) {
-                const nextDraftKey = buildSendDraftKey({
-                    recipientId: state.recipientId,
-                    targetAmountStr: effectiveValStr,
-                    standardUuid: effUuid,
-                    isTest: effectiveIsTest,
-                });
-                selectAmount(
-                    parsedPreview.value,
-                    match.displayCurrency,
-                    uuidToPrecisionMap.get(match.voucherStandardUuid) ?? 4,
-                    effectiveIsTest,
-                    effUuid,
-                    nextDraftKey,
-                );
-            }
         }
     };
 
@@ -749,6 +775,7 @@ export function useSendTransfer({
             preserveInitialVoucherRef.current = false;
             autoSelectSeqRef.current += 1;
             setSelectionMode('auto');
+            setRankedVoucherIds([]);
             setConfirmedSnapshot(null);
             setRoundUpAnchor(null);
             invalidatePreview();
@@ -859,6 +886,7 @@ export function useSendTransfer({
                     return false;
                 }
                 dispatch({ type: 'SET_RECIPIENT', id: '' });
+                setRankedVoucherIds([]);
                 clearSelection();
                 setConfirmedSnapshot(null);
                 dispatch({ type: 'SET_FEEDBACK', msg: translateError(e, t) });
@@ -1218,8 +1246,9 @@ export function useSendTransfer({
         roundUpAnchor: activeRoundUpAnchor, activeRoundUpSummary, handleSelectRoundUp,
         isResolvingCard, isPreviewPending, confirmedSnapshot, closeConfirm,
         recipientGeo, ephemeralWotList, courtesyRedeemMeta,
+        isSortedByPlan: rankedVoucherIds.length > 0,
         maxAvailableAmount: maxAvailableForSelectedClass?.exact,
-        hasOffenderVouchersInClass: filteredVouchers.some((v) => Boolean(v.trust?.blockedByOffender)),
+        hasOffenderVouchersInClass: classVouchers.some((v) => Boolean(v.trust?.blockedByOffender)),
         hasSelectedOffenderVoucher: Array.from(selectedMap.keys()).some((id) =>
             Boolean(availableVouchers.find((v) => v.localInstanceId === id)?.trust?.blockedByOffender),
         ),
@@ -1249,6 +1278,7 @@ export function useSendTransfer({
             preserveInitialVoucherRef.current = false;
             autoSelectSeqRef.current += 1;
             setSelectionMode('auto');
+            setRankedVoucherIds([]);
             setConfirmedSnapshot(null);
             setRoundUpAnchor(null);
             invalidatePreview();

@@ -87,6 +87,7 @@ impl From<RoundUpOption> for FrontendRoundUpOption {
 #[serde(rename_all = "camelCase")]
 pub struct FrontendTransferPlan {
     pub selected: Vec<FrontendRankedVoucher>,
+    pub ranked_ids: Vec<String>,
     pub total_selected: String,
     pub target: String,
     pub needs_split: bool,
@@ -97,8 +98,14 @@ pub struct FrontendTransferPlan {
 
 impl From<TransferPlan> for FrontendTransferPlan {
     fn from(p: TransferPlan) -> Self {
+        let ranked_ids = p
+            .selected
+            .iter()
+            .map(|r| r.local_instance_id.clone())
+            .collect();
         Self {
             selected: p.selected.into_iter().map(|r| r.into()).collect(),
+            ranked_ids,
             total_selected: p.total_selected.to_string(),
             target: p.target.to_string(),
             needs_split: p.needs_split,

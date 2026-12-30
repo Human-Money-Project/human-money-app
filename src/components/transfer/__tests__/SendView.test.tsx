@@ -238,7 +238,7 @@ amount_decimal_places = 4`,
       return Promise.resolve(undefined);
     });
 
-    render(<UiModeProvider initialMode="expert"><SendView /></UiModeProvider>);
+    render(<UiModeProvider initialMode="expert"><SendView initialRecipientId="did:key:z456" /></UiModeProvider>);
 
     await waitFor(() => expect(screen.getAllByText(/PrecisionStd/i).length).toBeGreaterThan(0));
     fireEvent.click(screen.getByTestId('manual-voucher-selection-toggle'));
@@ -532,7 +532,7 @@ amount_decimal_places = 4`,
   });
 
   it('renders static currency badge for a single asset class without an ALL option', async () => {
-    render(<UiModeProvider initialMode="expert"><SendView /></UiModeProvider>);
+    render(<UiModeProvider initialMode="expert"><SendView initialRecipientId="did:key:z456" /></UiModeProvider>);
 
     await waitFor(() => {
       expect(screen.getByTestId('currency-badge')).toHaveTextContent('FreeTaler');
@@ -567,7 +567,7 @@ amount_decimal_places = 4`,
       },
     ];
 
-    (invoke as Mock).mockImplementation((cmd: string) => {
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
       if (cmd === 'get_voucher_summaries') return Promise.resolve(mixedVouchers);
       if (cmd === 'get_user_id') return Promise.resolve('did:key:z789');
       if (cmd === 'get_voucher_standards') return Promise.resolve(mockStandards);
@@ -590,10 +590,29 @@ amount_decimal_places = 4`,
         ]);
       }
       if (cmd === 'get_user_profile') return Promise.resolve({ firstName: 'Test', lastName: 'User' });
+      if (cmd === 'prepare_transfer_plan') {
+        return Promise.resolve({
+          selected: [
+            {
+              localInstanceId: 'real-voucher-1',
+              score: 5000,
+              breakdown: { sClosure: 0, sWot: 5000, sGeo: 0, sRouting: 5000, sEigen: 0, sAge: 0, sChain: 0, sFit: 0 },
+              reason: 'exactMatch',
+              amount: '50.00',
+              standardUuid: 'a1b2c3d4-e5f6-4789-8012-3456789abcde',
+            },
+          ],
+          rankedIds: ['real-voucher-1'],
+          totalSelected: '50.00',
+          target: String(args?.targetAmount ?? '50'),
+          needsSplit: false,
+          planReason: 'exactMatch',
+        });
+      }
       return Promise.resolve(undefined);
     });
 
-    render(<UiModeProvider initialMode="expert"><SendView /></UiModeProvider>);
+    render(<UiModeProvider initialMode="expert"><SendView initialRecipientId="did:key:z456" /></UiModeProvider>);
 
     await waitFor(() => {
       expect(document.getElementById('target-amount')).toBeInTheDocument();
@@ -865,8 +884,8 @@ amount_decimal_places = 4`,
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
-    render(<UiModeProvider initialMode="expert"><SendView /></UiModeProvider>);
-    await waitFor(() => expect(screen.getByPlaceholderText('0.00')).toBeInTheDocument());
+    render(<UiModeProvider initialMode="expert"><SendView initialRecipientId="did:key:z456" /></UiModeProvider>);
+    await waitFor(() => expect(screen.getByPlaceholderText('0.00')).not.toBeDisabled());
 
     const targetAmountInput = screen.getByPlaceholderText('0.00');
     fireEvent.change(targetAmountInput, { target: { value: '25' } });
@@ -1193,9 +1212,10 @@ amount_decimal_places = 4`,
   });
 
   it('caps targetAmountStr to available balance when typed amount exceeds balance', async () => {
-    render(<UiModeProvider initialMode="simple"><SendView /></UiModeProvider>);
+    render(<UiModeProvider initialMode="simple"><SendView initialRecipientId="did:key:z456" /></UiModeProvider>);
 
     const amountInput = (await screen.findByPlaceholderText('0.00')) as HTMLInputElement;
+    await waitFor(() => expect(amountInput).not.toBeDisabled());
     expect(amountInput.getAttribute('max')).toBe('100');
 
     fireEvent.change(amountInput, { target: { value: '250' } });
@@ -2581,6 +2601,7 @@ amount_decimal_places = 4`,
           onStandardSelect={vi.fn()}
           targetAmountStr=""
           onTargetAmountChange={onTargetAmountChange}
+          recipientSelected={true}
           selection={new Map()}
           onVoucherToggle={vi.fn()}
           onAmountChange={vi.fn()}
@@ -2650,6 +2671,7 @@ amount_decimal_places = 4`,
           onStandardSelect={vi.fn()}
           targetAmountStr=""
           onTargetAmountChange={vi.fn()}
+          recipientSelected={true}
           selection={new Map([['v-man', '10']])}
           selectionMode="manual"
           onVoucherToggle={vi.fn()}
@@ -2779,6 +2801,155 @@ amount_decimal_places = 4`,
 
     expect(screen.getByText('TEST-Talent')).toBeInTheDocument();
     expect(screen.queryByText('TEST-Taler')).not.toBeInTheDocument();
+  });
+
+  it('gates target amount, currency select, and manual toggle until a recipient is selected', async () => {
+    render(<UiModeProvider initialMode="simple"><SendView /></UiModeProvider>);
+
+    const amountInput = await screen.findByPlaceholderText('0.00');
+    expect(amountInput).toBeDisabled();
+    expect(screen.getByTestId('manual-voucher-selection-toggle')).toBeDisabled();
+    expect(screen.getByTestId('recipient-first-hint')).toBeInTheDocument();
+    expect(screen.queryByTestId('target-amount-auto-hint')).not.toBeInTheDocument();
+
+    fireEvent.change(amountInput, { target: { value: '25' } });
+    expect(invoke).not.toHaveBeenCalledWith('prepare_transfer_plan', expect.anything());
+    expect(screen.queryByText(/1 Voucher Selected/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('quick-contact-did:key:z456'));
+
+    await waitFor(() => {
+      expect(amountInput).not.toBeDisabled();
+      expect(screen.getByTestId('manual-voucher-selection-toggle')).not.toBeDisabled();
+    });
+    expect(screen.queryByTestId('recipient-first-hint')).not.toBeInTheDocument();
+    const autoHint = screen.getByTestId('target-amount-auto-hint');
+    expect(autoHint).toBeInTheDocument();
+    expect(within(autoHint).getByRole('button', { name: /Automatic Voucher Selection/i })).toBeInTheDocument();
+  });
+
+  it('resets manual selection to auto and re-routes kept amount when switching recipient, and clears on recipient removal', async () => {
+    render(<UiModeProvider initialMode="expert"><SendView /></UiModeProvider>);
+
+    const recipientInput = await screen.findByRole('textbox', { name: /User ID/i });
+    fireEvent.change(recipientInput, { target: { value: 'did:key:zRecipientA123' } });
+
+    const amountInput = document.getElementById('target-amount') as HTMLInputElement;
+    fireEvent.change(amountInput, { target: { value: '25' } });
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'prepare_transfer_plan',
+        expect.objectContaining({ recipientId: 'did:key:zRecipientA123', targetAmount: '25' }),
+      );
+    });
+
+    fireEvent.click(screen.getByTestId('manual-voucher-selection-toggle'));
+    const freetalerLabels = await screen.findAllByText('FreeTaler');
+    fireEvent.click(freetalerLabels[freetalerLabels.length - 1]);
+    expect(screen.queryByTestId('target-amount-auto-hint')).not.toBeInTheDocument();
+
+    fireEvent.change(recipientInput, { target: { value: 'did:key:zRecipientB456' } });
+    expect(amountInput).toHaveValue(25);
+    expect(screen.queryByTestId('manual-voucher-selection-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('target-amount-auto-hint')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'prepare_transfer_plan',
+        expect.objectContaining({ recipientId: 'did:key:zRecipientB456', targetAmount: '25' }),
+      );
+    });
+
+    fireEvent.change(recipientInput, { target: { value: '' } });
+    await waitFor(() => {
+      expect(amountInput).toBeDisabled();
+      expect(screen.queryByText(/1 Voucher Selected/i)).not.toBeInTheDocument();
+    });
+  });
+
+  it('sorts manual voucher list by frozen rankedIds without reshuffling on click and shows sort badge only when sorted', async () => {
+    const threeVouchers: VoucherSummary[] = [
+      {
+        ...mockVouchers[0],
+        localInstanceId: 'v-offender',
+        creatorId: 'did:key:zEve',
+        currentAmount: '11.00',
+        trust: { score: 0, trustPercent: 0, isOwnVoucher: false, blockedByOffender: true, additionalPathsCount: 0, viaGuarantor: false, bestPathNames: [] },
+      },
+      {
+        ...mockVouchers[0],
+        localInstanceId: 'v-second',
+        creatorId: 'did:key:zCharlie',
+        currentAmount: '22.00',
+      },
+      {
+        ...mockVouchers[0],
+        localInstanceId: 'v-best',
+        creatorId: 'did:key:zBob',
+        currentAmount: '33.00',
+      },
+    ];
+
+    const baseImpl = (invoke as Mock).getMockImplementation();
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_voucher_summaries') return Promise.resolve(threeVouchers);
+      if (cmd === 'prepare_transfer_plan') {
+        return Promise.resolve({
+          selected: [
+            {
+              localInstanceId: 'v-best',
+              score: 11000,
+              breakdown: { sClosure: 11000, sWot: 0, sGeo: 0, sRouting: 11000, sEigen: 0, sAge: 0, sChain: 0, sFit: 0 },
+              reason: 'exactMatch',
+              amount: '33.00',
+              standardUuid: 'a1b2c3d4-e5f6-4789-8012-3456789abcde',
+            },
+          ],
+          rankedIds: ['v-best', 'v-second'],
+          totalSelected: '33.00',
+          target: String(args?.targetAmount ?? '33'),
+          needsSplit: false,
+          planReason: 'exactMatch',
+        });
+      }
+      return baseImpl ? baseImpl(cmd, args) : Promise.resolve(undefined);
+    });
+
+    render(<UiModeProvider initialMode="simple"><SendView initialRecipientId="did:key:z456" /></UiModeProvider>);
+
+    // Before entering an amount there is no plan yet -> sort-optimal badge must stay hidden
+    const toggleBtn = await screen.findByTestId('manual-voucher-selection-toggle');
+    fireEvent.click(toggleBtn);
+    expect(screen.queryByTestId('sort-optimal-badge')).not.toBeInTheDocument();
+
+    const amountInput = document.getElementById('target-amount') as HTMLInputElement;
+    fireEvent.change(amountInput, { target: { value: '33' } });
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('prepare_transfer_plan', expect.objectContaining({ targetAmount: '33' }));
+    });
+
+    fireEvent.click(toggleBtn);
+    const manualPanel = await screen.findByTestId('manual-voucher-selection-panel');
+    expect(within(manualPanel).getByTestId('sort-optimal-badge')).toBeInTheDocument();
+
+    const readOrder = () => {
+      const el33 = within(manualPanel).getAllByText(/33[.,]00/)[0];
+      const el22 = within(manualPanel).getAllByText(/22[.,]00/)[0];
+      const el11 = within(manualPanel).getAllByText(/11[.,]00/)[0];
+      const a33 = el33.compareDocumentPosition(el22);
+      const a22 = el22.compareDocumentPosition(el11);
+      return {
+        bestBeforeSecond: Boolean(a33 & Node.DOCUMENT_POSITION_FOLLOWING),
+        secondBeforeOffender: Boolean(a22 & Node.DOCUMENT_POSITION_FOLLOWING),
+      };
+    };
+
+    expect(readOrder()).toEqual({ bestBeforeSecond: true, secondBeforeOffender: true });
+
+    // Toggling a lower-ranked voucher manually must NOT reshuffle the list
+    const secondCard = within(manualPanel).getAllByText(/22[.,]00/)[0].closest('[role="button"]') as HTMLElement;
+    fireEvent.keyDown(secondCard, { key: 'Enter' });
+    expect(readOrder()).toEqual({ bestBeforeSecond: true, secondBeforeOffender: true });
+    expect(within(manualPanel).getByTestId('sort-optimal-badge')).toBeInTheDocument();
   });
 });
 

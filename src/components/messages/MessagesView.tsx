@@ -356,14 +356,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                 view: "marketplace",
                 selectedDid: thread.counterpartyDid,
             });
-            return;
         }
-        const searchHint =
-            thread.counterpartyName?.trim() || thread.counterpartyDid;
-        navigate({
-            view: "address_book",
-            initialSearchQuery: searchHint,
-        });
     };
 
     const adFilterTitle = useMemo(() => {
