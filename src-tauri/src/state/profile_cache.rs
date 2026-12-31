@@ -1329,6 +1329,7 @@ impl AppState {
         };
         if let Some(book) = caches.contacts.as_ref() {
             let mut contacts: Vec<FrontendContact> = book.contacts.values().cloned().collect();
+            super::attach_group_names(&mut contacts, &book.contact_groups);
             for c in contacts.iter_mut() {
                 enrich_contact_with_wot(c, caches.wot.as_ref());
                 enrich_contact_with_card(c, caches.card_store.as_ref());

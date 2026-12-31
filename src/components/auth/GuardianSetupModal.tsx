@@ -14,6 +14,7 @@ import { Contact } from '../../types';
 import { translateError, translateErrorList } from '../../utils/errorHelper';
 import { logger } from '../../utils/log';
 import { isExactSameUserId } from '../../utils/userIdHelper';
+import { findDuplicateGuardianGroups, formatGroupedContactName } from '../../utils/contactGrouping';
 import { RECOVERY_QUESTION_CATALOG } from '../../constants/recoveryQuestions';
 import { ShieldCheck, Users, CheckCircle2, AlertTriangle, KeyRound } from 'lucide-react';
 
@@ -347,9 +348,7 @@ export const GuardianSetupModal: React.FC<GuardianSetupModalProps> = ({
                             <div className="max-h-48 overflow-y-auto space-y-1.5 p-1 border border-theme-subtle rounded-xl">
                                 {contacts.map((contact) => {
                                     const isSelected = selectedDids.includes(contact.did);
-                                    const displayName = (contact.profile?.firstName || contact.profile?.lastName)
-                                        ? `${contact.profile?.firstName || ''} ${contact.profile?.lastName || ''}`.trim()
-                                        : contact.profile?.organization || contact.did;
+                                    const displayName = formatGroupedContactName(contact, contacts, contact.did);
                                     return (
                                         <button
                                             type="button"
@@ -390,6 +389,19 @@ export const GuardianSetupModal: React.FC<GuardianSetupModalProps> = ({
                                     {t('backup.minGuardiansSelectedHint', { count: selectedDids.length })}
                                 </AlertBanner>
                             )}
+                            {(() => {
+                                const selectedContacts = contacts.filter((c) => selectedDids.includes(c.did));
+                                const dupGroups = findDuplicateGuardianGroups(selectedContacts);
+                                if (dupGroups.length === 0) return null;
+                                return (
+                                    <AlertBanner variant="warning" data-testid="guardian-duplicate-person-warning">
+                                        {t('backup.guardianSamePersonWarning', {
+                                            names: dupGroups.map((g) => g.groupName).join(', '),
+                                            defaultValue: `Mehrere gewählte Konten gehören laut deinem Adressbuch zur selben Person (${dupGroups.map((g) => g.groupName).join(', ')}). Wähle pro Person nur ein Konto, damit niemand doppelt zählt.`,
+                                        })}
+                                    </AlertBanner>
+                                );
+                            })()}
                         </>
                     )}
                 </div>

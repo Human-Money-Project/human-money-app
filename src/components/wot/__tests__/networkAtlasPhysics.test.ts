@@ -219,4 +219,97 @@ describe('networkAtlasPhysics', () => {
         // Chosen placement moved away from the blocked outward spot
         expect(Math.hypot(labels[0].x - defaultOutX, labels[0].y - ring1Y)).toBeGreaterThan(10);
     });
+
+    it('formats passive hop-2+ labels across the 3 zoom/density tiers without splitting emojis', () => {
+        // Medium zoom or medium density: first word only (<= 8 code points)
+        expect(
+            formatAtlasLabel('Anna Weber', { isPriority: false, distance: 2, zoom: 1.3, maxDepth: 2, totalNodes: 40 }),
+        ).toBe('Anna');
+        expect(
+            formatAtlasLabel('Maximilian Weber', { isPriority: false, distance: 2, zoom: 1.3, maxDepth: 2, totalNodes: 40 }),
+        ).toBe('Maximil…');
+        // High zoom or small graph: First L.
+        expect(
+            formatAtlasLabel('Anna Weber', { isPriority: false, distance: 2, zoom: 1.9, maxDepth: 2, totalNodes: 100 }),
+        ).toBe('Anna W.');
+        expect(
+            formatAtlasLabel('Anna Weber', { isPriority: false, distance: 2, zoom: 1, maxDepth: 2, totalNodes: 20 }),
+        ).toBe('Anna W.');
+        // Very high zoom or priority: full name
+        expect(
+            formatAtlasLabel('Anna Weber', { isPriority: false, distance: 2, zoom: 2.5, maxDepth: 2, totalNodes: 100 }),
+        ).toBe('Anna Weber');
+        expect(
+            formatAtlasLabel('Anna Weber', { isPriority: true, distance: 2, zoom: 1, maxDepth: 2, totalNodes: 120 }),
+        ).toBe('Anna Weber');
+        // Emoji prefix stays intact (no broken surrogate half)
+        const truncatedEmoji = formatAtlasLabel('🌸🌸🌸🌸🌸🌸🌸🌸🌸', {
+            isPriority: false,
+            distance: 2,
+            zoom: 1.3,
+            maxDepth: 2,
+            totalNodes: 40,
+        });
+        expect(truncatedEmoji).toBe('🌸🌸🌸🌸🌸🌸🌸…');
+    });
+
+    it('skips passive hop-2+ labels that still collide with priority or ring-1 labels', () => {
+        const labels = layoutAtlasLabels(
+            [
+                {
+                    idx: 1,
+                    x: ATLAS_CX + 92,
+                    y: ATLAS_CY,
+                    r: 9,
+                    angle: 0,
+                    distance: 1,
+                    rawLabel: 'Bob',
+                    fontSize: 11.5,
+                    isPriority: true,
+                },
+                {
+                    idx: 2,
+                    x: ATLAS_CX + 102,
+                    y: ATLAS_CY,
+                    r: 5,
+                    angle: 0,
+                    distance: 2,
+                    rawLabel: 'Anna Weber',
+                    fontSize: 9.5,
+                    isPriority: false,
+                    isCardOnly: true,
+                },
+                {
+                    idx: 3,
+                    x: ATLAS_CX + 102,
+                    y: ATLAS_CY - 12,
+                    r: 9,
+                    angle: 0,
+                    distance: 1,
+                    rawLabel: 'Clara',
+                    fontSize: 11.5,
+                    isPriority: true,
+                },
+                {
+                    idx: 4,
+                    x: ATLAS_CX + 102,
+                    y: ATLAS_CY + 12,
+                    r: 9,
+                    angle: 0,
+                    distance: 1,
+                    rawLabel: 'Dave',
+                    fontSize: 11.5,
+                    isPriority: true,
+                },
+            ],
+            [
+                { idx: 0, x: ATLAS_CX, y: ATLAS_CY, r: 18 },
+                { idx: 5, x: ATLAS_CX + 130, y: ATLAS_CY, r: 16 },
+            ],
+            { maxDepth: 2, zoom: 1.3, totalNodes: 40 },
+        );
+
+        expect(labels.map((l) => l.idx)).not.toContain(2);
+        expect(labels.map((l) => l.idx)).toEqual(expect.arrayContaining([1, 3, 4]));
+    });
 });

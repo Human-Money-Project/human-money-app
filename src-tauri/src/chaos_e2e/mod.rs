@@ -236,6 +236,9 @@ fn make_contact(
         peer_list_updated_at: None,
         is_mutual_contact: false,
         syncs,
+        group_id: None,
+        account_label: None,
+        group_name: None,
     }
 }
 

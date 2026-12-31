@@ -3135,6 +3135,9 @@ mod tests {
                         peer_list_updated_at: None,
                         is_mutual_contact: false,
                         syncs: vec![mk_ep(&format!("{}/sync.php", server.base_url))],
+                        group_id: None,
+                        account_label: None,
+                        group_name: None,
                     },
                     Some(password),
                 )
@@ -3157,6 +3160,9 @@ mod tests {
                         peer_list_updated_at: None,
                         is_mutual_contact: false,
                         syncs: vec![mk_ep(&format!("{}/sync.php", server.base_url))],
+                        group_id: None,
+                        account_label: None,
+                        group_name: None,
                     },
                     Some(password),
                 )
@@ -3192,6 +3198,9 @@ mod tests {
                         peer_list_updated_at: None,
                         is_mutual_contact: false,
                         syncs: vec![],
+                        group_id: None,
+                        account_label: None,
+                        group_name: None,
                     },
                     Some(password),
                 )
@@ -3417,6 +3426,9 @@ mod tests {
                             last_probed_at: Some(now.saturating_sub(120)),
                             ..Default::default()
                         }],
+                        group_id: None,
+                        account_label: None,
+                        group_name: None,
                     },
                     Some(password),
                 )
@@ -3474,6 +3486,9 @@ mod tests {
                 peer_list_updated_at: None,
                 is_mutual_contact: false,
                 syncs: vec![],
+                group_id: None,
+                account_label: None,
+                group_name: None,
             };
         assert_eq!(
             contact_display_label(&mk_contact(Some(" Alice "), Some(" Doe "), Some("Org"))),

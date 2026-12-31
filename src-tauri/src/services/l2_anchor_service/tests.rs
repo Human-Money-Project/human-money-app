@@ -3106,8 +3106,12 @@ async fn f02_bound_single_anchor_allows_creator_own_server() {
                     peer_list_updated_at: None,
                     is_mutual_contact: false,
                     syncs: Vec::new(),
+                    group_id: None,
+                    account_label: None,
+                    group_name: None,
                 },
             )]),
+            contact_groups: std::collections::HashMap::new(),
         };
         crate::state::save_store(&mut s, crate::state::STORE_ADDRESS_BOOK, &book, Some(pw))
             .unwrap();

@@ -336,4 +336,81 @@ describe('NetworkAtlasView', () => {
         expect(screen.queryByTestId('atlas-selection-pill')).toBeNull();
         expect(wotService.getNetworkGraph).toHaveBeenCalledTimes(2);
     });
+
+    it('renders card-only hop-2 names softer, keeps Visitenkarte hint, and always shows short ID in details', async () => {
+        const cardGraph = {
+            ...mockedGraph,
+            nodes: [
+                mockedGraph.nodes[0],
+                mockedGraph.nodes[1],
+                mockedGraph.nodes[2],
+                {
+                    nodeKey: 'str-key',
+                    shortId: '…a9f3',
+                    displayName: '🌸 Anna Weber',
+                    isKnownContact: false,
+                    nameSource: 'card' as const,
+                    distance: 2,
+                    trustLevel: 2,
+                },
+            ],
+        };
+        const cardDetails = {
+            ...mockedDetails,
+            displayName: '🌸 Anna Weber',
+            isKnownContact: false,
+            nameSource: 'card' as const,
+            path: [
+                mockedDetails.path[0],
+                {
+                    nodeKey: 'str-key',
+                    shortId: '…a9f3',
+                    displayName: '🌸 Anna Weber',
+                    isKnownContact: false,
+                    nameSource: 'card' as const,
+                    distance: 2,
+                    edgeLevel: 2,
+                },
+            ],
+            mutualContacts: [
+                {
+                    nodeKey: 'bob-key',
+                    shortId: '…0001',
+                    displayName: 'Card-Only Bob',
+                    nameSource: 'card' as const,
+                    ownLevel: 3,
+                    targetLevel: 2,
+                    onShortestPath: true,
+                },
+            ],
+        };
+        vi.mocked(wotService.getNetworkGraph).mockResolvedValue(cardGraph);
+        vi.mocked(wotService.getNodeDetails).mockResolvedValue(cardDetails);
+
+        const { container } = render(<NetworkAtlasView onBack={vi.fn()} />);
+
+        await waitFor(() => {
+            expect(container.querySelector('[data-node-idx="3"]')).not.toBeNull();
+        });
+
+        const hop2Label = container.querySelector('[data-label-idx="3"]');
+        expect(hop2Label).not.toBeNull();
+        expect(hop2Label!.getAttribute('fill')).toBe('#64748b');
+
+        fireEvent.click(container.querySelector('[data-node-idx="3"]')!);
+        await waitFor(() => {
+            const pill = screen.getByTestId('atlas-selection-pill').textContent ?? '';
+            expect(pill).toContain('🌸 Anna Weber');
+            expect(pill).toContain('Visitenkarte');
+        });
+
+        fireEvent.click(screen.getByTestId('atlas-open-details-btn'));
+        const drawer = screen.getByTestId('atlas-detail-drawer');
+        expect(screen.getByTestId('atlas-detail-short-id').textContent).toContain('…a9f3');
+        expect(drawer.textContent).toContain('Visitenkarte');
+        expect(drawer.textContent).toContain('Card-Only Bob');
+        expect(drawer.textContent).toContain('· …0001');
+        // Avatar initial keeps the full emoji instead of a broken surrogate half
+        expect(drawer.textContent).toContain('🌸');
+    });
 });

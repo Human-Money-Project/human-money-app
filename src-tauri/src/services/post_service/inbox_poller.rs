@@ -1110,6 +1110,9 @@ pub async fn accept_pending_non_contact_payment_impl(
                                 peer_list_updated_at: None,
                                 is_mutual_contact: false,
                                 syncs: parked.reply_syncs.clone(),
+                                group_id: None,
+                                account_label: None,
+                                group_name: None,
                             };
                             let _ = state.save_contact(service, new_contact, pw);
                         }

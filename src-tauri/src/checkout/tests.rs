@@ -1500,6 +1500,9 @@ async fn test_s04_f9_hop1_contact_sync_in_base_trusted_not_independently_pinned(
                 drop_pub: hex::encode(pk_contact),
             }
             .into()],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         },
     );
     {
@@ -1589,6 +1592,9 @@ async fn test_s04_f8_hop2_contact_trusted_until_bridge_marked_known_offender() {
                 drop_pub: hex::encode(pk_bridge),
             }
             .into()],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         },
     );
 
@@ -3264,6 +3270,9 @@ fn m1_resolve_trusted_guarantor_ids_gates_cosigner_seat_and_excludes_offender() 
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         },
     );
     {

@@ -38,6 +38,7 @@ impl AppState {
         let wot_opt = self.cache_wot();
         let card_store_opt = self.load_card_store_or_cached(service, password).ok();
         let mut contacts: Vec<FrontendContact> = address_book.contacts.into_values().collect();
+        attach_group_names(&mut contacts, &address_book.contact_groups);
         for c in contacts.iter_mut() {
             enrich_contact_with_wot(c, wot_opt.as_ref());
             enrich_contact_with_card(c, card_store_opt.as_ref());
@@ -133,6 +134,9 @@ impl AppState {
             .get(&contact.did)
             .map(|c| c.profile.clone());
 
+        // `group_name` is strictly read-only derived from `address_book.contact_groups`.
+        contact.group_name = None;
+
         if let Some(old) = address_book.contacts.get(&contact.did) {
             if contact.added_at.is_empty() {
                 contact.added_at = old.added_at.clone();
@@ -143,6 +147,18 @@ impl AppState {
                     contact.peer_list_updated_at.or(old.peer_list_updated_at);
                 contact.is_mutual_contact = contact.is_mutual_contact || old.is_mutual_contact;
             }
+            // Local grouping fields are never wiped by contact edits or re-imports.
+            contact.group_id = old.group_id.clone();
+            contact.account_label = match contact.account_label.take() {
+                Some(raw) => normalize_optional_local_label(&raw),
+                None => old.account_label.clone(),
+            };
+        } else {
+            contact.group_id = None;
+            contact.account_label = contact
+                .account_label
+                .as_deref()
+                .and_then(normalize_optional_local_label);
         }
 
         for k in keys_to_remove {
@@ -158,6 +174,12 @@ impl AppState {
                     contact.peer_list_updated_at =
                         contact.peer_list_updated_at.or(old.peer_list_updated_at);
                     contact.is_mutual_contact = contact.is_mutual_contact || old.is_mutual_contact;
+                }
+                if contact.group_id.is_none() {
+                    contact.group_id = old.group_id;
+                }
+                if contact.account_label.is_none() {
+                    contact.account_label = old.account_label;
                 }
                 if existing_profile.is_none() {
                     existing_profile = Some(old.profile);
@@ -354,6 +376,7 @@ impl AppState {
             .collect();
 
         address_book.contacts.insert(contact.did.clone(), contact);
+        prune_singleton_contact_groups(&mut address_book);
 
         batch.contacts(address_book.clone());
         if let Some(reg) = updated_wot_reg {
@@ -459,6 +482,7 @@ impl AppState {
         }
 
         if changed {
+            prune_singleton_contact_groups(&mut address_book);
             save_store(service, STORE_ADDRESS_BOOK, &address_book, password)
                 .map_err(|e| app_state_err(format!("Failed to save address book: {}", e)))?;
 
@@ -471,6 +495,203 @@ impl AppState {
             );
         }
 
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn link_contacts_to_group(
+        &self,
+        service: &mut AppService,
+        source_did: &str,
+        target_did: &str,
+        group_name: Option<&str>,
+        source_label: Option<&str>,
+        target_label: Option<&str>,
+        copy_trust_from_target: bool,
+        password: Option<&str>,
+    ) -> Result<String, AppFacadeError> {
+        let src_did = human_money_core::ValidatedUserId::parse(source_did.trim())
+            .map_err(|e| AppFacadeError::ValidationFailed(format!("Invalid source DID: {}", e)))?
+            .into_string();
+        let tgt_did = human_money_core::ValidatedUserId::parse(target_did.trim())
+            .map_err(|e| AppFacadeError::ValidationFailed(format!("Invalid target DID: {}", e)))?
+            .into_string();
+        if src_did == tgt_did {
+            return Err(AppFacadeError::ValidationFailed(
+                "Cannot group a contact with itself".to_string(),
+            ));
+        }
+
+        let mut address_book: FrontendAddressBook =
+            load_store_or_default(service, STORE_ADDRESS_BOOK, password)?;
+
+        let src_contact = address_book
+            .contacts
+            .get(&src_did)
+            .cloned()
+            .ok_or_else(|| AppFacadeError::ValidationFailed("Source contact not found".into()))?;
+        let tgt_contact = address_book
+            .contacts
+            .get(&tgt_did)
+            .cloned()
+            .ok_or_else(|| AppFacadeError::ValidationFailed("Target contact not found".into()))?;
+
+        let src_group = src_contact
+            .group_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let tgt_group = tgt_contact
+            .group_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let is_merging_two_groups = src_group.is_some()
+            && tgt_group.is_some()
+            && src_group.as_deref() != tgt_group.as_deref();
+
+        let target_group_id = match (tgt_group.clone(), src_group.clone()) {
+            (Some(tg), _) => tg,
+            (None, Some(sg)) => sg,
+            (None, None) => uuid::Uuid::new_v4().to_string(),
+        };
+
+        // When merging two distinct groups, move every member of source's group atomically.
+        if is_merging_two_groups {
+            if let Some(ref old_src_gid) = src_group {
+                for c in address_book.contacts.values_mut() {
+                    if c.group_id.as_deref() == Some(old_src_gid.as_str()) {
+                        c.group_id = Some(target_group_id.clone());
+                    }
+                }
+                address_book.contact_groups.remove(old_src_gid);
+            }
+        }
+
+        if let Some(src_entry) = address_book.contacts.get_mut(&src_did) {
+            src_entry.group_id = Some(target_group_id.clone());
+            if let Some(label) = source_label {
+                src_entry.account_label = normalize_optional_local_label(label);
+            }
+        }
+        if let Some(tgt_entry) = address_book.contacts.get_mut(&tgt_did) {
+            tgt_entry.group_id = Some(target_group_id.clone());
+            if let Some(label) = target_label {
+                tgt_entry.account_label = normalize_optional_local_label(label);
+            }
+        }
+
+        if let Some(raw_name) = group_name {
+            match normalize_optional_local_label(raw_name) {
+                Some(clean) => {
+                    address_book
+                        .contact_groups
+                        .insert(target_group_id.clone(), clean);
+                }
+                None => {
+                    address_book.contact_groups.remove(&target_group_id);
+                }
+            }
+        } else if !address_book.contact_groups.contains_key(&target_group_id) {
+            if let Some(default_name) = format_contact_display_name(&tgt_contact) {
+                address_book
+                    .contact_groups
+                    .insert(target_group_id.clone(), default_name);
+            }
+        }
+
+        prune_singleton_contact_groups(&mut address_book);
+        save_store(service, STORE_ADDRESS_BOOK, &address_book, password)
+            .map_err(|e| app_state_err(format!("Failed to save address book: {}", e)))?;
+        self.set_cached_contacts_for_service(service, Some(address_book.clone()));
+
+        // Copy trust only in the unambiguous single-unrated-contact case; never overwrite ratings
+        // or copy trust when an already-grouped member is moved/merged into another group.
+        if copy_trust_from_target && !is_merging_two_groups && src_group.is_none() {
+            let wot_opt = self.get_or_load_wot_register(service, password).ok();
+            let mut tgt_enriched = tgt_contact.clone();
+            enrich_contact_with_wot(&mut tgt_enriched, wot_opt.as_ref());
+            let mut src_enriched = address_book
+                .contacts
+                .get(&src_did)
+                .cloned()
+                .unwrap_or(src_contact);
+            enrich_contact_with_wot(&mut src_enriched, wot_opt.as_ref());
+            let target_level = tgt_enriched.trust_level.unwrap_or(0);
+            let source_level = src_enriched.trust_level.unwrap_or(0);
+            if source_level == 0 && (1..=3).contains(&target_level) {
+                src_enriched.trust_level = Some(target_level);
+                src_enriched.desired_hops = tgt_enriched.desired_hops;
+                self.save_contact_with_options(service, src_enriched, password, false)?;
+            }
+        }
+
+        Ok(target_group_id)
+    }
+
+    pub fn unlink_contact_from_group(
+        &self,
+        service: &mut AppService,
+        did: &str,
+        password: Option<&str>,
+    ) -> Result<(), AppFacadeError> {
+        let target_did = human_money_core::ValidatedUserId::parse(did.trim())
+            .map_err(|e| AppFacadeError::ValidationFailed(format!("Invalid contact DID: {}", e)))?
+            .into_string();
+        let mut address_book: FrontendAddressBook =
+            load_store_or_default(service, STORE_ADDRESS_BOOK, password)?;
+        let Some(contact) = address_book.contacts.get_mut(&target_did) else {
+            return Err(AppFacadeError::ValidationFailed("Contact not found".into()));
+        };
+        if contact.group_id.take().is_some() {
+            // Keep `account_label` so users do not lose their manual note if unlinked accidentally.
+            prune_singleton_contact_groups(&mut address_book);
+            save_store(service, STORE_ADDRESS_BOOK, &address_book, password)
+                .map_err(|e| app_state_err(format!("Failed to save address book: {}", e)))?;
+            self.set_cached_contacts_for_service(service, Some(address_book));
+        }
+        Ok(())
+    }
+
+    pub fn rename_contact_group(
+        &self,
+        service: &mut AppService,
+        group_id: &str,
+        group_name: &str,
+        password: Option<&str>,
+    ) -> Result<(), AppFacadeError> {
+        let gid = group_id.trim();
+        if gid.is_empty() {
+            return Err(AppFacadeError::ValidationFailed(
+                "Group ID must not be empty".into(),
+            ));
+        }
+        let mut address_book: FrontendAddressBook =
+            load_store_or_default(service, STORE_ADDRESS_BOOK, password)?;
+        let member_count = address_book
+            .contacts
+            .values()
+            .filter(|c| c.group_id.as_deref() == Some(gid))
+            .count();
+        if member_count < 2 {
+            return Err(AppFacadeError::ValidationFailed(
+                "Contact group does not exist".into(),
+            ));
+        }
+        match normalize_optional_local_label(group_name) {
+            Some(clean) => {
+                address_book.contact_groups.insert(gid.to_string(), clean);
+            }
+            None => {
+                address_book.contact_groups.remove(gid);
+            }
+        }
+        save_store(service, STORE_ADDRESS_BOOK, &address_book, password)
+            .map_err(|e| app_state_err(format!("Failed to save address book: {}", e)))?;
+        self.set_cached_contacts_for_service(service, Some(address_book));
         Ok(())
     }
 
@@ -828,6 +1049,148 @@ pub(crate) fn format_public_profile_name(
         return Some(com.to_string());
     }
     None
+}
+
+pub(crate) fn normalize_optional_local_label(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.chars().take(64).collect())
+    }
+}
+
+/// Ensures no singleton/empty groups remain:
+/// - Any `group_id` with `< 2` contacts is cleared from the remaining contact (preserving `account_label`).
+/// - Any `contact_groups` entry with `< 2` contacts is removed so no orphaned group names linger.
+pub(crate) fn prune_singleton_contact_groups(address_book: &mut FrontendAddressBook) -> bool {
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for c in address_book.contacts.values() {
+        if let Some(gid) = c
+            .group_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            *counts.entry(gid.to_string()).or_insert(0) += 1;
+        }
+    }
+
+    let mut changed = false;
+    for c in address_book.contacts.values_mut() {
+        let should_clear = match c.group_id.as_deref() {
+            Some(gid) => {
+                let t = gid.trim();
+                t.is_empty() || counts.get(t).copied().unwrap_or(0) < 2
+            }
+            None => false,
+        };
+        if should_clear {
+            c.group_id = None;
+            changed = true;
+        }
+    }
+
+    let before_groups = address_book.contact_groups.len();
+    address_book
+        .contact_groups
+        .retain(|gid, _| counts.get(gid.as_str()).copied().unwrap_or(0) >= 2);
+    if address_book.contact_groups.len() != before_groups {
+        changed = true;
+    }
+
+    changed
+}
+
+/// Attaches the read-only `group_name` from `address_book.contact_groups` to in-memory contacts.
+pub(crate) fn attach_group_names(
+    contacts: &mut [FrontendContact],
+    contact_groups: &std::collections::HashMap<String, String>,
+) {
+    for c in contacts.iter_mut() {
+        c.group_name = c
+            .group_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|gid| contact_groups.get(gid))
+            .cloned();
+    }
+}
+
+fn short_did_suffix(did: &str) -> String {
+    let trimmed = did.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 4 {
+        trimmed.to_string()
+    } else {
+        let tail: String = chars[chars.len() - 4..].iter().collect();
+        format!("…{}", tail)
+    }
+}
+
+/// Formats a contact name including local group title and disambiguating suffix
+/// (`<group> · <accountLabel|differentName|…tail>`) when the contact belongs to a 2..N group.
+pub(crate) fn format_contact_display_name_in_book(
+    book: &FrontendAddressBook,
+    contact: &FrontendContact,
+) -> Option<String> {
+    let base_name = format_contact_display_name(contact);
+    let Some(gid) = contact
+        .group_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return base_name;
+    };
+
+    let mut members: Vec<&FrontendContact> = book
+        .contacts
+        .values()
+        .filter(|c| c.group_id.as_deref() == Some(gid))
+        .collect();
+    if members.len() < 2 {
+        return base_name;
+    }
+    members.sort_by(|a, b| a.added_at.cmp(&b.added_at).then_with(|| a.did.cmp(&b.did)));
+
+    let group_name = book
+        .contact_groups
+        .get(gid)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| members.iter().find_map(|m| format_contact_display_name(m)))
+        .unwrap_or_else(|| short_did_suffix(&members[0].did));
+
+    let raw_suffix = |m: &FrontendContact| -> String {
+        if let Some(label) = m
+            .account_label
+            .as_deref()
+            .and_then(normalize_optional_local_label)
+        {
+            return label;
+        }
+        if let Some(bn) = format_contact_display_name(m) {
+            if bn.to_lowercase() != group_name.to_lowercase() {
+                return bn;
+            }
+        }
+        short_did_suffix(&m.did)
+    };
+
+    let mine = raw_suffix(contact);
+    let mine_lower = mine.to_lowercase();
+    let is_duplicate = members
+        .iter()
+        .filter(|m| m.did != contact.did)
+        .any(|m| raw_suffix(m).to_lowercase() == mine_lower);
+    let final_suffix = if is_duplicate {
+        format!("{} ({})", mine, short_did_suffix(&contact.did))
+    } else {
+        mine
+    };
+    Some(format!("{} · {}", group_name, final_suffix))
 }
 
 pub(crate) fn format_contact_display_name(c: &FrontendContact) -> Option<String> {

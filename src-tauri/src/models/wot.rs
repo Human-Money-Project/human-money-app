@@ -80,6 +80,13 @@ pub struct FrontendWotImportResultDto {
     pub provider_info_url: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum FrontendWotNameSource {
+    Contact,
+    Card,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FrontendWotNetworkNodeDto {
@@ -87,6 +94,8 @@ pub struct FrontendWotNetworkNodeDto {
     pub short_id: String,
     pub display_name: Option<String>,
     pub is_known_contact: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_source: Option<FrontendWotNameSource>,
     pub distance: u8,
     pub trust_level: u8,
 }
@@ -118,6 +127,8 @@ pub struct FrontendWotPathStepDto {
     pub short_id: String,
     pub display_name: Option<String>,
     pub is_known_contact: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_source: Option<FrontendWotNameSource>,
     pub distance: u8,
     pub edge_level: u8,
 }
@@ -128,6 +139,8 @@ pub struct FrontendWotMutualContactDto {
     pub node_key: String,
     pub short_id: String,
     pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_source: Option<FrontendWotNameSource>,
     pub own_level: u8,
     pub target_level: u8,
     pub on_shortest_path: bool,
@@ -140,6 +153,8 @@ pub struct FrontendWotNodeDetailsDto {
     pub short_id: String,
     pub display_name: Option<String>,
     pub is_known_contact: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_source: Option<FrontendWotNameSource>,
     pub distance: u8,
     pub trust_level: u8,
     pub path: Vec<FrontendWotPathStepDto>,
@@ -153,6 +168,8 @@ pub struct FrontendWotPathMatchDto {
     pub short_id: String,
     pub display_name: Option<String>,
     pub is_known_contact: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_source: Option<FrontendWotNameSource>,
     pub distance: u8,
     pub trust_level: u8,
 }

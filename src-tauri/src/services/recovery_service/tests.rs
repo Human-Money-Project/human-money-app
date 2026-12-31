@@ -69,6 +69,9 @@ fn make_test_contact(did: &str, first_name: &str, trust_level: Option<u8>) -> Fr
         peer_list_updated_at: None,
         is_mutual_contact: false,
         syncs: vec![],
+        group_id: None,
+        account_label: None,
+        group_name: None,
     }
 }
 
@@ -1778,6 +1781,7 @@ async fn s07_f5_setup_rejects_self_and_duplicate_guardians() {
         .collect();
         let ab = crate::models::FrontendAddressBook {
             contacts: contacts_map,
+            contact_groups: std::collections::HashMap::new(),
         };
         crate::state::save_store(&mut s, crate::state::STORE_ADDRESS_BOOK, &ab, Some(pass))
             .unwrap();
@@ -2774,6 +2778,9 @@ async fn guardian_approval_merges_valid_contact_sync_and_skips_incomplete_or_rev
                     peer_list_updated_at: None,
                     is_mutual_contact: false,
                     syncs: alice_syncs,
+                    group_id: None,
+                    account_label: None,
+                    group_name: None,
                 },
                 Some(pass),
             )
@@ -2875,6 +2882,9 @@ fn collect_guardian_extra_sync_descriptors_filters_invalid_and_caps_at_8() {
         peer_list_updated_at: None,
         is_mutual_contact: false,
         syncs: many_syncs,
+        group_id: None,
+        account_label: None,
+        group_name: None,
     };
     let capped = super::guardian_approval::collect_guardian_extra_sync_descriptors(
         &entry,

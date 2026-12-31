@@ -40,6 +40,7 @@ import {
     SYNC_STATUS_UPDATED_EVENT,
 } from '../../utils/syncEvents';
 import { isExactSameUserId } from '../../utils/userIdHelper';
+import { contactMatchesQuery } from '../../utils/contactGrouping';
 import { extractUsedContactTags, isContactTagSelected } from './contactTagUtils';
 
 export interface AddressBookFeedback {
@@ -773,17 +774,65 @@ export function useAddressBook({
     const allTags = useMemo(() => extractUsedContactTags(contacts), [contacts]);
 
     const filteredContacts = useMemo(() => {
-        const q = searchQuery.toLowerCase();
+        const q = searchQuery.trim();
         return contacts.filter((contact) => {
-            const matchesSearch =
-                (contact.profile.firstName || '').toLowerCase().includes(q) ||
-                (contact.profile.lastName || '').toLowerCase().includes(q) ||
-                (contact.profile.organization || '').toLowerCase().includes(q) ||
-                contact.did.toLowerCase().includes(q);
+            const matchesSearch = !q || contactMatchesQuery(contact, q);
             const matchesTag = !selectedTag || isContactTagSelected(contact.tags, selectedTag);
             return matchesSearch && matchesTag;
         });
     }, [contacts, searchQuery, selectedTag]);
+
+    const handleLinkContacts = useCallback(
+        async (params: {
+            sourceDid: string;
+            targetDid: string;
+            groupName: string;
+            sourceLabel?: string;
+            targetLabel?: string;
+            copyTrustFromTarget: boolean;
+        }) => {
+            await protectAction(async (pwd) => {
+                await contactService.linkContactsToGroup({
+                    ...params,
+                    password: pwd || undefined,
+                });
+            });
+            await loadContacts();
+        },
+        [protectAction, loadContacts],
+    );
+
+    const handleUnlinkContact = useCallback(
+        async (did: string) => {
+            try {
+                await protectAction(async (pwd) => {
+                    await contactService.unlinkContactFromGroup(did, pwd || undefined);
+                });
+                await loadContacts();
+            } catch (e: unknown) {
+                void logger.error('Failed to unlink contact from group', e);
+                setFeedbackMsg({ type: 'error', message: translateError(e, t) });
+            }
+        },
+        [protectAction, loadContacts, t],
+    );
+
+    const handleRenameGroup = useCallback(
+        async (groupId: string, groupName: string): Promise<boolean> => {
+            try {
+                await protectAction(async (pwd) => {
+                    await contactService.renameContactGroup(groupId, groupName, pwd || undefined);
+                });
+                await loadContacts();
+                return true;
+            } catch (e: unknown) {
+                void logger.error('Failed to rename contact group', e);
+                setFeedbackMsg({ type: 'error', message: translateError(e, t) });
+                return false;
+            }
+        },
+        [protectAction, loadContacts, t],
+    );
 
     const currentMaxHops = wotSummary?.ownListMaxHops ?? 2;
 
@@ -863,6 +912,9 @@ export function useAddressBook({
         handleNavigateToSyncSettings,
         handleSaveContact,
         handleDeleteContact,
+        handleLinkContacts,
+        handleUnlinkContact,
+        handleRenameGroup,
         handleSetMaxHops,
         handleExportOpenWot,
         executeImportWot,

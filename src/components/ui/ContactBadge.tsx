@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { UserPlus, IdCard } from "lucide-react";
 import { Contact } from "../../types";
 import { findContactByDid } from "../../utils/userIdHelper";
+import { formatGroupedContactName } from "../../utils/contactGrouping";
 import { Advanced } from "./Advanced";
 import { TechId } from "./TechId";
 import { UserAvatar } from "./UserAvatar";
@@ -72,13 +73,11 @@ export const ContactBadge: React.FC<ContactBadgeProps> = ({
             : null;
 
     if (contact) {
-        const contactName =
-            contact.profile.firstName || contact.profile.lastName
-                ? `${contact.profile.firstName || ""} ${contact.profile.lastName || ""}`.trim()
-                : contact.profile.organization ||
-                  contact.profile.community ||
-                  displayFallback ||
-                  t("contacts.unnamedContact", "Unbenannter Nutzer");
+        const contactName = formatGroupedContactName(
+            contact,
+            contacts,
+            displayFallback || t("contacts.unnamedContact", "Unbenannter Nutzer"),
+        );
 
         return (
             <div

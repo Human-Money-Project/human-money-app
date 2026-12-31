@@ -2073,6 +2073,9 @@ fn h10_import_contact_card_updates_contacts_atomically_and_rolls_back_cache_on_w
                     peer_list_updated_at: None,
                     is_mutual_contact: false,
                     syncs: vec![],
+                    group_id: None,
+                    account_label: None,
+                    group_name: None,
                 },
                 Some(pw),
             )
@@ -3350,6 +3353,9 @@ fn wave4_market_view_enriches_address_book_and_get_known_card_names() {
                     peer_list_updated_at: None,
                     is_mutual_contact: false,
                     syncs: vec![],
+                    group_id: None,
+                    account_label: None,
+                    group_name: None,
                 },
                 Some(pw),
             )
@@ -3478,6 +3484,9 @@ fn wave5_market_view_preserves_card_organization_on_nickname() {
                     peer_list_updated_at: None,
                     is_mutual_contact: false,
                     syncs: vec![],
+                    group_id: None,
+                    account_label: None,
+                    group_name: None,
                 },
                 Some(pw),
             )
@@ -4069,6 +4078,9 @@ fn test_build_share_artifacts_and_resolve_card_recipient_preserve_picture_and_to
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         };
         bob_state
             .save_contact_with_companions(

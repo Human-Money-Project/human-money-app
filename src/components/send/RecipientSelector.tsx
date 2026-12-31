@@ -10,6 +10,7 @@ import { ContactBadge } from '../ui/ContactBadge';
 import { readFromClipboard } from '../../utils/clipboard';
 import { parseHumocoInput, normalizeUserIdInput } from '../../utils/humocoUri';
 import { findContactByDid } from '../../utils/userIdHelper';
+import { contactMatchesQuery, formatGroupedContactName } from '../../utils/contactGrouping';
 import { useContactResolver } from '../../hooks/useContactResolver';
 import { logger } from '../../utils/log';
 import { stringifyError } from '../../utils/errorHelper';
@@ -26,9 +27,8 @@ interface RecipientSelectorProps {
   onClearRecipient: () => void;
 }
 
-function getContactDisplayName(contact: Contact, anonymousLabel: string): string {
-  const fullName = `${contact.profile.firstName || ''} ${contact.profile.lastName || ''}`.trim();
-  return fullName || contact.profile.organization || anonymousLabel;
+function getContactDisplayName(contact: Contact, allContacts: readonly Contact[], anonymousLabel: string): string {
+  return formatGroupedContactName(contact, allContacts, anonymousLabel);
 }
 
 export function RecipientSelector({
@@ -47,16 +47,11 @@ export function RecipientSelector({
   const [scannerOpen, setScannerOpen] = useState(false);
 
   const quickContacts = React.useMemo(() => {
-    const q = searchQuery.toLowerCase().trim();
+    const q = searchQuery.trim();
+    const limit = q ? 12 : 6;
     return contacts
-      .filter(c =>
-        !q ||
-        c.did.toLowerCase().includes(q) ||
-        (c.profile.firstName || '').toLowerCase().includes(q) ||
-        (c.profile.lastName || '').toLowerCase().includes(q) ||
-        (c.profile.organization || '').toLowerCase().includes(q)
-      )
-      .slice(0, 6);
+      .filter(c => !q || contactMatchesQuery(c, q))
+      .slice(0, limit);
   }, [contacts, searchQuery]);
 
   const currentContact = findContactByDid(contacts, recipientId);
@@ -230,7 +225,7 @@ export function RecipientSelector({
             {!recipientId && quickContacts.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {quickContacts.map(contact => {
-                  const name = getContactDisplayName(contact, t('transfer.anonymous'));
+                  const name = getContactDisplayName(contact, contacts, t('transfer.anonymous'));
                   return (
                     <button
                       key={contact.did}

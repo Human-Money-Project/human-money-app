@@ -1864,4 +1864,92 @@ describe('AddressBook Component', () => {
       });
     });
   });
+
+  it('asks for confirmation before unlinking a contact from a group (cancel aborts, confirm unlinks)', async () => {
+    const bobPhone: Contact = {
+      did: 'did:key:zBobPhone1111',
+      profile: { id: 'did:key:zBobPhone1111', firstName: 'Bob', lastName: 'Muster' },
+      tags: [],
+      addedAt: '2026-01-01T00:00:00Z',
+      trustLevel: 3,
+      groupId: 'g-bob',
+      groupName: 'Bob Muster',
+      accountLabel: 'Handy',
+    };
+    const bobVault: Contact = {
+      did: 'did:key:zBobVault2222',
+      profile: { id: 'did:key:zBobVault2222', firstName: 'Bob', lastName: 'Muster' },
+      tags: [],
+      addedAt: '2026-01-02T00:00:00Z',
+      trustLevel: 2,
+      groupId: 'g-bob',
+      groupName: 'Bob Muster',
+      accountLabel: 'Tresor',
+    };
+
+    (invoke as Mock).mockImplementation((cmd: string) => {
+      if (cmd === 'get_contacts') return Promise.resolve([bobPhone, bobVault]);
+      if (cmd === 'unlink_contact_from_group') return Promise.resolve(undefined);
+      if (cmd === 'get_wot_summary') return Promise.resolve(null);
+      if (cmd === 'get_wot_providers') return Promise.resolve([]);
+      if (cmd === 'get_known_cards') return Promise.resolve([]);
+      if (cmd === 'get_pending_wot_handshakes') return Promise.resolve([]);
+      if (cmd === 'get_sync_overview_status') return Promise.resolve(null);
+      if (cmd === 'get_recovery_protection_status') return Promise.resolve(null);
+      if (cmd === 'list_guardian_assignments') return Promise.resolve([]);
+      return Promise.resolve(undefined);
+    });
+
+    render(
+      <UiModeProvider initialMode="simple">
+        <AddressBook onBack={mockOnBack} />
+      </UiModeProvider>
+    );
+
+    const toggleBtn = await screen.findByTestId('contact-group-toggle-g-bob');
+    fireEvent.click(toggleBtn);
+
+    const unlinkBtn = await screen.findByTestId(`contact-group-unlink-${bobVault.did}`);
+    fireEvent.click(unlinkBtn);
+
+    expect(await screen.findByText('Ungroup account?')).toBeInTheDocument();
+    expect(screen.getByText(/the group will be dissolved/i)).toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith(
+      'unlink_contact_from_group',
+      expect.anything(),
+    );
+
+    // Cancel must leave the contact grouped.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByText('Ungroup account?')).not.toBeInTheDocument();
+    });
+    expect(invoke).not.toHaveBeenCalledWith(
+      'unlink_contact_from_group',
+      expect.anything(),
+    );
+
+    // Canceling unlink initiated from ContactViewDialog reopens ContactViewDialog.
+    fireEvent.click(screen.getByText('Tresor'));
+    const viewUnlinkBtn = await screen.findByTestId('contact-view-unlink-button');
+    fireEvent.click(viewUnlinkBtn);
+    expect(await screen.findByText('Ungroup account?')).toBeInTheDocument();
+    expect(screen.queryByTestId('contact-view-dialog')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByTestId('contact-view-dialog')).toBeInTheDocument();
+
+    // Confirming unlink from ContactViewDialog invokes unlink_contact_from_group with the exact DID.
+    fireEvent.click(screen.getByTestId('contact-view-unlink-button'));
+    const dialog = (await screen.findByText('Ungroup account?')).closest('div[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    const confirmButtons = screen.getAllByRole('button', { name: /^Ungroup$/i });
+    fireEvent.click(confirmButtons[confirmButtons.length - 1]);
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('unlink_contact_from_group', {
+        did: bobVault.did,
+        password: undefined,
+      });
+    });
+  });
 });

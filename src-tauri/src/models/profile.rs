@@ -147,12 +147,27 @@ pub struct FrontendContact {
     pub is_mutual_contact: bool,
     #[serde(default)]
     pub syncs: Vec<crate::models::FrontendSyncDescriptor>,
+    /// Optional local-only grouping ID shared by 2..N contacts belonging to the same person.
+    /// Never exported, signed, or synchronized over the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    /// Optional local-only account label (e.g. "Handy", "Tresor", "Laden").
+    /// Never exported, signed, or synchronized over the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
+    /// Read-only derived group display name populated from `FrontendAddressBook.contact_groups`.
+    /// Never persisted on individual contacts; ignored on write paths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_name: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct FrontendAddressBook {
     pub contacts: std::collections::HashMap<String, FrontendContact>,
+    /// Single source of truth for local-only group display names (`group_id -> display_name`).
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub contact_groups: std::collections::HashMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

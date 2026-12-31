@@ -1201,6 +1201,9 @@ pub(crate) mod tests {
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs,
+            group_id: None,
+            account_label: None,
+            group_name: None,
         }
     }
 
@@ -1810,6 +1813,9 @@ pub(crate) mod tests {
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![placeholder_sync],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         };
         {
             let mut s = bob_state.service.lock().unwrap();
@@ -1948,6 +1954,9 @@ pub(crate) mod tests {
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![pending_sync],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         };
         let charlie_contact = FrontendContact {
             did: charlie_did.to_string(),
@@ -1961,6 +1970,9 @@ pub(crate) mod tests {
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![unverified_sync],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         };
         {
             let mut s = bob_state.service.lock().unwrap();
@@ -2077,6 +2089,9 @@ pub(crate) mod tests {
                 peer_list_updated_at: None,
                 is_mutual_contact: false,
                 syncs: vec![],
+                group_id: None,
+                account_label: None,
+                group_name: None,
             };
             alice_state
                 .save_contact(&mut s, bob_contact, Some(password))
@@ -2415,6 +2430,9 @@ pub(crate) mod tests {
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         };
 
         {
@@ -2830,6 +2848,9 @@ pub(crate) mod tests {
                         peer_list_updated_at: None,
                         is_mutual_contact: false,
                         syncs: vec![],
+                        group_id: None,
+                        account_label: None,
+                        group_name: None,
                     },
                     Some(password),
                 )
@@ -2986,6 +3007,9 @@ pub(crate) mod tests {
                         peer_list_updated_at: None,
                         is_mutual_contact: false,
                         syncs: vec![],
+                        group_id: None,
+                        account_label: None,
+                        group_name: None,
                     },
                     Some(password),
                 )
@@ -3315,6 +3339,9 @@ pub(crate) mod tests {
                     last_probed_at: Some(500),
                     ..Default::default()
                 }],
+                group_id: None,
+                account_label: None,
+                group_name: None,
             };
             bob_state
                 .save_contact(&mut s, contact, Some(password))
@@ -4370,6 +4397,9 @@ pub(crate) mod tests {
                 sunset_at: Some(12345),
                 ..Default::default()
             }],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         };
         {
             let mut s = alice_state.service.lock().unwrap();
@@ -5629,6 +5659,9 @@ pub(crate) mod tests {
                         peer_list_updated_at: None,
                         is_mutual_contact: false,
                         syncs: vec![pending_sync],
+                        group_id: None,
+                        account_label: None,
+                        group_name: None,
                     },
                     Some(password),
                 )
@@ -5744,6 +5777,9 @@ pub(crate) mod tests {
                     peer_list_updated_at: None,
                     is_mutual_contact: false,
                     syncs: vec![sync],
+                    group_id: None,
+                    account_label: None,
+                    group_name: None,
                 };
                 c.syncs[0].status = "active".to_string();
                 alice_state.save_contact(&mut s, c, Some(password)).unwrap();
@@ -6065,6 +6101,9 @@ pub(crate) mod tests {
                         peer_list_updated_at: None,
                         is_mutual_contact: false,
                         syncs: vec![pending_desc],
+                        group_id: None,
+                        account_label: None,
+                        group_name: None,
                     },
                     Some(password),
                 )
@@ -6123,6 +6162,9 @@ pub(crate) mod tests {
                             peer_list_updated_at: None,
                             is_mutual_contact: false,
                             syncs: vec![d.clone()],
+                            group_id: None,
+                            account_label: None,
+                            group_name: None,
                         },
                         Some(password),
                     )
@@ -6374,6 +6416,9 @@ pub(crate) mod tests {
                                 status: "unverified".to_string(),
                                 ..Default::default()
                             }],
+                            group_id: None,
+                            account_label: None,
+                            group_name: None,
                         },
                         Some(pw),
                     )
@@ -6475,6 +6520,9 @@ pub(crate) mod tests {
                             status: "unverified".to_string(),
                             ..Default::default()
                         }],
+                        group_id: None,
+                        account_label: None,
+                        group_name: None,
                     },
                     Some(pw),
                 )

@@ -24,4 +24,5 @@ pub(crate) use storage::{
 };
 #[cfg(test)]
 pub use view_and_import::delete_foreign_contact_card_impl;
+pub(crate) use view_and_import::is_usable_contact_card;
 pub use view_and_import::*;

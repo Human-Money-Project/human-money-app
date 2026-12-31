@@ -65,11 +65,14 @@ export interface WotProviderDto {
     isStale: boolean;
 }
 
+export type WotNameSource = 'contact' | 'card';
+
 export interface WotNetworkNodeDto {
     nodeKey: string;
     shortId: string;
     displayName?: string | null;
     isKnownContact: boolean;
+    nameSource?: WotNameSource | null;
     distance: number;
     trustLevel: number;
 }
@@ -95,6 +98,7 @@ export interface WotPathStepDto {
     shortId: string;
     displayName?: string | null;
     isKnownContact: boolean;
+    nameSource?: WotNameSource | null;
     distance: number;
     edgeLevel: number;
 }
@@ -103,6 +107,7 @@ export interface WotMutualContactDto {
     nodeKey: string;
     shortId: string;
     displayName: string;
+    nameSource?: WotNameSource | null;
     ownLevel: number;
     targetLevel: number;
     onShortestPath: boolean;
@@ -113,6 +118,7 @@ export interface WotNodeDetailsDto {
     shortId: string;
     displayName?: string | null;
     isKnownContact: boolean;
+    nameSource?: WotNameSource | null;
     distance: number;
     trustLevel: number;
     path: WotPathStepDto[];
@@ -124,6 +130,7 @@ export interface WotPathMatchDto {
     shortId: string;
     displayName?: string | null;
     isKnownContact: boolean;
+    nameSource?: WotNameSource | null;
     distance: number;
     trustLevel: number;
 }

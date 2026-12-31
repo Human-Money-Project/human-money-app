@@ -1,11 +1,17 @@
 // src/components/contacts/AddressBook.tsx
 import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Building2, Search, UserPlus, Users, X } from 'lucide-react';
+import { Banknote, Building2, ChevronDown, ChevronRight, Edit3, MessageSquare, Search, Unlink, UserPlus, Users, X } from 'lucide-react';
 import { useOptionalNavigation } from '../../context/NavigationContext';
 import { useOptionalSession } from '../../context/SessionContext';
 import { postService } from '../../services/postService';
 import type { Contact } from '../../types';
+import {
+    formatGroupedContactName,
+    getContactGroupMembers,
+    groupContactsForDisplay,
+    resolveContactAccountSuffix,
+} from '../../utils/contactGrouping';
 import { getEligibleContactPostSyncs, hasContactPostSync } from '../../utils/syncCapability';
 import { isExactSameUserId } from '../../utils/userIdHelper';
 import { PageLayout } from '../ui/PageLayout';
@@ -15,6 +21,7 @@ import { AlertBanner } from '../ui/AlertBanner';
 import { PageEmptyState, PageLoadingState } from '../ui/PageState';
 import { SearchFilterBar } from '../ui/SearchFilterBar';
 import { SegmentedTabs } from '../ui/SegmentedTabs';
+import { UserAvatar } from '../ui/UserAvatar';
 import { QuickContactModal } from '../profile/QuickContactModal';
 import { WotNetworkOptionsPanel } from '../wot/WotNetworkOptionsPanel';
 import { WotNetworkPill } from '../wot/WotTrustCircleCard';
@@ -22,9 +29,10 @@ import { checkAndRecordReachableMilestone } from '../../utils/wotMilestones';
 import { ComposeMessageModal } from '../messages/ComposeMessageModal';
 import { localizeContactTag } from './contactTagUtils';
 import ContactDialog from './ContactDialog';
+import { ContactGroupModal } from './ContactGroupModal';
 import { ContactViewDialog } from './ContactViewDialog';
 import { AddContactModal } from './AddContactModal';
-import { ContactListItem } from './ContactListItem';
+import { ContactListItem, TRUST_BADGE_STYLES } from './ContactListItem';
 import { PendingHandshakesList } from './PendingHandshakesList';
 import { WotProvidersGrid } from './WotProvidersGrid';
 import { WotSyncActionsBar, WotTrustPackageModals } from './WotSyncActionsBar';
@@ -52,6 +60,12 @@ const AddressBook: React.FC<AddressBookProps> = ({
     const milestoneProfileKey = session?.folderName || session?.profileName || 'default';
     const { getActiveBalanceForDid } = useCreatorBalances();
     const [composeContact, setComposeContact] = useState<Contact | null>(null);
+    const [groupingContact, setGroupingContact] = useState<Contact | null>(null);
+    const [unlinkRequest, setUnlinkRequest] = useState<Contact | null>(null);
+    const unlinkReturnToViewRef = useRef(false);
+    const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(() => new Set());
+    const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null);
+    const [renamingGroupName, setRenamingGroupName] = useState('');
     const [reachedMilestone, setReachedMilestone] = useState<number | null>(null);
     const mountedRef = useRef(true);
     const messageOpenSeqRef = useRef(0);
@@ -189,30 +203,232 @@ const AddressBook: React.FC<AddressBookProps> = ({
                 />
             ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                    {state.filteredContacts.map((contact) => (
-                        <ContactListItem
-                            key={contact.did}
-                            contact={contact}
-                            isGuardian={state.isGuardianFor(contact.did)}
-                            isGuardianWard={state.isWardFor(contact.did)}
-                            knownCard={state.findKnownCardForContact(contact.did)}
-                            creatorBalance={getActiveBalanceForDid(contact.did)}
-                            onOpenCard={state.navigation ? state.handleOpenContactCard : undefined}
-                            onMessageContact={handleMessageContact}
-                            onPayContact={
-                                state.navigation
-                                    ? (c) =>
-                                          state.navigation!.navigate({
-                                              view: 'send_vouchers',
-                                              initialRecipientId: c.did,
-                                          })
-                                    : undefined
-                            }
-                            onView={state.openViewContactDialog}
-                            onEdit={state.openEditContactDialog}
-                            onDelete={state.setDeleteRequest}
-                        />
-                    ))}
+                    {groupContactsForDisplay(state.filteredContacts, state.contacts).map((row) => {
+                        if (row.kind === 'single') {
+                            const contact = row.contact;
+                            return (
+                                <ContactListItem
+                                    key={contact.did}
+                                    contact={contact}
+                                    isGuardian={state.isGuardianFor(contact.did)}
+                                    isGuardianWard={state.isWardFor(contact.did)}
+                                    knownCard={state.findKnownCardForContact(contact.did)}
+                                    creatorBalance={getActiveBalanceForDid(contact.did)}
+                                    onOpenCard={state.navigation ? state.handleOpenContactCard : undefined}
+                                    onMessageContact={handleMessageContact}
+                                    onPayContact={
+                                        state.navigation
+                                            ? (c) =>
+                                                  state.navigation!.navigate({
+                                                      view: 'send_vouchers',
+                                                      initialRecipientId: c.did,
+                                                  })
+                                            : undefined
+                                    }
+                                    onView={state.openViewContactDialog}
+                                    onEdit={state.openEditContactDialog}
+                                    onDelete={state.setDeleteRequest}
+                                />
+                            );
+                        }
+
+                        const isFilterActive = Boolean(state.searchQuery.trim() || state.selectedTag);
+                        const isExpanded = isFilterActive || expandedGroupIds.has(row.groupId);
+                        const isPartialMatch = row.visibleMembers.length < row.allMembers.length;
+                        const isRenaming = renamingGroupId === row.groupId;
+
+                        const toggleExpand = () => {
+                            setExpandedGroupIds((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(row.groupId)) {
+                                    next.delete(row.groupId);
+                                } else {
+                                    next.add(row.groupId);
+                                }
+                                return next;
+                            });
+                        };
+
+                        return (
+                            <div
+                                key={`group-${row.groupId}`}
+                                data-testid={`contact-group-${row.groupId}`}
+                                className="rounded-2xl border border-theme-subtle bg-white shadow-sm overflow-hidden flex flex-col"
+                            >
+                                <div className="p-4 flex items-center gap-3 bg-theme-primary/5 border-b border-theme-subtle/60">
+                                    <button
+                                        type="button"
+                                        data-testid={`contact-group-toggle-${row.groupId}`}
+                                        aria-expanded={isExpanded}
+                                        onClick={toggleExpand}
+                                        className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                                    >
+                                        {isExpanded ? (
+                                            <ChevronDown size={16} className="shrink-0 text-theme-light" />
+                                        ) : (
+                                            <ChevronRight size={16} className="shrink-0 text-theme-light" />
+                                        )}
+                                        <UserAvatar
+                                            size={36}
+                                            rounded="xl"
+                                            pictureUrl={row.allMembers.find((m) => m.profile.pictureUrl)?.profile.pictureUrl}
+                                            name={row.groupName}
+                                        />
+                                        <div className="min-w-0 flex-1">
+                                            <p className="font-black text-sm text-theme-primary truncate">
+                                                {row.groupName}
+                                            </p>
+                                            <p className="text-[11px] font-bold text-theme-light">
+                                                {isPartialMatch
+                                                    ? t('contacts.groupPartialMatchCount', {
+                                                          visible: row.visibleMembers.length,
+                                                          total: row.allMembers.length,
+                                                          defaultValue: `${row.visibleMembers.length} von ${row.allMembers.length} Konten`,
+                                                      })
+                                                    : t('contacts.groupAccountCount', {
+                                                          count: row.allMembers.length,
+                                                          defaultValue: `${row.allMembers.length} Konten`,
+                                                      })}
+                                            </p>
+                                        </div>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        data-testid={`contact-group-rename-${row.groupId}`}
+                                        title={t('contacts.groupRenameBtn', 'Gruppennamen ändern')}
+                                        aria-label={t('contacts.groupRenameBtn', 'Gruppennamen ändern')}
+                                        onClick={() => {
+                                            setRenamingGroupId(row.groupId);
+                                            setRenamingGroupName(row.groupName);
+                                        }}
+                                        className="p-1.5 rounded-lg text-theme-light hover:text-theme-primary hover:bg-white transition-colors cursor-pointer shrink-0"
+                                    >
+                                        <Edit3 size={14} />
+                                    </button>
+                                </div>
+
+                                {isRenaming && (
+                                    <form
+                                        className="p-3 bg-white border-b border-theme-subtle/60 flex items-center gap-2"
+                                        onSubmit={(e) => {
+                                            e.preventDefault();
+                                            void state
+                                                .handleRenameGroup(row.groupId, renamingGroupName)
+                                                .then((ok) => {
+                                                    if (ok) setRenamingGroupId(null);
+                                                });
+                                        }}
+                                    >
+                                        <input
+                                            type="text"
+                                            data-testid={`contact-group-rename-input-${row.groupId}`}
+                                            value={renamingGroupName}
+                                            onChange={(e) => setRenamingGroupName(e.target.value)}
+                                            className="flex-1 min-w-0 bg-white border border-theme-subtle rounded-lg px-2.5 py-1.5 text-xs text-theme-secondary focus:outline-none focus:ring-2 focus:ring-theme-primary/20"
+                                            maxLength={64}
+                                            autoFocus
+                                        />
+                                        <Button type="submit" size="sm" data-testid={`contact-group-rename-save-${row.groupId}`}>
+                                            {t('common.save', 'Speichern')}
+                                        </Button>
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="sm"
+                                            onClick={() => setRenamingGroupId(null)}
+                                        >
+                                            {t('common.cancel', 'Abbrechen')}
+                                        </Button>
+                                    </form>
+                                )}
+
+                                {isExpanded && (
+                                    <div className="divide-y divide-theme-subtle/50">
+                                        {row.visibleMembers.map((member) => {
+                                            const suffix = resolveContactAccountSuffix(
+                                                member,
+                                                row.allMembers,
+                                                row.groupName,
+                                            );
+                                            const trustBadge =
+                                                member.trustLevel !== null && member.trustLevel !== undefined
+                                                    ? TRUST_BADGE_STYLES[member.trustLevel]
+                                                    : undefined;
+                                            const canMessage = hasContactPostSync(member);
+                                            return (
+                                                <div
+                                                    key={member.did}
+                                                    data-testid={`contact-group-member-${member.did}`}
+                                                    className="p-3 flex items-center justify-between gap-2 hover:bg-theme-subtle/15 transition-colors"
+                                                >
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => state.openViewContactDialog(member)}
+                                                        className="min-w-0 flex-1 text-left cursor-pointer"
+                                                    >
+                                                        <p className="text-sm font-bold text-theme-secondary truncate">
+                                                            {suffix}
+                                                        </p>
+                                                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                                            {trustBadge && (
+                                                                <span
+                                                                    className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider border ${trustBadge.style}`}
+                                                                >
+                                                                    {t(trustBadge.key)}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    </button>
+                                                    <div className="flex items-center gap-1 shrink-0">
+                                                        {state.navigation && (
+                                                            <button
+                                                                type="button"
+                                                                title={t('contacts.payContact')}
+                                                                aria-label={t('contacts.payContact')}
+                                                                onClick={() =>
+                                                                    state.navigation!.navigate({
+                                                                        view: 'send_vouchers',
+                                                                        initialRecipientId: member.did,
+                                                                    })
+                                                                }
+                                                                className="p-1.5 rounded-lg text-theme-light hover:text-theme-primary hover:bg-theme-primary/10 transition-colors cursor-pointer"
+                                                            >
+                                                                <Banknote size={15} />
+                                                            </button>
+                                                        )}
+                                                        {canMessage && (
+                                                            <button
+                                                                type="button"
+                                                                title={t('messages.writeMessageBtn', 'Nachricht senden')}
+                                                                aria-label={t('messages.writeMessageBtn', 'Nachricht senden')}
+                                                                onClick={() => void handleMessageContact(member)}
+                                                                className="p-1.5 rounded-lg text-theme-light hover:text-theme-primary hover:bg-theme-primary/10 transition-colors cursor-pointer"
+                                                            >
+                                                                <MessageSquare size={15} />
+                                                            </button>
+                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            data-testid={`contact-group-unlink-${member.did}`}
+                                                            title={t('contacts.unlinkActionBtn', 'Lösen')}
+                                                            aria-label={t('contacts.unlinkActionBtn', 'Lösen')}
+                                                            onClick={() => {
+                                                                unlinkReturnToViewRef.current = false;
+                                                                setUnlinkRequest(member);
+                                                            }}
+                                                            className="p-1.5 rounded-lg text-theme-light hover:text-amber-700 hover:bg-amber-50 transition-colors cursor-pointer"
+                                                        >
+                                                            <Unlink size={14} />
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })}
                 </div>
             )}
         </>
@@ -481,6 +697,25 @@ const AddressBook: React.FC<AddressBookProps> = ({
                         : undefined
                 }
                 onOpenCard={state.navigation ? state.handleOpenContactCard : undefined}
+                allContacts={state.contacts}
+                onSelectContact={state.openViewContactDialog}
+                onGroupContact={(c) => {
+                    state.closeViewContactDialog();
+                    setGroupingContact(c);
+                }}
+                onUnlinkContact={(c) => {
+                    unlinkReturnToViewRef.current = true;
+                    state.closeViewContactDialog();
+                    setUnlinkRequest(c);
+                }}
+            />
+
+            <ContactGroupModal
+                isOpen={Boolean(groupingContact)}
+                sourceContact={groupingContact}
+                allContacts={state.contacts}
+                onClose={() => setGroupingContact(null)}
+                onConfirm={state.handleLinkContacts}
             />
 
             <ContactDialog
@@ -501,14 +736,11 @@ const AddressBook: React.FC<AddressBookProps> = ({
                     isOpen={Boolean(composeContact)}
                     onClose={() => setComposeContact(null)}
                     recipientDid={composeContact.did}
-                    recipientName={
-                        [composeContact.profile?.firstName, composeContact.profile?.lastName]
-                            .filter(Boolean)
-                            .join(' ')
-                            .trim() ||
-                        composeContact.profile?.organization ||
-                        composeContact.did
-                    }
+                    recipientName={formatGroupedContactName(
+                        composeContact,
+                        state.contacts,
+                        composeContact.did,
+                    )}
                     recipientSyncs={getEligibleContactPostSyncs(composeContact.syncs)}
                     context={{ kind: 'direct' }}
                     hasReachableSync={hasContactPostSync(composeContact)}
@@ -518,6 +750,49 @@ const AddressBook: React.FC<AddressBookProps> = ({
                     }}
                 />
             )}
+
+            <ConfirmationModal
+                isOpen={Boolean(unlinkRequest)}
+                title={t('contacts.unlinkConfirmTitle', 'Konto aus Gruppe lösen?')}
+                description={(() => {
+                    if (!unlinkRequest) return '';
+                    const name = formatGroupedContactName(
+                        unlinkRequest,
+                        state.contacts,
+                        unlinkRequest.did,
+                    );
+                    const memberCount = unlinkRequest.groupId
+                        ? getContactGroupMembers(state.contacts, unlinkRequest.groupId).length
+                        : 0;
+                    if (memberCount === 2) {
+                        return t('contacts.unlinkConfirmDissolveDesc', {
+                            name,
+                            defaultValue: `„${name}“ wird wieder als eigener Eintrag angezeigt. Da nur 2 Konten in dieser Gruppe sind, wird die Gruppe dabei aufgelöst. Vertrauen, Verlauf und Etiketten bleiben erhalten.`,
+                        });
+                    }
+                    return t('contacts.unlinkConfirmDesc', {
+                        name,
+                        defaultValue: `„${name}“ wird wieder als eigener Eintrag angezeigt. Vertrauen, Verlauf und Etikett bleiben erhalten.`,
+                    });
+                })()}
+                confirmText={t('contacts.unlinkActionBtn', 'Lösen')}
+                confirmVariant="primary"
+                onConfirm={() => {
+                    if (!unlinkRequest) return;
+                    const did = unlinkRequest.did;
+                    unlinkReturnToViewRef.current = false;
+                    setUnlinkRequest(null);
+                    void state.handleUnlinkContact(did);
+                }}
+                onCancel={() => {
+                    const returnContact = unlinkReturnToViewRef.current ? unlinkRequest : null;
+                    unlinkReturnToViewRef.current = false;
+                    setUnlinkRequest(null);
+                    if (returnContact) {
+                        state.openViewContactDialog(returnContact);
+                    }
+                }}
+            />
 
             <ConfirmationModal
                 isOpen={!!state.deleteRequest}

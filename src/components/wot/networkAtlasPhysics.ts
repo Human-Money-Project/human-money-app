@@ -373,6 +373,7 @@ export interface AtlasLabelInput {
     rawLabel: string;
     fontSize: number;
     isPriority: boolean;
+    isCardOnly?: boolean;
 }
 
 export interface AtlasLabelObstacle {
@@ -390,6 +391,7 @@ export interface PositionedAtlasLabel {
     textAnchor: AtlasLabelAnchor;
     fontSize: number;
     isPriority: boolean;
+    isCardOnly?: boolean;
 }
 
 interface LabelBox {
@@ -399,34 +401,52 @@ interface LabelBox {
     bottom: number;
 }
 
+function truncateCodePoints(text: string, maxChars: number): string {
+    const chars = Array.from(text);
+    if (chars.length <= maxChars) return text;
+    return `${chars.slice(0, maxChars - 1).join('').trimEnd()}…`;
+}
+
+function abbreviateFirstAndInitial(label: string, maxAbbrevChars = 13, maxSingleChars = 11): string {
+    const parts = label.split(/\s+/);
+    if (parts.length >= 2) {
+        const initial = Array.from(parts[1])[0] ?? '';
+        const abbreviated = `${parts[0]} ${initial}.`;
+        if (Array.from(abbreviated).length <= maxAbbrevChars) return abbreviated;
+    }
+    return truncateCodePoints(label, maxSingleChars);
+}
+
 /**
- * Gently shortens passive ring-1 labels when outer rings are visible and zoom is low.
- * Active, path, mutual, ring-1-only, and zoomed-in labels always show the full name.
+ * Calm 3-tier semantic label formatting:
+ * - Active, path, mutual, and ring-1-only labels always show the full name.
+ * - Passive ring-1 labels gently shorten to "First L." while outer rings are shown at low zoom.
+ * - Passive hop-2+ labels step from first word (medium zoom/density) -> "First L." -> full name.
  */
 export function formatAtlasLabel(
     rawLabel: string,
-    options: { isPriority: boolean; distance: number; zoom: number; maxDepth: number },
+    options: { isPriority: boolean; distance: number; zoom: number; maxDepth: number; totalNodes?: number },
 ): string {
     const label = rawLabel.trim();
     if (!label) return rawLabel;
-    if (
-        options.isPriority ||
-        options.distance !== 1 ||
-        options.maxDepth <= 1 ||
-        options.zoom >= 1.55
-    ) {
+    if (options.isPriority || options.maxDepth <= 1) {
         return label;
     }
 
-    const maxChars = 11;
-    if (label.length <= maxChars) return label;
-
-    const parts = label.split(/\s+/);
-    if (parts.length >= 2) {
-        const abbreviated = `${parts[0]} ${parts[1].charAt(0)}.`;
-        if (abbreviated.length <= 13) return abbreviated;
+    if (options.distance === 1) {
+        if (options.zoom >= 1.55) return label;
+        const maxChars = 11;
+        if (Array.from(label).length <= maxChars) return label;
+        return abbreviateFirstAndInitial(label, 13, maxChars);
     }
-    return `${label.slice(0, maxChars - 1).trimEnd()}…`;
+
+    const total = options.totalNodes ?? 0;
+    if (options.zoom >= 2.4) return label;
+    if (options.zoom >= 1.8 || (total > 0 && total <= 24)) {
+        return abbreviateFirstAndInitial(label, 13, 11);
+    }
+    const firstWord = label.split(/\s+/)[0] ?? label;
+    return truncateCodePoints(firstWord, 8);
 }
 
 function estimateLabelWidth(text: string, fontSize: number): number {
@@ -467,7 +487,7 @@ function rectCircleOverlapCost(box: LabelBox, obs: AtlasLabelObstacle, pad: numb
 export function layoutAtlasLabels(
     inputs: AtlasLabelInput[],
     obstacles: AtlasLabelObstacle[],
-    options: { maxDepth: number; zoom: number },
+    options: { maxDepth: number; zoom: number; totalNodes?: number },
 ): PositionedAtlasLabel[] {
     if (inputs.length === 0) return [];
 
@@ -489,6 +509,7 @@ export function layoutAtlasLabels(
             distance: input.distance,
             zoom: options.zoom,
             maxDepth: options.maxDepth,
+            totalNodes: options.totalNodes,
         });
         const w = estimateLabelWidth(text, input.fontSize);
         const h = input.fontSize * 1.25;
@@ -628,10 +649,34 @@ export function layoutAtlasLabels(
         }
     }
 
-    // Draw priority labels last so they always sit cleanly on top
-    working.sort((a, b) => Number(a.input.isPriority) - Number(b.input.isPriority));
+    // Draw priority labels last so they always sit cleanly on top.
+    // Passive hop-2+ labels are skipped if they still collide with another kept label or dot.
+    working.sort((a, b) => {
+        const rankA = a.input.isPriority ? 2 : a.input.distance === 1 ? 1 : 0;
+        const rankB = b.input.isPriority ? 2 : b.input.distance === 1 ? 1 : 0;
+        return rankB - rankA || a.input.idx - b.input.idx;
+    });
 
-    return working.map((item) => ({
+    const kept: WorkingLabel[] = [];
+    const keptBoxes: LabelBox[] = [];
+    for (const item of working) {
+        const isPassiveOuter = !item.input.isPriority && item.input.distance >= 2;
+        const box = boxForLabel(item.x, item.y, item.w, item.h, item.textAnchor);
+        if (isPassiveOuter) {
+            const hitsLabel = keptBoxes.some((other) => boxesOverlapArea(box, other) > 0);
+            const hitsDot = obstacles.some(
+                (obs) => obs.idx !== item.input.idx && rectCircleOverlapCost(box, obs, 2) > 0,
+            );
+            if (hitsLabel || hitsDot) continue;
+        }
+        kept.push(item);
+        keptBoxes.push(box);
+    }
+
+    // Reverse back so priority labels render last (on top)
+    kept.reverse();
+
+    return kept.map((item) => ({
         idx: item.input.idx,
         x: item.x,
         y: item.y,
@@ -639,5 +684,6 @@ export function layoutAtlasLabels(
         textAnchor: item.textAnchor,
         fontSize: item.input.fontSize,
         isPriority: item.input.isPriority,
+        isCardOnly: item.input.isCardOnly,
     }));
 }

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { ChevronRight, Maximize2, Minimize2, Minus, Plus, RotateCcw, Search, X } from 'lucide-react';
 import { wotService } from '../../services/wotService';
 import type {
+    WotNameSource,
     WotNetworkEdgeDto,
     WotNetworkGraphDto,
     WotNodeDetailsDto,
@@ -46,13 +47,42 @@ function edgeKey(a: number, b: number): string {
     return a < b ? `${a}-${b}` : `${b}-${a}`;
 }
 
+function hasResolvedName(node: {
+    isKnownContact: boolean;
+    displayName?: string | null;
+    nameSource?: WotNameSource | null;
+}): boolean {
+    return Boolean(node.displayName && (node.isKnownContact || node.nameSource === 'card'));
+}
+
+function isCardOnlyName(node: {
+    isKnownContact: boolean;
+    displayName?: string | null;
+    nameSource?: WotNameSource | null;
+}): boolean {
+    return Boolean(node.displayName && !node.isKnownContact && node.nameSource === 'card');
+}
+
 function displayLabel(
-    node: { isKnownContact: boolean; displayName?: string | null; shortId: string; distance?: number },
+    node: {
+        isKnownContact: boolean;
+        displayName?: string | null;
+        shortId: string;
+        distance?: number;
+        nameSource?: WotNameSource | null;
+    },
     selfLabel: string,
 ): string {
     if (node.distance === 0 || node.shortId === 'self') return selfLabel;
-    if (node.isKnownContact && node.displayName) return node.displayName;
+    if (hasResolvedName(node) && node.displayName) return node.displayName;
     return node.shortId;
+}
+
+function avatarInitial(text: string): string {
+    const trimmed = text.trim();
+    if (!trimmed) return '?';
+    const first = Array.from(trimmed)[0] ?? '?';
+    return first.toLocaleUpperCase();
 }
 
 function nodeRadiusFor(distance: number, total: number): number {
@@ -298,9 +328,13 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
                 const onPath = highlightSets.pathNodeIdx.has(n.idx);
                 const isMutual = highlightSets.mutualNodeIdx.has(n.idx);
                 const isTarget = n.idx === targetIdx;
-                const shouldLabel = isCanvasMode
-                    ? n.distance === 1 || onPath || isMutual || isTarget
-                    : n.distance === 1 || onPath || isMutual || isTarget || total <= 24;
+                const cardOnly = isCardOnlyName(n);
+                const hasName = hasResolvedName(n);
+                const allowPassiveOuter =
+                    n.distance >= 2 &&
+                    ((!isCanvasMode && total <= 24) || (hasName && (total <= 60 || zoom >= 1.25)));
+                const shouldLabel =
+                    n.distance === 1 || onPath || isMutual || isTarget || allowPassiveOuter;
                 if (!shouldLabel) continue;
 
                 labelInputs.push({
@@ -313,10 +347,11 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
                     rawLabel: displayLabel(n, selfLabel),
                     fontSize: n.distance === 1 ? (isCanvasMode ? 11 : 11.5) : 9.5,
                     isPriority: isTarget || onPath || isMutual,
+                    isCardOnly: cardOnly,
                 });
             }
 
-            return layoutAtlasLabels(labelInputs, obstacles, { maxDepth, zoom });
+            return layoutAtlasLabels(labelInputs, obstacles, { maxDepth, zoom, totalNodes: total });
         },
         [details, highlightSets, maxDepth, selfLabel, zoom],
     );
@@ -494,15 +529,18 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
             ctx.globalAlpha = dimmed ? ATLAS_DIM_OPACITY : 1;
             ctx.textAlign = lbl.textAnchor === 'middle' ? 'center' : lbl.textAnchor === 'start' ? 'left' : 'right';
             ctx.textBaseline = 'middle';
-            ctx.font =
-                lbl.isPriority || node?.distance === 1
-                    ? `${lbl.isPriority ? '700' : '600'} ${lbl.fontSize}px ui-sans-serif, system-ui, sans-serif`
-                    : '500 9.5px ui-monospace, monospace';
+            const useSansFont =
+                lbl.isPriority ||
+                node?.distance === 1 ||
+                (node ? hasResolvedName(node) : false);
+            ctx.font = useSansFont
+                ? `${lbl.isPriority ? '700' : node?.distance === 1 ? '600' : '500'} ${lbl.fontSize}px ui-sans-serif, system-ui, sans-serif`
+                : `500 ${lbl.fontSize}px ui-monospace, monospace`;
             ctx.lineWidth = 3.2;
             ctx.lineJoin = 'round';
             ctx.strokeStyle = 'rgba(252,251,248,0.94)';
             ctx.strokeText(lbl.text, lbl.x, lbl.y);
-            ctx.fillStyle = '#1e293b';
+            ctx.fillStyle = lbl.isCardOnly ? '#64748b' : '#1e293b';
             ctx.fillText(lbl.text, lbl.x, lbl.y);
         }
 
@@ -1026,10 +1064,12 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
                                                     {displayLabel(m, selfLabel)}
                                                 </span>
                                             </span>
-                                            <span className="text-[11px] text-theme-light">
+                                            <span className="text-[11px] text-theme-light shrink-0">
                                                 {m.distance === 1
                                                     ? trustLabel(m.trustLevel)
-                                                    : t('wotAtlas.ringLabel', { depth: m.distance, defaultValue: `Ebene ${m.distance}` })}
+                                                    : isCardOnlyName(m)
+                                                      ? `${t('wotAtlas.ringLabel', { depth: m.distance, defaultValue: `Ebene ${m.distance}` })} · ${t('wotAtlas.fromCard', 'Visitenkarte')}`
+                                                      : t('wotAtlas.ringLabel', { depth: m.distance, defaultValue: `Ebene ${m.distance}` })}
                                             </span>
                                         </button>
                                     ))
@@ -1354,7 +1394,7 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
                                                             textAnchor={lbl.textAnchor}
                                                             fontSize={lbl.fontSize}
                                                             fontWeight={lbl.isPriority ? 700 : node?.distance === 1 ? 600 : 500}
-                                                            fill="#1e293b"
+                                                            fill={lbl.isCardOnly ? '#64748b' : '#1e293b'}
                                                             paintOrder="stroke"
                                                             stroke="rgba(252,251,248,0.94)"
                                                             strokeWidth={3.5}
@@ -1443,6 +1483,8 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
                                                 count: details.distance,
                                                 defaultValue: `${details.distance} Schritt(e)`,
                                             })}
+                                            {isCardOnlyName(details) &&
+                                                ` · ${t('wotAtlas.fromCard', 'Visitenkarte')}`}
                                             {mutualCount > 0 &&
                                                 ` · ${t('wotAtlas.mutualShort', {
                                                     count: mutualCount,
@@ -1552,21 +1594,31 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
                                         className="w-10 h-10 rounded-full text-white font-bold text-sm flex items-center justify-center shrink-0"
                                         style={{ backgroundColor: nodeColorFor(details.distance, details.trustLevel) }}
                                     >
-                                        {details.isKnownContact && details.displayName
-                                            ? details.displayName.charAt(0).toUpperCase()
+                                        {hasResolvedName(details) && details.displayName
+                                            ? avatarInitial(details.displayName)
                                             : details.shortId}
                                     </span>
                                     <div className="min-w-0">
                                         <h2 className="text-sm font-bold text-theme-primary truncate">
                                             {displayLabel(details, selfLabel)}
                                         </h2>
-                                        <p className="text-xs text-theme-light">
-                                            {details.distance === 1
-                                                ? trustLabel(details.trustLevel)
-                                                : t('wotAtlas.ringLabel', {
-                                                      depth: details.distance,
-                                                      defaultValue: `Ebene ${details.distance}`,
-                                                  })}
+                                        <p className="text-xs text-theme-light flex items-center gap-1 min-w-0">
+                                            <span className="truncate">
+                                                {details.distance === 1
+                                                    ? trustLabel(details.trustLevel)
+                                                    : t('wotAtlas.ringLabel', {
+                                                          depth: details.distance,
+                                                          defaultValue: `Ebene ${details.distance}`,
+                                                      })}
+                                                {isCardOnlyName(details) &&
+                                                    ` · ${t('wotAtlas.fromCard', 'Visitenkarte')}`}
+                                            </span>
+                                            <span
+                                                data-testid="atlas-detail-short-id"
+                                                className="font-mono text-[11px] shrink-0"
+                                            >
+                                                · {details.shortId}
+                                            </span>
                                         </p>
                                     </div>
                                 </div>
@@ -1601,6 +1653,11 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
                                                 </div>
                                                 <div className="text-[11px] text-emerald-700">
                                                     {trustLabel(step.edgeLevel)}
+                                                    {isCardOnlyName(step) && (
+                                                        <span className="text-theme-light">
+                                                            {` · ${t('wotAtlas.fromCard', 'Visitenkarte')} · ${step.shortId}`}
+                                                        </span>
+                                                    )}
                                                 </div>
                                             </div>
                                         </div>
@@ -1646,7 +1703,7 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
                                                                 TRUST_LEVEL_COLORS[m.ownLevel] ?? TRUST_LEVEL_COLORS[1],
                                                         }}
                                                     >
-                                                        {m.displayName.charAt(0).toUpperCase()}
+                                                        {avatarInitial(m.displayName)}
                                                     </span>
                                                     <span className="min-w-0">
                                                         <span className="block text-xs font-semibold text-theme-primary truncate">
@@ -1656,6 +1713,8 @@ export const NetworkAtlasView: React.FC<NetworkAtlasViewProps> = ({
                                                             {m.onShortestPath
                                                                 ? t('wotAtlas.onShortestPath', 'Teil des kürzesten Pfads')
                                                                 : trustLabel(m.ownLevel)}
+                                                            {m.nameSource === 'card' &&
+                                                                ` · ${t('wotAtlas.fromCard', 'Visitenkarte')} · ${m.shortId}`}
                                                         </span>
                                                     </span>
                                                 </span>

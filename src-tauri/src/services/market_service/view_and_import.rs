@@ -385,6 +385,10 @@ pub fn get_market_view_impl(
     })
 }
 
+pub(crate) fn is_usable_contact_card(sc: &humoco_market::StoredCard, now: u64) -> bool {
+    !sc.card.disclosures.is_empty() && sc.card.payload.valid_until > now
+}
+
 pub fn get_known_card_names_impl(
     password: Option<String>,
     state: &AppState,
@@ -398,7 +402,7 @@ pub fn get_known_card_names_impl(
         .map_err(FrontendError::from)?;
     let mut summaries = Vec::with_capacity(store.cards.len());
     for sc in store.cards.values() {
-        if sc.card.disclosures.is_empty() || sc.card.payload.valid_until <= now {
+        if !is_usable_contact_card(sc, now) {
             continue;
         }
         let prof = humoco_market::extract_public_profile(&sc.card);

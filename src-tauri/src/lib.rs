@@ -871,6 +871,9 @@ pub fn run() {
             get_contacts,
             save_contact,
             delete_contact,
+            link_contacts_to_group,
+            unlink_contact_from_group,
+            rename_contact_group,
             get_my_quick_contact,
             encode_text_qr_svg,
             // Local LAN Peer Exchange

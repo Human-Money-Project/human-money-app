@@ -11,15 +11,23 @@ import {
     Clock,
     Edit3,
     IdCard,
+    Link2,
     MessageSquare,
     Server,
     Share2,
     ShieldCheck,
     Tag,
     Trash2,
+    Unlink,
     UserCheck,
 } from 'lucide-react';
 import type { Contact, FrontendKnownCardSummary } from '../../types';
+import {
+    formatGroupedContactName,
+    getContactGroupMembers,
+    getGroupDisplayName,
+    resolveContactAccountSuffix,
+} from '../../utils/contactGrouping';
 import type { ResolvedCreatorBalance } from '../../hooks/useCreatorBalances';
 import { useOptionalNavigation } from '../../context/NavigationContext';
 import { wotService } from '../../services/wotService';
@@ -52,6 +60,10 @@ export interface ContactViewDialogProps {
     onMessageContact?: (contact: Contact) => void;
     onPayContact?: (contact: Contact) => void;
     onOpenCard?: (did: string) => void;
+    allContacts?: readonly Contact[];
+    onSelectContact?: (contact: Contact) => void;
+    onGroupContact?: (contact: Contact) => void;
+    onUnlinkContact?: (contact: Contact) => void;
 }
 
 function buildPublicContactShareUri(contact: Contact): string {
@@ -96,6 +108,10 @@ export const ContactViewDialog: React.FC<ContactViewDialogProps> = ({
     onMessageContact,
     onPayContact,
     onOpenCard,
+    allContacts,
+    onSelectContact,
+    onGroupContact,
+    onUnlinkContact,
 }) => {
     const { t } = useTranslation();
     const [shareCopied, setShareCopied] = useState(false);
@@ -141,12 +157,19 @@ export const ContactViewDialog: React.FC<ContactViewDialogProps> = ({
         }, 2500);
     };
 
-    const displayName =
-        contact.profile.firstName || contact.profile.lastName
-            ? `${contact.profile.firstName || ''} ${contact.profile.lastName || ''}`.trim()
-            : contact.profile.organization ||
-              contact.profile.community ||
-              t('contacts.unnamedIdentity');
+    const groupMembers =
+        allContacts && contact.groupId
+            ? getContactGroupMembers(allContacts, contact.groupId)
+            : [];
+    const isGrouped = groupMembers.length >= 2;
+    const groupDisplayName = isGrouped ? getGroupDisplayName(groupMembers) : '';
+    const displayName = isGrouped && allContacts
+        ? formatGroupedContactName(contact, allContacts, t('contacts.unnamedIdentity'))
+        : contact.profile.firstName || contact.profile.lastName
+          ? `${contact.profile.firstName || ''} ${contact.profile.lastName || ''}`.trim()
+          : contact.profile.organization ||
+            contact.profile.community ||
+            t('contacts.unnamedIdentity');
     const orgLine =
         contact.profile.firstName || contact.profile.lastName
             ? contact.profile.organization || contact.profile.community
@@ -268,6 +291,32 @@ export const ContactViewDialog: React.FC<ContactViewDialogProps> = ({
                                 {shareCopied ? t('common.copied') : t('contacts.shareContactBtn')}
                             </span>
                         </Button>
+                        {onGroupContact && (
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                data-testid="contact-view-group-button"
+                                onClick={() => onGroupContact(contact)}
+                                className="gap-1.5 text-xs"
+                            >
+                                <Link2 size={14} />
+                                <span>{t('contacts.groupActionBtn', 'Gruppieren')}</span>
+                            </Button>
+                        )}
+                        {isGrouped && onUnlinkContact && (
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                data-testid="contact-view-unlink-button"
+                                onClick={() => onUnlinkContact(contact)}
+                                className="gap-1.5 text-xs"
+                            >
+                                <Unlink size={14} />
+                                <span>{t('contacts.unlinkActionBtn', 'Lösen')}</span>
+                            </Button>
+                        )}
                         {knownCard && onOpenCard && (
                             <Button
                                 type="button"
@@ -304,6 +353,42 @@ export const ContactViewDialog: React.FC<ContactViewDialogProps> = ({
             }
         >
             <div data-testid="contact-view-dialog" className="space-y-3.5 py-1">
+                {isGrouped && (
+                    <div
+                        data-testid="contact-view-group-switcher"
+                        className="flex flex-wrap items-center gap-1.5 p-2 rounded-xl bg-theme-primary/5 border border-theme-primary/15"
+                    >
+                        <span className="text-[10px] font-black uppercase tracking-wider text-theme-light mr-1">
+                            {t('contacts.groupAccountsSwitcherLabel', 'Konten')}:
+                        </span>
+                        {groupMembers.map((member) => {
+                            const active = member.did === contact.did;
+                            const suffix = resolveContactAccountSuffix(
+                                member,
+                                groupMembers,
+                                groupDisplayName,
+                            );
+                            return (
+                                <button
+                                    key={member.did}
+                                    type="button"
+                                    data-testid={`contact-view-switch-${member.did}`}
+                                    aria-pressed={active}
+                                    onClick={() => {
+                                        if (!active) onSelectContact?.(member);
+                                    }}
+                                    className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                                        active
+                                            ? 'bg-theme-primary text-white border-theme-primary'
+                                            : 'bg-white text-theme-secondary border-theme-subtle hover:border-theme-primary/40'
+                                    }`}
+                                >
+                                    {suffix}
+                                </button>
+                            );
+                        })}
+                    </div>
+                )}
                 <div className="flex flex-wrap items-center gap-1.5">
                     {trustBadge ? (
                         canOpenAtlas ? (

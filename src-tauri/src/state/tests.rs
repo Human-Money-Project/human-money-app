@@ -76,6 +76,9 @@ fn test_save_contact_authoritative_syncs_deletion() {
         peer_list_updated_at: None,
         is_mutual_contact: false,
         syncs: vec![sync1.clone(), sync2.clone()],
+        group_id: None,
+        account_label: None,
+        group_name: None,
     };
 
     state
@@ -102,7 +105,10 @@ fn test_save_contact_authoritative_syncs_deletion() {
         has_peer_list: false,
         peer_list_updated_at: None,
         is_mutual_contact: false,
-        syncs: vec![sync1.clone()], // sync2 removed!
+        syncs: vec![sync1.clone()], // sync2 removed!,
+        group_id: None,
+        account_label: None,
+        group_name: None,
     };
 
     state
@@ -131,7 +137,10 @@ fn test_save_contact_authoritative_syncs_deletion() {
         has_peer_list: false,
         peer_list_updated_at: None,
         is_mutual_contact: false,
-        syncs: vec![], // All removed!
+        syncs: vec![], // All removed!,
+        group_id: None,
+        account_label: None,
+        group_name: None,
     };
 
     state
@@ -179,6 +188,9 @@ fn test_save_contact_allows_clearing_last_tag() {
         peer_list_updated_at: None,
         is_mutual_contact: false,
         syncs: vec![],
+        group_id: None,
+        account_label: None,
+        group_name: None,
     };
     state
         .save_contact(&mut service, with_tags, Some(password))
@@ -199,6 +211,9 @@ fn test_save_contact_allows_clearing_last_tag() {
         peer_list_updated_at: None,
         is_mutual_contact: false,
         syncs: vec![],
+        group_id: None,
+        account_label: None,
+        group_name: None,
     };
     state
         .save_contact(&mut service, cleared_tags, Some(password))
@@ -262,6 +277,9 @@ fn setup_alice_bob_contact_with_sync(
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![sync_desc],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         };
         state
             .save_contact(&mut service, contact, Some(password))
@@ -462,6 +480,9 @@ fn test_prune_orphaned_market_selected_syncs() {
         peer_list_updated_at: None,
         is_mutual_contact: false,
         syncs: vec![bob_sync.clone()],
+        group_id: None,
+        account_label: None,
+        group_name: None,
     };
     state
         .save_contact(&mut service, contact.clone(), Some(password))
@@ -659,6 +680,9 @@ fn test_apply_revocation_notice_to_address_book_grace_and_inplace_replace() {
                 status: "active".to_string(),
                 ..Default::default()
             }],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         },
     );
     contacts.insert(
@@ -700,10 +724,16 @@ fn test_apply_revocation_notice_to_address_book_grace_and_inplace_replace() {
                     ..Default::default()
                 },
             ],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         },
     );
 
-    let mut ab = crate::models::FrontendAddressBook { contacts };
+    let mut ab = crate::models::FrontendAddressBook {
+        contacts,
+        contact_groups: std::collections::HashMap::new(),
+    };
     let notice = crate::sync_client::SyncRevocationNotice {
         drop_pub: old_pub.clone(),
         write_url: "https://old.example.org/sync.php".to_string(),
@@ -841,6 +871,9 @@ fn test_record_contact_sync_health_preserves_deprecating_and_revoked() {
         peer_list_updated_at: None,
         is_mutual_contact: false,
         syncs: vec![dep_ep.clone(), rev_ep.clone()],
+        group_id: None,
+        account_label: None,
+        group_name: None,
     };
     state
         .save_contact(&mut service, contact, Some(password))
@@ -941,6 +974,9 @@ fn test_save_contact_rejects_own_active_profile() {
         peer_list_updated_at: None,
         is_mutual_contact: false,
         syncs: vec![],
+        group_id: None,
+        account_label: None,
+        group_name: None,
     };
     let self_err = state
         .save_contact(&mut service, self_contact, Some(password))
@@ -1482,6 +1518,9 @@ fn h1_save_contact_preserve_manual_card_keeps_card_on_trust_reset() {
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         };
         bob_state
             .save_contact_with_options(&mut s, trusted, Some(pw), true)
@@ -1502,6 +1541,9 @@ fn h1_save_contact_preserve_manual_card_keeps_card_on_trust_reset() {
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         };
         bob_state
             .save_contact_with_options(&mut s, reset, Some(pw), true)
@@ -1699,6 +1741,9 @@ fn s03_delete_contact_is_atomic_on_corrupt_wot_and_bumps_own_card_version() {
         peer_list_updated_at: None,
         is_mutual_contact: false,
         syncs: vec![],
+        group_id: None,
+        account_label: None,
+        group_name: None,
     };
     state
         .save_contact(&mut service, bob_contact, Some(pw))
@@ -1795,6 +1840,9 @@ fn s09_x4_stale_generation_caches_are_isolated_and_rejected() {
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         },
     );
     let wot_reg = humoco_wot::TrustRegister::new(
@@ -1930,6 +1978,9 @@ fn seed_initial_batch_commit(
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         },
     );
     let mut init_batch = super::ProfileBatchCommit::new();
@@ -2114,6 +2165,9 @@ fn s11_x3_save_contact_rejects_invalid_sync_descriptors_and_allows_unprobed_qr()
         peer_list_updated_at: None,
         is_mutual_contact: false,
         syncs,
+        group_id: None,
+        account_label: None,
+        group_name: None,
     };
 
     let valid_pub = crate::test_support::test_ed25519_pub_hex(0x41);
@@ -2272,6 +2326,9 @@ fn s11_x3_card_sync_update_sanitizes_bad_and_revoked_drops_without_aborting_vali
                 peer_list_updated_at: None,
                 is_mutual_contact: false,
                 syncs: vec![],
+                group_id: None,
+                account_label: None,
+                group_name: None,
             },
             Some(password),
         )
@@ -2637,6 +2694,9 @@ fn wave4_card_update_display_resolution_and_wot_bridge_from_card() {
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         },
     );
 
@@ -2845,6 +2905,9 @@ fn wave5_revocation_replacement_appends_to_third_sync_slot() {
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![s1, s2],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         },
     );
     let rev_notice = crate::sync_client::SyncRevocationNotice {
@@ -3406,6 +3469,9 @@ fn load_contacts_uses_memory_cache_and_stays_coherent_across_mutations() {
         peer_list_updated_at: None,
         is_mutual_contact: false,
         syncs: vec![],
+        group_id: None,
+        account_label: None,
+        group_name: None,
     };
     state.save_contact(&mut s, bob_contact, Some(pw)).unwrap();
     let after_save = state.load_contacts(&mut s, Some(pw)).unwrap();
@@ -3432,6 +3498,9 @@ fn apply_card_profile_to_contact_sets_and_clears_picture_url() {
         peer_list_updated_at: None,
         is_mutual_contact: false,
         syncs: vec![],
+        group_id: None,
+        account_label: None,
+        group_name: None,
     };
 
     let with_pic = human_money_core::models::profile::PublicProfile {
@@ -3933,6 +4002,9 @@ fn test_enrich_contact_with_card_and_clear_on_tombstone() {
         peer_list_updated_at: None,
         is_mutual_contact: false,
         syncs: vec![],
+        group_id: None,
+        account_label: None,
+        group_name: None,
     };
 
     // Missing picture_url is enriched from CardStore
@@ -4076,6 +4148,9 @@ fn test_load_contacts_and_cached_contacts_hydrate_avatar_from_card_store() {
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         },
     );
     super::save_store(&mut service, super::STORE_ADDRESS_BOOK, &book, Some(pw)).unwrap();
@@ -4117,6 +4192,9 @@ fn test_load_contacts_and_cached_contacts_hydrate_avatar_from_card_store() {
         peer_list_updated_at: None,
         is_mutual_contact: false,
         syncs: vec![],
+        group_id: None,
+        account_label: None,
+        group_name: None,
     };
     state
         .save_contact_with_companions(&mut service, bob_new, Some(pw), false, |_, _, _| Ok(()))
@@ -4353,6 +4431,9 @@ fn apply_revocation_notice_preserves_slot_id_only_on_same_drop_pub() {
                 status: "active".to_string(),
                 ..Default::default()
             }],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         },
     );
     let same_notice = crate::sync_client::SyncRevocationNotice {
@@ -4402,6 +4483,9 @@ fn apply_revocation_notice_preserves_slot_id_only_on_same_drop_pub() {
                 status: "active".to_string(),
                 ..Default::default()
             }],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         },
     );
     let diff_notice = crate::sync_client::SyncRevocationNotice {
@@ -4564,6 +4648,9 @@ fn enrich_contact_with_wot_sets_mutual_contact_only_when_self_did_is_disclosed()
         peer_list_updated_at: None,
         is_mutual_contact: stale_mutual,
         syncs: vec![],
+        group_id: None,
+        account_label: None,
+        group_name: None,
     };
 
     let mut bob_c = mk_contact(&bob, false);

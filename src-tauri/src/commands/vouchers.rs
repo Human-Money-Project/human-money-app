@@ -2038,6 +2038,9 @@ mod tests {
                         status: "active".into(),
                         ..Default::default()
                     }],
+                    group_id: None,
+                    account_label: None,
+                    group_name: None,
                 },
             );
             crate::state::save_store(&mut s, crate::state::STORE_ADDRESS_BOOK, &book, Some(pw))
@@ -3081,6 +3084,9 @@ mod tests {
                         status: "active".into(),
                         ..Default::default()
                     }],
+                    group_id: None,
+                    account_label: None,
+                    group_name: None,
                 },
             );
             crate::state::save_store(&mut s, crate::state::STORE_ADDRESS_BOOK, &book, Some(pw))
@@ -3421,6 +3427,9 @@ mod tests {
                         status: "active".into(),
                         ..Default::default()
                     }],
+                    group_id: None,
+                    account_label: None,
+                    group_name: None,
                 },
             );
             crate::state::save_store(&mut s, crate::state::STORE_ADDRESS_BOOK, &book, Some(pw))

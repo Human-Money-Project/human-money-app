@@ -89,6 +89,9 @@ fn save_test_contact(
         peer_list_updated_at: None,
         is_mutual_contact: false,
         syncs,
+        group_id: None,
+        account_label: None,
+        group_name: None,
     };
     state.save_contact(&mut s, contact, Some(password)).unwrap();
 }
@@ -3001,6 +3004,9 @@ async fn s10_f8_accept_wot_handshake_preserves_existing_contact_metadata() {
                     peer_list_updated_at: None,
                     is_mutual_contact: false,
                     syncs: vec![existing_sync.clone()],
+                    group_id: None,
+                    account_label: None,
+                    group_name: None,
                 },
                 Some(password),
             )

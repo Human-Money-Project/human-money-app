@@ -22,9 +22,9 @@ pub use contacts_repo::{
     merge_contact_syncs,
 };
 pub(crate) use contacts_repo::{
-    apply_contact_sync_health_batch, find_card_in_store, find_contact_in_book,
-    format_contact_display_name, format_public_profile_name, ingest_card_envelope_in_memory,
-    lookup_contact_name, resolve_display_name,
+    apply_contact_sync_health_batch, attach_group_names, find_card_in_store, find_contact_in_book,
+    format_contact_display_name, format_contact_display_name_in_book, format_public_profile_name,
+    ingest_card_envelope_in_memory, lookup_contact_name, resolve_display_name,
 };
 #[cfg(test)]
 pub(crate) use contacts_repo::{

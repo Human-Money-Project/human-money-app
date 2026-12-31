@@ -776,39 +776,79 @@ fn atlas_short_id(node_key: &str) -> String {
     format!("…{}", suffix)
 }
 
-fn contact_display_name(profile: &crate::models::FrontendUserProfile) -> Option<String> {
-    let first = profile.first_name.as_deref().unwrap_or("").trim();
-    let last = profile.last_name.as_deref().unwrap_or("").trim();
+fn format_person_or_org_name(
+    first_name: Option<&str>,
+    last_name: Option<&str>,
+    organization: Option<&str>,
+) -> Option<String> {
+    let first = first_name.unwrap_or("").trim();
+    let last = last_name.unwrap_or("").trim();
     let full = format!("{} {}", first, last).trim().to_string();
-    if !full.is_empty() {
+    if !full.is_empty() && !full.to_lowercase().starts_with("did:") {
         return Some(full);
     }
-    profile
-        .organization
-        .as_deref()
+    organization
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && !s.to_lowercase().starts_with("did:"))
         .map(str::to_string)
 }
 
-fn load_canonical_contact_names(
+fn contact_display_name(profile: &crate::models::FrontendUserProfile) -> Option<String> {
+    format_person_or_org_name(
+        profile.first_name.as_deref(),
+        profile.last_name.as_deref(),
+        profile.organization.as_deref(),
+    )
+}
+
+fn load_canonical_atlas_names(
     state: &AppState,
     service: &mut human_money_core::app_service::AppService,
-) -> std::collections::HashMap<String, String> {
+) -> std::collections::HashMap<String, (String, crate::models::FrontendWotNameSource)> {
     let mut map = std::collections::HashMap::new();
     let book_opt = state.cache_contacts().or_else(|| {
         crate::state::load_store_or_default(service, crate::state::STORE_ADDRESS_BOOK, None).ok()
     });
     if let Some(book) = book_opt {
-        for (raw_did, contact) in book.contacts {
-            let Some(name) = contact_display_name(&contact.profile) else {
+        for (raw_did, contact) in &book.contacts {
+            let Some(name) = crate::state::format_contact_display_name_in_book(&book, contact)
+                .or_else(|| contact_display_name(&contact.profile))
+            else {
                 continue;
             };
-            if let Ok(can) = crate::state::canonicalize_did(&raw_did) {
-                map.insert(can, name);
-            } else {
-                map.insert(raw_did, name);
+            let key = crate::state::canonicalize_did(raw_did).unwrap_or_else(|_| raw_did.clone());
+            map.insert(key, (name, crate::models::FrontendWotNameSource::Contact));
+        }
+    }
+
+    // Add valid contact card names only as a lower-priority fallback (never overriding
+    // saved address-book contacts and intentionally excluding region/community-only cards).
+    match state.load_card_store_or_cached(service, None) {
+        Ok(store) => {
+            let now = Utc::now().timestamp().max(0) as u64;
+            for sc in store.cards.values() {
+                if !crate::services::market_service::is_usable_contact_card(sc, now) {
+                    continue;
+                }
+                let prof = humoco_market::extract_public_profile(&sc.card);
+                let Some(name) = format_person_or_org_name(
+                    prof.first_name.as_deref(),
+                    prof.last_name.as_deref(),
+                    prof.organization.as_deref(),
+                ) else {
+                    continue;
+                };
+                let raw_did = sc.card.payload.did.clone();
+                let key = crate::state::canonicalize_did(&raw_did).unwrap_or(raw_did);
+                map.entry(key)
+                    .or_insert((name, crate::models::FrontendWotNameSource::Card));
             }
+        }
+        Err(err) => {
+            log::warn!(
+                "Atlas: could not load contact cards for hop labels: {}",
+                err
+            );
         }
     }
     map
@@ -838,7 +878,7 @@ pub fn get_wot_network_graph_impl(
     let reg = state
         .get_or_load_wot_register(&mut service, None)
         .map_err(FrontendError::from)?;
-    let contact_names = load_canonical_contact_names(state, &mut service);
+    let atlas_names = load_canonical_atlas_names(state, &mut service);
 
     let applied_max_depth = max_depth.clamp(1, reg.policy.max_eval_depth.max(3));
     let is_unlimited = unlimited.unwrap_or(false);
@@ -861,12 +901,15 @@ pub fn get_wot_network_graph_impl(
             let node_key = atlas_node_key(&reg.self_did, &n.did);
             let short_id = atlas_short_id(&node_key);
             let is_self = n.distance == 0;
-            let display_name = if is_self {
+            let resolved = if is_self {
                 None
             } else {
-                contact_names.get(&n.did).cloned()
+                atlas_names.get(&n.did)
             };
-            let is_known_contact = is_self || display_name.is_some();
+            let display_name = resolved.map(|(name, _)| name.clone());
+            let name_source = resolved.map(|(_, src)| *src);
+            let is_known_contact =
+                is_self || matches!(name_source, Some(crate::models::FrontendWotNameSource::Contact));
             let trust_level = if is_self {
                 3
             } else if n.distance == 1 {
@@ -882,6 +925,7 @@ pub fn get_wot_network_graph_impl(
                 short_id,
                 display_name,
                 is_known_contact,
+                name_source,
                 distance: n.distance,
                 trust_level,
             }
@@ -929,7 +973,7 @@ pub fn get_wot_node_details_impl(
     let Some(steps) = reg.shortest_path_to_did(&target_did, applied_max_depth) else {
         return Ok(None);
     };
-    let contact_names = load_canonical_contact_names(state, &mut service);
+    let atlas_names = load_canonical_atlas_names(state, &mut service);
 
     let mut path_keys = std::collections::HashSet::new();
     let path: Vec<crate::models::FrontendWotPathStepDto> = steps
@@ -939,13 +983,17 @@ pub fn get_wot_node_details_impl(
             let key = atlas_node_key(&reg.self_did, &step.did);
             path_keys.insert(key.clone());
             let short_id = atlas_short_id(&key);
-            let display_name = contact_names.get(&step.did).cloned();
-            let is_known_contact = display_name.is_some();
+            let resolved = atlas_names.get(&step.did);
+            let display_name = resolved.map(|(name, _)| name.clone());
+            let name_source = resolved.map(|(_, src)| *src);
+            let is_known_contact =
+                matches!(name_source, Some(crate::models::FrontendWotNameSource::Contact));
             crate::models::FrontendWotPathStepDto {
                 node_key: key,
                 short_id,
                 display_name,
                 is_known_contact,
+                name_source,
                 distance: (idx + 1) as u8,
                 edge_level: step.level,
             }
@@ -955,8 +1003,11 @@ pub fn get_wot_node_details_impl(
     let distance = path.len() as u8;
     let target_key = atlas_node_key(&reg.self_did, &target_did);
     let target_short_id = atlas_short_id(&target_key);
-    let target_display_name = contact_names.get(&target_did).cloned();
-    let target_known = target_display_name.is_some();
+    let target_resolved = atlas_names.get(&target_did);
+    let target_display_name = target_resolved.map(|(name, _)| name.clone());
+    let target_name_source = target_resolved.map(|(_, src)| *src);
+    let target_known =
+        matches!(target_name_source, Some(crate::models::FrontendWotNameSource::Contact));
     let trust_level = if distance == 1 {
         reg.own_contacts
             .get(&target_did)
@@ -972,15 +1023,17 @@ pub fn get_wot_node_details_impl(
             .filter_map(|m| {
                 let m_key = atlas_node_key(&reg.self_did, &m.did);
                 let m_short = atlas_short_id(&m_key);
-                let name = contact_names
-                    .get(&m.did)
-                    .cloned()
+                let resolved = atlas_names.get(&m.did);
+                let name = resolved
+                    .map(|(n, _)| n.clone())
                     .unwrap_or_else(|| m_short.clone());
+                let name_source = resolved.map(|(_, src)| *src);
                 let on_shortest_path = path_keys.contains(&m_key);
                 Some(crate::models::FrontendWotMutualContactDto {
                     node_key: m_key,
                     short_id: m_short,
                     display_name: name,
+                    name_source,
                     own_level: m.own_level,
                     target_level: m.target_level,
                     on_shortest_path,
@@ -996,6 +1049,7 @@ pub fn get_wot_node_details_impl(
         short_id: target_short_id,
         display_name: target_display_name,
         is_known_contact: target_known,
+        name_source: target_name_source,
         distance,
         trust_level,
         path,
@@ -1016,7 +1070,7 @@ pub fn find_wot_path_impl(
     let reg = state
         .get_or_load_wot_register(&mut service, None)
         .map_err(FrontendError::from)?;
-    let contact_names = load_canonical_contact_names(state, &mut service);
+    let atlas_names = load_canonical_atlas_names(state, &mut service);
 
     let applied_max_depth = max_depth
         .unwrap_or(reg.policy.max_eval_depth.max(3))
@@ -1035,7 +1089,11 @@ pub fn find_wot_path_impl(
         let did = &graph.id_to_did[node_id as usize];
         let node_key = atlas_node_key(&reg.self_did, did);
         let short_id = atlas_short_id(&node_key);
-        let display_name = contact_names.get(did).cloned();
+        let resolved = atlas_names.get(did);
+        let display_name = resolved.map(|(name, _)| name.clone());
+        let name_source = resolved.map(|(_, src)| *src);
+        let is_known_contact =
+            matches!(name_source, Some(crate::models::FrontendWotNameSource::Contact));
 
         let name_hit = display_name
             .as_deref()
@@ -1054,7 +1112,8 @@ pub fn find_wot_path_impl(
                 node_key,
                 short_id,
                 display_name,
-                is_known_contact: contact_names.contains_key(did),
+                is_known_contact,
+                name_source,
                 distance: dist,
                 trust_level,
             });
@@ -1149,6 +1208,9 @@ mod tests {
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         }
     }
 
@@ -1285,6 +1347,9 @@ mod tests {
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         };
 
         {
@@ -2950,5 +3015,275 @@ mod tests {
             find_wot_path_impl(stranger_node.short_id.clone(), Some(3), &alice_state).unwrap();
         assert_eq!(found_by_stub.len(), 1);
         assert_eq!(found_by_stub[0].node_key, stranger_node.node_key);
+    }
+
+    fn make_test_key_and_did(seed: u8) -> (ed25519_dalek::SigningKey, String) {
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+        let did = humoco_wot::did_from_verifying_key(&sk.verifying_key()).unwrap();
+        (sk, did)
+    }
+
+    fn make_test_stored_card(
+        did: &str,
+        sk: &ed25519_dalek::SigningKey,
+        valid_until: u64,
+        now: u64,
+        items: Vec<(humoco_market::CardItem, u8)>,
+    ) -> humoco_market::StoredCard {
+        let card = humoco_market::sign_sd_card(
+            humoco_market::CardPayloadInput {
+                did: did.to_string(),
+                v: 1,
+                valid_until,
+                max_hops: 2,
+                ad_count: 0,
+                allow_inquiries: false,
+                drops: vec![],
+            },
+            items,
+            sk,
+        )
+        .unwrap();
+        humoco_market::StoredCard {
+            card_wire: humoco_market::render_wire(&card, 1, humoco_market::WireFilter::Full)
+                .unwrap(),
+            card,
+            hops: 2,
+            received_at: now,
+        }
+    }
+
+    fn seed_atlas_bob_with_cards(
+        label: &str,
+        bob_sk: ed25519_dalek::SigningKey,
+        bob_did: &str,
+        hop2_dids: &[String],
+        cards: Vec<(String, humoco_market::StoredCard)>,
+    ) -> (TempDirGuard, AppState, String) {
+        let dir = TempDirGuard::new(label);
+        let pw = "pw-atlas-cards";
+        let mut alice_svc = crate::test_support::setup_test_app(
+            &dir.path().join("alice"),
+            "Alice",
+            ALICE_PHRASE,
+            pw,
+        );
+        alice_svc.unlock_session(pw, 3600).unwrap();
+        let alice_state = create_test_state(alice_svc);
+        let alice_did = {
+            let s = alice_state.lock_service().unwrap();
+            s.with_wallet(|w| w.get_user_id().to_string()).unwrap()
+        };
+        let alice_can = crate::state::canonicalize_did(&alice_did).unwrap();
+        let now = Utc::now().timestamp().max(0) as u64;
+
+        let mut service = alice_state.lock_service().unwrap();
+        let mut book = crate::state::load_store_or_default::<crate::models::FrontendAddressBook>(
+            &mut service,
+            crate::state::STORE_ADDRESS_BOOK,
+            Some(pw),
+        )
+        .unwrap();
+        book.contacts
+            .insert(bob_did.to_string(), make_contact(bob_did, "Echter Bob", 3, 2));
+        crate::state::save_store(&mut service, crate::state::STORE_ADDRESS_BOOK, &book, Some(pw))
+            .unwrap();
+        alice_state
+            .write_cache_slot_for_service(&mut service, |c| &mut c.contacts, Some(book));
+
+        let mut store = humoco_market::CardStore::default();
+        for (did, sc) in cards {
+            store.cards.insert(did, sc);
+        }
+        alice_state
+            .save_card_store(&mut service, &store, Some(pw))
+            .unwrap();
+
+        let mut reg =
+            humoco_wot::TrustRegister::new(&alice_can, humoco_wot::WotPolicy::default()).unwrap();
+        reg.set_contact_trust(bob_did, 3, 2, now).unwrap();
+        let bob_signer = humoco_wot::Ed25519WotSigner::new(bob_sk).unwrap();
+        let entries: Vec<(String, u8, u8)> =
+            hop2_dids.iter().map(|d| (d.clone(), 2, 2)).collect();
+        let (_, bob_stored) =
+            humoco_wot::create_and_sign_sd_jwt(&bob_signer, 1, now, 2, &entries).unwrap();
+        reg.raw_list_store.insert(bob_did.to_string(), bob_stored);
+        reg.invalidate_graph_cache();
+        alice_state
+            .save_wot_register(&mut service, &reg, Some(pw))
+            .unwrap();
+        drop(service);
+        (dir, alice_state, alice_can)
+    }
+
+    #[test]
+    fn atlas_prefers_contact_names_over_cards_and_keeps_card_source_honest() {
+        let (bob_sk, bob_did) = make_test_key_and_did(11);
+        let (card_sk, card_did) = make_test_key_and_did(22);
+        let now = Utc::now().timestamp().max(0) as u64;
+        let (_dir, alice_state, alice_can) = seed_atlas_bob_with_cards(
+            "atlas_cards_ok",
+            bob_sk.clone(),
+            &bob_did,
+            &[card_did.clone()],
+            vec![
+                (
+                    bob_did.clone(),
+                    make_test_stored_card(
+                        &bob_did,
+                        &bob_sk,
+                        now + 86_400,
+                        now,
+                        vec![(
+                            humoco_market::CardItem::Name {
+                                first_name: Some("Karten Bob".to_string()),
+                                last_name: None,
+                            },
+                            2,
+                        )],
+                    ),
+                ),
+                (
+                    card_did.clone(),
+                    make_test_stored_card(
+                        &card_did,
+                        &card_sk,
+                        now + 86_400,
+                        now,
+                        vec![(
+                            humoco_market::CardItem::Name {
+                                first_name: Some("Anna".to_string()),
+                                last_name: Some("Weber".to_string()),
+                            },
+                            2,
+                        )],
+                    ),
+                ),
+            ],
+        );
+
+        let graph = get_wot_network_graph_impl(2, Some(false), &alice_state).unwrap();
+        let bob_key = atlas_node_key(&alice_can, &bob_did);
+        let anna_key = atlas_node_key(&alice_can, &card_did);
+        let bob_node = graph.nodes.iter().find(|n| n.node_key == bob_key).unwrap();
+        assert_eq!(bob_node.display_name.as_deref(), Some("Echter Bob"));
+        assert!(bob_node.is_known_contact);
+        assert_eq!(
+            bob_node.name_source,
+            Some(crate::models::FrontendWotNameSource::Contact)
+        );
+
+        let anna_node = graph.nodes.iter().find(|n| n.node_key == anna_key).unwrap();
+        assert_eq!(anna_node.display_name.as_deref(), Some("Anna Weber"));
+        assert!(!anna_node.is_known_contact);
+        assert_eq!(
+            anna_node.name_source,
+            Some(crate::models::FrontendWotNameSource::Card)
+        );
+
+        let details = get_wot_node_details_impl(anna_key.clone(), 2, &alice_state)
+            .unwrap()
+            .unwrap();
+        assert_eq!(details.display_name.as_deref(), Some("Anna Weber"));
+        assert!(!details.is_known_contact);
+        assert_eq!(
+            details.name_source,
+            Some(crate::models::FrontendWotNameSource::Card)
+        );
+        assert_eq!(details.path[1].display_name.as_deref(), Some("Anna Weber"));
+        assert_eq!(
+            details.path[1].name_source,
+            Some(crate::models::FrontendWotNameSource::Card)
+        );
+        assert_eq!(details.mutual_contacts.len(), 1);
+        assert_eq!(
+            details.mutual_contacts[0].name_source,
+            Some(crate::models::FrontendWotNameSource::Contact)
+        );
+
+        let hits = find_wot_path_impl("anna".to_string(), Some(2), &alice_state).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].node_key, anna_key);
+        assert!(!hits[0].is_known_contact);
+        assert_eq!(
+            hits[0].name_source,
+            Some(crate::models::FrontendWotNameSource::Card)
+        );
+    }
+
+    #[test]
+    fn atlas_ignores_community_expired_empty_and_did_cards() {
+        let (bob_sk, bob_did) = make_test_key_and_did(12);
+        let (region_sk, region_did) = make_test_key_and_did(33);
+        let (expired_sk, expired_did) = make_test_key_and_did(44);
+        let (empty_sk, empty_did) = make_test_key_and_did(55);
+        let (spoof_sk, spoof_did) = make_test_key_and_did(66);
+        let now = Utc::now().timestamp().max(0) as u64;
+        let hop2 = vec![
+            region_did.clone(),
+            expired_did.clone(),
+            empty_did.clone(),
+            spoof_did.clone(),
+        ];
+        let (_dir, alice_state, alice_can) = seed_atlas_bob_with_cards(
+            "atlas_cards_filtered",
+            bob_sk,
+            &bob_did,
+            &hop2,
+            vec![
+                (
+                    region_did.clone(),
+                    make_test_stored_card(
+                        &region_did,
+                        &region_sk,
+                        now + 86_400,
+                        now,
+                        vec![(humoco_market::CardItem::Community("Berlin".to_string()), 2)],
+                    ),
+                ),
+                (
+                    expired_did.clone(),
+                    make_test_stored_card(
+                        &expired_did,
+                        &expired_sk,
+                        now.saturating_sub(60),
+                        now,
+                        vec![(
+                            humoco_market::CardItem::Organization("Abgelaufen".to_string()),
+                            2,
+                        )],
+                    ),
+                ),
+                (
+                    empty_did.clone(),
+                    make_test_stored_card(&empty_did, &empty_sk, now + 86_400, now, vec![]),
+                ),
+                (
+                    spoof_did.clone(),
+                    make_test_stored_card(
+                        &spoof_did,
+                        &spoof_sk,
+                        now + 86_400,
+                        now,
+                        vec![(
+                            humoco_market::CardItem::Name {
+                                first_name: Some("did:key:fake".to_string()),
+                                last_name: None,
+                            },
+                            2,
+                        )],
+                    ),
+                ),
+            ],
+        );
+
+        let graph = get_wot_network_graph_impl(2, Some(false), &alice_state).unwrap();
+        for ignored_did in &hop2 {
+            let key = atlas_node_key(&alice_can, ignored_did);
+            let n = graph.nodes.iter().find(|n| n.node_key == key).unwrap();
+            assert!(n.display_name.is_none());
+            assert!(!n.is_known_contact);
+            assert!(n.name_source.is_none());
+        }
     }
 }

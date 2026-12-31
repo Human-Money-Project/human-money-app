@@ -63,6 +63,12 @@ export interface Contact {
     peerListUpdatedAt?: number | null;
     isMutualContact?: boolean;
     syncs?: FrontendSyncDescriptor[];
+    /** Optional local-only grouping ID shared by 2..N contacts of the same person. */
+    groupId?: string | null;
+    /** Optional local-only account label (e.g. "Handy", "Tresor", "Laden"). */
+    accountLabel?: string | null;
+    /** Read-only group display name derived from the address book's contactGroups map. */
+    groupName?: string | null;
 }
 
 export interface CreatorData {

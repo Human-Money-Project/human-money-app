@@ -76,6 +76,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
     const [tags, setTags] = useState<string[]>([]);
     const [existingTags, setExistingTags] = useState<string[]>([]);
     const [notes, setNotes] = useState('');
+    const [accountLabel, setAccountLabel] = useState('');
     const [newTag, setNewTag] = useState('');
     const [showTagsNotes, setShowTagsNotes] = useState(false);
     const [trustLevel, setTrustLevel] = useState<number | null>(existingContact?.trustLevel ?? null);
@@ -205,8 +206,11 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
             setPictureUrl(existingContact.profile.pictureUrl || null);
             setTags(existingContact.tags);
             setNotes(existingContact.notes || '');
+            setAccountLabel(existingContact.accountLabel || '');
             setShowTagsNotes(
-                existingContact.tags.length > 0 || (existingContact.notes || '').trim().length > 0,
+                existingContact.tags.length > 0 ||
+                    (existingContact.notes || '').trim().length > 0 ||
+                    Boolean(existingContact.accountLabel?.trim()),
             );
             setTrustLevel(existingContact.trustLevel ?? null);
             setIsTrustExpanded(
@@ -216,6 +220,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
         } else {
             setIsTrustExpanded(true);
             setShowTagsNotes(false);
+            setAccountLabel('');
             const initSyncs: FrontendSyncDescriptor[] =
                 initialSyncs && initialSyncs.length > 0
                     ? initialSyncs.slice(0, 3)
@@ -431,6 +436,7 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                 },
                 tags,
                 notes: notes.trim() || undefined,
+                accountLabel: accountLabel.trim(),
                 addedAt: existingContact?.addedAt || new Date().toISOString(),
                 trustLevel: effectiveTrustLevel,
                 desiredHops: effectiveTrustLevel === 0 ? 0 : null,
@@ -1097,6 +1103,21 @@ const ContactDialog: React.FC<ContactDialogProps> = ({
                                         </svg>
                                     </button>
                                 </div>
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-bold text-theme-light uppercase tracking-widest mb-1.5">
+                                    {t('contacts.accountLabelField', 'Konto-Etikett (lokal, optional)')}
+                                </label>
+                                <input
+                                    type="text"
+                                    data-testid="contact-account-label-input"
+                                    value={accountLabel}
+                                    onChange={(e) => setAccountLabel(e.target.value)}
+                                    placeholder={t('contacts.accountLabelPlaceholder', 'z. B. Handy, Tresor, Laden')}
+                                    maxLength={64}
+                                    className="w-full bg-white border border-theme-subtle rounded-xl px-4 py-2.5 text-theme-secondary placeholder:text-theme-placeholder focus:outline-none focus:ring-2 focus:ring-theme-primary/20 shadow-sm"
+                                />
                             </div>
 
                             <div>

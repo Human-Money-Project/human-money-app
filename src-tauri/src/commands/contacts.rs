@@ -115,6 +115,76 @@ pub fn delete_contact(
         .map_err(FrontendError::from)
 }
 
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn link_contacts_to_group(
+    source_did: String,
+    target_did: String,
+    group_name: Option<String>,
+    source_label: Option<String>,
+    target_label: Option<String>,
+    copy_trust_from_target: Option<bool>,
+    password: Option<String>,
+    state: tauri::State<AppState>,
+) -> Result<String, FrontendError> {
+    info!("Linking contacts into local group");
+    let copy_trust = copy_trust_from_target.unwrap_or(false);
+    let (mut service, resolved_pw) =
+        state.authorize_and_lock_secret(RequiredAccess::DailyPay, password.as_deref())?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    let group_id = state
+        .link_contacts_to_group(
+            &mut service,
+            &source_did,
+            &target_did,
+            group_name.as_deref(),
+            source_label.as_deref(),
+            target_label.as_deref(),
+            copy_trust,
+            pw,
+        )
+        .map_err(FrontendError::from)?;
+    if copy_trust {
+        state.wake_sync_coordinator(crate::state::SyncWakeRequest {
+            post: true,
+            sync_members: true,
+            ..Default::default()
+        });
+    }
+    Ok(group_id)
+}
+
+#[tauri::command]
+pub fn unlink_contact_from_group(
+    did: String,
+    password: Option<String>,
+    state: tauri::State<AppState>,
+) -> Result<(), FrontendError> {
+    info!("Unlinking contact from local group");
+    let (mut service, resolved_pw) =
+        state.authorize_and_lock_secret(RequiredAccess::DailyPay, password.as_deref())?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    state
+        .unlink_contact_from_group(&mut service, &did, pw)
+        .map_err(FrontendError::from)
+}
+
+#[tauri::command]
+pub fn rename_contact_group(
+    group_id: String,
+    group_name: String,
+    password: Option<String>,
+    state: tauri::State<AppState>,
+) -> Result<(), FrontendError> {
+    info!("Renaming local contact group");
+    let (mut service, resolved_pw) =
+        state.authorize_and_lock_secret(RequiredAccess::DailyPay, password.as_deref())?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    state
+        .rename_contact_group(&mut service, &group_id, &group_name, pw)
+        .map_err(FrontendError::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,6 +380,9 @@ mod tests {
                 peer_list_updated_at: None,
                 is_mutual_contact: false,
                 syncs: vec![],
+                group_id: None,
+                account_label: None,
+                group_name: None,
             },
         );
         book.contacts.insert(
@@ -331,6 +404,9 @@ mod tests {
                 peer_list_updated_at: None,
                 is_mutual_contact: false,
                 syncs: vec![],
+                group_id: None,
+                account_label: None,
+                group_name: None,
             },
         );
 
@@ -411,6 +487,9 @@ mod tests {
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![sync1.clone()],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         };
 
         state
@@ -440,6 +519,9 @@ mod tests {
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![], // Empty!
+            group_id: None,
+            account_label: None,
+            group_name: None,
         };
 
         state
@@ -662,6 +744,9 @@ mod tests {
             peer_list_updated_at: None,
             is_mutual_contact: false,
             syncs: vec![],
+            group_id: None,
+            account_label: None,
+            group_name: None,
         };
 
         state
@@ -683,6 +768,437 @@ mod tests {
             after_delete.iter().all(|c| c.did != bob_did),
             "deleted contact {} must no longer appear in load_contacts",
             bob_did
+        );
+    }
+
+    fn synthetic_did(seed: u8) -> String {
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+        let pk = sk.verifying_key();
+        let mut buf = Vec::with_capacity(34);
+        buf.extend_from_slice(&[0xed, 0x01]);
+        buf.extend_from_slice(pk.as_bytes());
+        format!("did:key:z{}", bs58::encode(buf).into_string())
+    }
+
+    fn make_simple_contact(
+        did: &str,
+        first_name: &str,
+        last_name: &str,
+        trust_level: Option<u8>,
+    ) -> crate::models::FrontendContact {
+        crate::models::FrontendContact {
+            did: did.to_string(),
+            profile: crate::models::FrontendUserProfile {
+                id: Some(did.to_string()),
+                first_name: Some(first_name.to_string()),
+                last_name: if last_name.is_empty() {
+                    None
+                } else {
+                    Some(last_name.to_string())
+                },
+                ..Default::default()
+            },
+            tags: vec![],
+            added_at: chrono::Utc::now().to_rfc3339(),
+            notes: None,
+            trust_level,
+            desired_hops: None,
+            has_peer_list: false,
+            peer_list_updated_at: None,
+            is_mutual_contact: false,
+            syncs: vec![],
+            group_id: None,
+            account_label: None,
+            group_name: None,
+        }
+    }
+
+    #[test]
+    fn test_address_book_deserializes_legacy_v0131_without_group_fields() {
+        let did = synthetic_did(0x10);
+        let legacy_json = format!(
+            r#"{{"contacts":{{"{did}":{{"did":"{did}","profile":{{"firstName":"Bob"}},"tags":[],"addedAt":"2026-01-01T00:00:00Z","notes":null}}}}}}"#
+        );
+        let parsed: crate::models::FrontendAddressBook =
+            serde_json::from_str(&legacy_json).unwrap();
+        assert!(parsed.contact_groups.is_empty());
+        let c = parsed.contacts.get(&did).unwrap();
+        assert_eq!(c.group_id, None);
+        assert_eq!(c.account_label, None);
+        assert_eq!(c.group_name, None);
+    }
+
+    #[test]
+    fn test_link_merge_groups_rename_and_singleton_pruning() {
+        let temp_guard = crate::services::fs_helpers::TempDirGuard(
+            crate::test_support::temp_test_dir("contacts_grouping_merge"),
+        );
+        let password = "pw-contacts-group";
+        let alice_service = crate::test_support::setup_test_app(
+            &temp_guard.0.join("alice"),
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            password,
+        );
+        let state = crate::test_support::create_test_state(alice_service);
+        let mut service = state.service.lock().unwrap();
+
+        let (d1, d2, d3, d4) = (
+            synthetic_did(0x21),
+            synthetic_did(0x22),
+            synthetic_did(0x23),
+            synthetic_did(0x24),
+        );
+        for (d, f, l, tr) in [
+            (&d1, "Bob", "Muster", Some(3)),
+            (&d2, "Bob", "Tresor", Some(0)),
+            (&d3, "Bäckerei", "Müller", Some(2)),
+            (&d4, "Bob", "Laden", Some(1)),
+        ] {
+            state
+                .save_contact(&mut service, make_simple_contact(d, f, l, tr), Some(password))
+                .unwrap();
+        }
+
+        let gid1 = state
+            .link_contacts_to_group(
+                &mut service,
+                &d2,
+                &d1,
+                None,
+                Some("Tresor"),
+                Some("Handy"),
+                false,
+                Some(password),
+            )
+            .unwrap();
+        let raw_book: crate::models::FrontendAddressBook = crate::state::load_store_or_default(
+            &mut service,
+            crate::state::STORE_ADDRESS_BOOK,
+            Some(password),
+        )
+        .unwrap();
+        assert_eq!(
+            raw_book.contact_groups.get(&gid1).map(String::as_str),
+            Some("Bob Muster")
+        );
+        assert!(raw_book.contacts.values().all(|c| c.group_name.is_none()));
+
+        let gid2 = state
+            .link_contacts_to_group(
+                &mut service,
+                &d4,
+                &d3,
+                Some("Bäckerei"),
+                Some("Laden"),
+                None,
+                false,
+                Some(password),
+            )
+            .unwrap();
+        let merged_gid = state
+            .link_contacts_to_group(
+                &mut service,
+                &d1,
+                &d3,
+                Some("Bob & Bäckerei"),
+                None,
+                None,
+                true,
+                Some(password),
+            )
+            .unwrap();
+        assert_eq!(merged_gid, gid2);
+
+        state
+            .rename_contact_group(&mut service, &gid2, "Familie Bob", Some(password))
+            .unwrap();
+        let loaded = state.load_contacts(&mut service, Some(password)).unwrap();
+        assert!(loaded
+            .iter()
+            .all(|c| c.group_id.as_deref() == Some(gid2.as_str())
+                && c.group_name.as_deref() == Some("Familie Bob")));
+
+        for d in [&d4, &d3, &d2] {
+            state
+                .unlink_contact_from_group(&mut service, d, Some(password))
+                .unwrap();
+        }
+        let pruned_book: crate::models::FrontendAddressBook = crate::state::load_store_or_default(
+            &mut service,
+            crate::state::STORE_ADDRESS_BOOK,
+            Some(password),
+        )
+        .unwrap();
+        assert!(pruned_book.contact_groups.is_empty());
+        assert!(pruned_book.contacts.values().all(|c| c.group_id.is_none()));
+        assert_eq!(
+            pruned_book
+                .contacts
+                .get(&d1)
+                .unwrap()
+                .account_label
+                .as_deref(),
+            Some("Handy")
+        );
+    }
+
+    #[test]
+    fn test_save_contact_preserves_group_and_clears_explicit_empty_label() {
+        let temp_guard = crate::services::fs_helpers::TempDirGuard(
+            crate::test_support::temp_test_dir("contacts_grouping_preserve"),
+        );
+        let password = "pw-contacts-preserve";
+        let alice_service = crate::test_support::setup_test_app(
+            &temp_guard.0.join("alice"),
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            password,
+        );
+        let state = crate::test_support::create_test_state(alice_service);
+        let mut service = state.service.lock().unwrap();
+
+        let (d1, d2) = (synthetic_did(0x25), synthetic_did(0x26));
+        state
+            .save_contact(
+                &mut service,
+                make_simple_contact(&d1, "Bob", "Handy", Some(3)),
+                Some(password),
+            )
+            .unwrap();
+        state
+            .save_contact(
+                &mut service,
+                make_simple_contact(&d2, "Bob", "Tresor", Some(0)),
+                Some(password),
+            )
+            .unwrap();
+        let gid = state
+            .link_contacts_to_group(
+                &mut service,
+                &d2,
+                &d1,
+                Some("Bob Muster"),
+                Some("Tresor"),
+                Some("Handy"),
+                false,
+                Some(password),
+            )
+            .unwrap();
+
+        let mut edited = make_simple_contact(&d2, "Bob", "Tresor Neu", Some(0));
+        edited.account_label = None;
+        state
+            .save_contact(&mut service, edited, Some(password))
+            .unwrap();
+        let after_edit = state.load_contacts(&mut service, Some(password)).unwrap();
+        let d2_loaded = after_edit.iter().find(|c| c.did == d2).unwrap();
+        assert_eq!(d2_loaded.group_id.as_deref(), Some(gid.as_str()));
+        assert_eq!(d2_loaded.account_label.as_deref(), Some("Tresor"));
+
+        let mut cleared = make_simple_contact(&d2, "Bob", "Tresor Neu", Some(0));
+        cleared.account_label = Some(String::new());
+        state
+            .save_contact(&mut service, cleared, Some(password))
+            .unwrap();
+        let after_clear = state.load_contacts(&mut service, Some(password)).unwrap();
+        let d2_cleared = after_clear.iter().find(|c| c.did == d2).unwrap();
+        assert_eq!(d2_cleared.group_id.as_deref(), Some(gid.as_str()));
+        assert_eq!(d2_cleared.account_label, None);
+    }
+
+    #[test]
+    fn test_link_contacts_copies_trust_only_when_explicit_and_source_unrated() {
+        let temp_guard = crate::services::fs_helpers::TempDirGuard(
+            crate::test_support::temp_test_dir("contacts_group_trust_copy"),
+        );
+        let password = "pw-contacts-trust";
+        let alice_service = crate::test_support::setup_test_app(
+            &temp_guard.0.join("alice"),
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            password,
+        );
+        let state = crate::test_support::create_test_state(alice_service);
+        let mut service = state.service.lock().unwrap();
+
+        let target = synthetic_did(0x31);
+        let unrated = synthetic_did(0x32);
+        let rated_low = synthetic_did(0x33);
+        state
+            .save_contact(
+                &mut service,
+                make_simple_contact(&target, "Bob", "Handy", Some(3)),
+                Some(password),
+            )
+            .unwrap();
+        state
+            .save_contact(
+                &mut service,
+                make_simple_contact(&unrated, "Bob", "Tresor", Some(0)),
+                Some(password),
+            )
+            .unwrap();
+        state
+            .save_contact(
+                &mut service,
+                make_simple_contact(&rated_low, "Bob", "Laden", Some(1)),
+                Some(password),
+            )
+            .unwrap();
+
+        // Explicit copy onto unrated contact promotes it to target's trust level 3.
+        state
+            .link_contacts_to_group(
+                &mut service,
+                &unrated,
+                &target,
+                None,
+                Some("Tresor"),
+                Some("Handy"),
+                true,
+                Some(password),
+            )
+            .unwrap();
+        // Existing trust level 1 must NEVER be silently overwritten even when flag is true.
+        state
+            .link_contacts_to_group(
+                &mut service,
+                &rated_low,
+                &target,
+                None,
+                Some("Laden"),
+                None,
+                true,
+                Some(password),
+            )
+            .unwrap();
+
+        let loaded = state.load_contacts(&mut service, Some(password)).unwrap();
+        assert_eq!(
+            loaded.iter().find(|c| c.did == unrated).unwrap().trust_level,
+            Some(3)
+        );
+        assert_eq!(
+            loaded
+                .iter()
+                .find(|c| c.did == rated_low)
+                .unwrap()
+                .trust_level,
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn test_link_contacts_does_not_copy_trust_when_source_is_already_grouped() {
+        let temp_guard = crate::services::fs_helpers::TempDirGuard(
+            crate::test_support::temp_test_dir("contacts_group_src_grouped_trust"),
+        );
+        let password = "pw-contacts-src-grouped";
+        let alice_service = crate::test_support::setup_test_app(
+            &temp_guard.0.join("alice"),
+            "Alice",
+            crate::test_support::ALICE_PHRASE,
+            password,
+        );
+        let state = crate::test_support::create_test_state(alice_service);
+        let mut service = state.service.lock().unwrap();
+
+        let g1_unrated = synthetic_did(0x34);
+        let g1_peer = synthetic_did(0x35);
+        let rated_target = synthetic_did(0x36);
+        for (d, f, tr) in [
+            (&g1_unrated, "Bob", Some(0)),
+            (&g1_peer, "Bob", Some(0)),
+            (&rated_target, "Anna", Some(3)),
+        ] {
+            state
+                .save_contact(
+                    &mut service,
+                    make_simple_contact(d, f, "", tr),
+                    Some(password),
+                )
+                .unwrap();
+        }
+        state
+            .link_contacts_to_group(
+                &mut service,
+                &g1_unrated,
+                &g1_peer,
+                Some("Bob Gruppe"),
+                None,
+                None,
+                false,
+                Some(password),
+            )
+            .unwrap();
+
+        // Even with copy_trust_from_target=true, an already-grouped source must not silently inherit target's trust.
+        state
+            .link_contacts_to_group(
+                &mut service,
+                &g1_unrated,
+                &rated_target,
+                None,
+                None,
+                None,
+                true,
+                Some(password),
+            )
+            .unwrap();
+
+        let loaded = state.load_contacts(&mut service, Some(password)).unwrap();
+        assert_eq!(
+            loaded
+                .iter()
+                .find(|c| c.did == g1_unrated)
+                .unwrap()
+                .trust_level,
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn test_format_contact_display_name_in_book_handles_fallback_and_duplicates() {
+        let d1 = synthetic_did(0x41);
+        let d2 = synthetic_did(0x42);
+        let d3 = synthetic_did(0x43);
+        let mut c1 = make_simple_contact(&d1, "Bob", "Muster", Some(3));
+        c1.group_id = Some("g".into());
+        c1.account_label = Some("Handy".into());
+        c1.added_at = "2026-01-01T00:00:00Z".into();
+
+        let mut c2 = make_simple_contact(&d2, "Bob", "Muster", Some(2));
+        c2.group_id = Some("g".into());
+        c2.added_at = "2026-01-02T00:00:00Z".into();
+
+        let mut c3 = make_simple_contact(&d3, "Bäckerei", "Müller", Some(1));
+        c3.group_id = Some("g".into());
+        c3.added_at = "2026-01-03T00:00:00Z".into();
+
+        let mut contacts = std::collections::HashMap::new();
+        contacts.insert(d1.clone(), c1.clone());
+        contacts.insert(d2.clone(), c2.clone());
+        contacts.insert(d3.clone(), c3.clone());
+        let mut contact_groups = std::collections::HashMap::new();
+        contact_groups.insert("g".into(), "Bob Muster".into());
+        let book = crate::models::FrontendAddressBook {
+            contacts,
+            contact_groups,
+        };
+
+        assert_eq!(
+            crate::state::format_contact_display_name_in_book(&book, &c1).as_deref(),
+            Some("Bob Muster · Handy")
+        );
+        assert_eq!(
+            crate::state::format_contact_display_name_in_book(&book, &c3).as_deref(),
+            Some("Bob Muster · Bäckerei Müller")
+        );
+        let tail = &d2[d2.len() - 4..];
+        assert_eq!(
+            crate::state::format_contact_display_name_in_book(&book, &c2).as_deref(),
+            Some(format!("Bob Muster · …{}", tail).as_str())
         );
     }
 }
