@@ -200,9 +200,9 @@ describe('Dashboard Component', () => {
         vi.mocked(contactService.getContacts).mockResolvedValue([]);
     });
 
-    it('renders spendable balance by default and toggles to net balance mode in expert mode', async () => {
+    it('renders spendable balance by default and toggles to net balance mode in simple mode', async () => {
         render(
-            <UiModeProvider initialMode="expert">
+            <UiModeProvider initialMode="simple">
                 <Dashboard />
             </UiModeProvider>
         );
@@ -212,13 +212,20 @@ describe('Dashboard Component', () => {
             expect(screen.getByText(/700[.,]00/)).toBeInTheDocument();
         });
 
+        const spendableBtn = screen.getByRole('button', { name: 'dashboard.modeSpendable' });
+        const netModeBtn = screen.getByRole('button', { name: 'dashboard.modeNet' });
+        expect(spendableBtn).toHaveAttribute('aria-pressed', 'true');
+        expect(netModeBtn).toHaveAttribute('aria-pressed', 'false');
+
         // Click Net Balance toggle button
-        const netModeBtn = screen.getByText('dashboard.modeNet');
         fireEvent.click(netModeBtn);
 
         await waitFor(() => {
-            // In net balance mode, it displays netBalance = -300.00
-            expect(screen.getByText(/-300[.,]00/)).toBeInTheDocument();
+            expect(netModeBtn).toHaveAttribute('aria-pressed', 'true');
+            // In net balance mode, it displays netBalance = -300.00 highlighted in rose-700
+            const netValue = screen.getByText(/-300[.,]00/);
+            expect(netValue).toBeInTheDocument();
+            expect(netValue).toHaveClass('text-rose-700');
             // And shows own available frame
             expect(screen.getByText(/dashboard\.ownFrameAvailable.*700[.,]00/i)).toBeInTheDocument();
         });
@@ -229,7 +236,7 @@ describe('Dashboard Component', () => {
         });
     });
 
-    it('hides net balance toggle and omits duplicate top identity header in simple mode', async () => {
+    it('omits duplicate top identity header in simple mode', async () => {
         render(
             <UiModeProvider initialMode="simple">
                 <Dashboard />
@@ -240,26 +247,13 @@ describe('Dashboard Component', () => {
             expect(screen.getByText(/700[.,]00/)).toBeInTheDocument();
         });
 
-        expect(screen.queryByText('dashboard.modeNet')).not.toBeInTheDocument();
         expect(screen.queryByTestId('tech-id')).not.toBeInTheDocument();
         expect(screen.queryByText('Alice')).not.toBeInTheDocument();
     });
 
-    it('shows balance breakdown popover only in expert mode and hides info button in simple mode', async () => {
-        const simpleRender = render(
-            <UiModeProvider initialMode="simple">
-                <Dashboard />
-            </UiModeProvider>
-        );
-
-        await waitFor(() => {
-            expect(screen.getByText('Minuto Standard')).toBeInTheDocument();
-        });
-        expect(screen.queryByLabelText('dashboard.balanceDetailsTooltip')).not.toBeInTheDocument();
-        simpleRender.unmount();
-
+    it('shows balance breakdown popover in simple mode on click without navigating and closes on toggle or Escape', async () => {
         render(
-            <UiModeProvider initialMode="expert">
+            <UiModeProvider initialMode="simple">
                 <Dashboard />
             </UiModeProvider>
         );
@@ -269,9 +263,14 @@ describe('Dashboard Component', () => {
         });
 
         const infoBtn = screen.getByLabelText('dashboard.balanceDetailsTooltip');
+        expect(infoBtn).toHaveAttribute('aria-expanded', 'false');
+
+        // Simulate mouseEnter before click (touch browsers often fire both) to guard against double-toggle closing
+        fireEvent.mouseEnter(infoBtn);
         fireEvent.click(infoBtn);
 
         await waitFor(() => {
+            expect(infoBtn).toHaveAttribute('aria-expanded', 'true');
             expect(screen.getByText('dashboard.balanceBreakdownTitle')).toBeInTheDocument();
             expect(screen.getByText(/dashboard\.breakdownReceived/i)).toBeInTheDocument();
             expect(screen.getByText(/dashboard\.breakdownOwnAvailable/i)).toBeInTheDocument();
@@ -279,6 +278,24 @@ describe('Dashboard Component', () => {
             expect(screen.getByText(/\+0[.,]00/)).toBeInTheDocument();
             expect(screen.getByText(/\+700[.,]00/)).toBeInTheDocument();
             expect(screen.getAllByText(/-300[.,]00/)).toHaveLength(2);
+        });
+        expect(mockNavigate).not.toHaveBeenCalled();
+
+        // Escape closes popover
+        fireEvent.keyDown(document, { key: 'Escape' });
+        await waitFor(() => {
+            expect(infoBtn).toHaveAttribute('aria-expanded', 'false');
+            expect(screen.queryByText('dashboard.balanceBreakdownTitle')).not.toBeInTheDocument();
+        });
+
+        // Second click toggles closed after opening
+        fireEvent.click(infoBtn);
+        await waitFor(() => {
+            expect(screen.getByText('dashboard.balanceBreakdownTitle')).toBeInTheDocument();
+        });
+        fireEvent.click(infoBtn);
+        await waitFor(() => {
+            expect(screen.queryByText('dashboard.balanceBreakdownTitle')).not.toBeInTheDocument();
         });
         expect(mockNavigate).not.toHaveBeenCalled();
     });

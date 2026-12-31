@@ -2,11 +2,10 @@
 import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { Plus, ArrowDownLeft, Info } from 'lucide-react';
+import { Plus, ArrowDownLeft, Info, ChevronRight } from 'lucide-react';
 import { Button } from '../../ui/Button';
 import { Card } from '../../ui/Card';
 import { InfoHint } from '../../ui/InfoHint';
-import { Advanced } from '../../ui/Advanced';
 import { formatAmount } from '../../../utils/format';
 import { useStandardUnits } from '../../../hooks/useStandardUnits';
 import { formatSignedNetBalance } from '../../../utils/walletEvents';
@@ -55,6 +54,12 @@ function calculatePopoverPosition(
     return { top: clampedTop, left };
 }
 
+const ACCENT_STRIPE_CLASSES = [
+    'bg-slate-600',
+    'bg-theme-primary',
+    'bg-theme-success',
+] as const;
+
 export function BalanceSummaryCards({
     isLoading,
     balances,
@@ -70,7 +75,6 @@ export function BalanceSummaryCards({
     const [popoverAnchorRect, setPopoverAnchorRect] = useState<DOMRect | null>(null);
     const [showAllBalances, setShowAllBalances] = useState(false);
     const popoverRef = useRef<HTMLDivElement | null>(null);
-    const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const balanceCardKey = (b: AggregatedBalance) =>
         `${b.standardUuid}:${b.displayCurrency}:${b.isTestVoucher ? 'test' : 'real'}`;
@@ -89,15 +93,8 @@ export function BalanceSummaryCards({
         isCompact && !showAllBalances ? sortedBalances.slice(0, COMPACT_THRESHOLD) : sortedBalances;
 
     useEffect(() => {
-        return () => {
-            if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-        };
-    }, []);
-
-    useEffect(() => {
         if (!activeInfoPopover) return;
         const closePopover = () => {
-            if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
             setActiveInfoPopover(null);
             setPopoverAnchorRect(null);
         };
@@ -107,14 +104,21 @@ export function BalanceSummaryCards({
                 closePopover();
             }
         };
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                closePopover();
+            }
+        };
 
         window.addEventListener('scroll', closePopover, true);
         window.addEventListener('resize', closePopover);
         document.addEventListener('pointerdown', handlePointerDown);
+        document.addEventListener('keydown', handleKeyDown);
         return () => {
             window.removeEventListener('scroll', closePopover, true);
             window.removeEventListener('resize', closePopover);
             document.removeEventListener('pointerdown', handlePointerDown);
+            document.removeEventListener('keydown', handleKeyDown);
         };
     }, [activeInfoPopover]);
 
@@ -129,45 +133,45 @@ export function BalanceSummaryCards({
 
     return (
         <>
-            <section>
-                <div className="flex items-center justify-between mb-4 px-2">
+            <section data-testid="dashboard-balances-section">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3 px-1">
                     <h2 className="text-xs font-black text-theme-light uppercase tracking-[0.2em]">
                         {t('dashboard.yourBalances')}
                     </h2>
-                    <Advanced>
-                        <div className="flex items-center bg-white/40 p-0.5 rounded-xl border border-theme-subtle/50 text-xs shadow-inner-soft">
-                            <button
-                                type="button"
-                                onClick={() => onViewModeChange('spendable')}
-                                className={`px-3 py-1 rounded-lg font-bold transition-all text-[11px] ${
-                                    balanceViewMode === 'spendable'
-                                        ? 'bg-white text-theme-primary shadow-sm'
-                                        : 'text-theme-light hover:text-theme-secondary'
-                                }`}
-                            >
-                                {t('dashboard.modeSpendable')}
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => onViewModeChange('net')}
-                                className={`px-3 py-1 rounded-lg font-bold transition-all text-[11px] ${
-                                    balanceViewMode === 'net'
-                                        ? 'bg-white text-theme-primary shadow-sm'
-                                        : 'text-theme-light hover:text-theme-secondary'
-                                }`}
-                            >
-                                {t('dashboard.modeNet')}
-                            </button>
-                        </div>
-                    </Advanced>
+                    <div className="flex items-center bg-white/60 p-0.5 rounded-xl border border-theme-subtle/70 text-xs shadow-inner-soft">
+                        <button
+                            type="button"
+                            aria-pressed={balanceViewMode === 'spendable'}
+                            onClick={() => onViewModeChange('spendable')}
+                            className={`px-3 py-1 rounded-lg font-bold transition-all text-[11px] cursor-pointer ${
+                                balanceViewMode === 'spendable'
+                                    ? 'bg-white text-theme-secondary shadow-sm'
+                                    : 'text-theme-light hover:text-theme-secondary'
+                            }`}
+                        >
+                            {t('dashboard.modeSpendable')}
+                        </button>
+                        <button
+                            type="button"
+                            aria-pressed={balanceViewMode === 'net'}
+                            onClick={() => onViewModeChange('net')}
+                            className={`px-3 py-1 rounded-lg font-bold transition-all text-[11px] cursor-pointer ${
+                                balanceViewMode === 'net'
+                                    ? 'bg-white text-theme-secondary shadow-sm'
+                                    : 'text-theme-light hover:text-theme-secondary'
+                            }`}
+                        >
+                            {t('dashboard.modeNet')}
+                        </button>
+                    </div>
                 </div>
 
                 {isLoading ? (
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                         {[1, 2].map((i) => (
                             <div
                                 key={i}
-                                className="h-48 bg-white/50 animate-pulse rounded-3xl border border-theme-subtle/50"
+                                className="h-[100px] bg-white/50 animate-pulse rounded-3xl border border-theme-subtle/50"
                             />
                         ))}
                     </div>
@@ -219,18 +223,37 @@ export function BalanceSummaryCards({
                         </div>
                     </Card>
                 ) : (
-                    <div className={`grid ${isCompact ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4' : 'grid-cols-1 lg:grid-cols-2 gap-6'}`}>
+                    <div
+                        className={`grid gap-3.5 ${
+                            isCompact
+                                ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+                                : 'grid-cols-1 sm:grid-cols-2'
+                        }`}
+                    >
                         {visibleBalances.map((balance, idx) => {
                             const cardKey = balanceCardKey(balance);
                             const count = voucherCountsByStandard[cardKey] ?? 0;
+                            const isTest = balance.isTestVoucher;
+                            const stripeClass = isTest
+                                ? 'bg-amber-500'
+                                : ACCENT_STRIPE_CLASSES[idx % ACCENT_STRIPE_CLASSES.length];
+                            const rawAmount =
+                                balanceViewMode === 'net'
+                                    ? (balance.netBalance || balance.totalAmount)
+                                    : balance.totalAmount;
+                            const isNegativeNet =
+                                balanceViewMode === 'net' && parseFloat(rawAmount) < 0;
+                            const isPopoverOpen = activeInfoPopover === cardKey;
+
                             return (
                                 <Card
                                     key={cardKey}
-                                    variant="default"
-                                    className={`relative overflow-hidden ${isCompact ? 'p-4 min-h-[124px]' : 'p-6 h-48'} flex flex-col justify-between group ${
-                                        idx % 2 === 0
-                                            ? 'bg-gradient-to-br from-slate-500 to-slate-700'
-                                            : 'bg-gradient-to-br from-theme-primary to-theme-accent'
+                                    variant={isTest ? 'none' : 'default'}
+                                    padding="none"
+                                    className={`relative overflow-hidden p-4 pl-5 flex flex-col justify-start gap-2 group ${
+                                        isTest
+                                            ? 'bg-white shadow-premium border border-dashed border-amber-300'
+                                            : ''
                                     }`}
                                     hover
                                     onClick={() =>
@@ -241,127 +264,94 @@ export function BalanceSummaryCards({
                                         })
                                     }
                                 >
-                                    <div className="absolute -right-8 -top-8 w-32 h-32 bg-white/10 rounded-full blur-2xl group-hover:bg-white/20 transition-all duration-500" />
-                                    <div className="absolute -left-4 -bottom-4 w-24 h-24 bg-black/5 rounded-full blur-xl" />
+                                    <div
+                                        aria-hidden="true"
+                                        className={`absolute inset-y-0 left-0 w-1.5 ${stripeClass}`}
+                                    />
 
-                                    <div className="relative z-10 flex justify-between items-start gap-2">
-                                        <div className="flex flex-col min-w-0">
-                                            <span className="text-[10px] font-black text-white/60 uppercase tracking-[0.15em] mb-1 truncate">
-                                                {balance.displayStandardName}
-                                            </span>
-                                            <h3 className={`${isCompact ? 'text-base' : 'text-xl'} font-bold text-white leading-tight truncate`}>
-                                                {formatUnit(
-                                                    balance.displayCurrency,
-                                                    balanceViewMode === 'net'
-                                                        ? (balance.netBalance ?? balance.totalAmount)
-                                                        : balance.totalAmount,
-                                                    {
-                                                        standardUuid: balance.standardUuid,
-                                                        standardName: balance.standardName,
-                                                        isTestVoucher: balance.isTestVoucher,
-                                                    },
-                                                )}
-                                            </h3>
-                                        </div>
-                                        <div className="flex items-center gap-2 shrink-0">
-                                            <div className="px-2 py-1 bg-white/20 backdrop-blur-md rounded-lg border border-white/20 text-[10px] font-bold text-white whitespace-nowrap">
+                                    <div className="flex items-center justify-between gap-2 min-w-0">
+                                        <h3 className="text-xs font-black text-theme-secondary uppercase tracking-[0.08em] truncate min-w-0">
+                                            {balance.displayStandardName}
+                                        </h3>
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                            <div className="px-2 py-0.5 bg-bg-app rounded-lg border border-theme-subtle text-[11px] font-bold text-theme-light whitespace-nowrap">
                                                 {count === 1
                                                     ? t('dashboard.vouchersCountSingle', { count: 1 })
                                                     : t('dashboard.vouchersCount', { count })}
                                             </div>
-                                            <Advanced>
-                                                <button
-                                                    type="button"
-                                                    data-popover-trigger={cardKey}
-                                                    onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-                                                        const rect = e.currentTarget.getBoundingClientRect();
-                                                        if (activeInfoPopover === cardKey) {
-                                                            setActiveInfoPopover(null);
-                                                            setPopoverAnchorRect(null);
-                                                        } else {
-                                                            setActiveInfoPopover(cardKey);
-                                                            setPopoverAnchorRect(rect);
-                                                        }
-                                                    }}
-                                                    onMouseEnter={(e) => {
-                                                        if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-                                                        const rect = e.currentTarget.getBoundingClientRect();
+                                            <button
+                                                type="button"
+                                                data-popover-trigger={cardKey}
+                                                aria-expanded={isPopoverOpen}
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    const rect = e.currentTarget.getBoundingClientRect();
+                                                    if (isPopoverOpen) {
+                                                        setActiveInfoPopover(null);
+                                                        setPopoverAnchorRect(null);
+                                                    } else {
                                                         setActiveInfoPopover(cardKey);
                                                         setPopoverAnchorRect(rect);
-                                                    }}
-                                                    onMouseLeave={() => {
-                                                        closeTimerRef.current = setTimeout(() => {
-                                                            setActiveInfoPopover(null);
-                                                            setPopoverAnchorRect(null);
-                                                        }, 200);
-                                                    }}
-                                                    className="p-1 rounded-full bg-white/20 hover:bg-white/30 text-white transition-colors"
-                                                    aria-label={t('dashboard.balanceDetailsTooltip')}
-                                                >
-                                                    <Info size={14} />
-                                                </button>
-                                            </Advanced>
+                                                    }
+                                                }}
+                                                className="p-2 -m-1 rounded-full text-theme-light hover:text-theme-secondary hover:bg-bg-app transition-colors cursor-pointer"
+                                                aria-label={t('dashboard.balanceDetailsTooltip')}
+                                            >
+                                                <Info size={15} />
+                                            </button>
+                                            <ChevronRight
+                                                size={16}
+                                                aria-hidden="true"
+                                                className="text-theme-light group-hover:text-theme-secondary group-hover:translate-x-0.5 transition-all shrink-0"
+                                            />
                                         </div>
                                     </div>
 
-                                    <div className="relative z-10 flex flex-col items-start">
-                                        <span className={`${isCompact ? 'text-2xl sm:text-3xl' : 'text-4xl'} font-black text-white tracking-tighter tabular-nums max-w-full truncate`}>
-                                            {balanceViewMode === 'net'
-                                                ? formatSignedNetBalance(
-                                                      balance.netBalance || balance.totalAmount,
-                                                  )
-                                                : formatAmount(balance.totalAmount)}
-                                        </span>
+                                    <div className="flex flex-col items-start min-w-0">
+                                        <div className="flex flex-wrap items-baseline gap-x-2 max-w-full min-w-0">
+                                            <span
+                                                className={`text-2xl sm:text-3xl font-black tracking-tight tabular-nums max-w-full truncate ${
+                                                    isNegativeNet
+                                                        ? 'text-rose-700'
+                                                        : 'text-theme-secondary'
+                                                }`}
+                                            >
+                                                {balanceViewMode === 'net'
+                                                    ? formatSignedNetBalance(rawAmount)
+                                                    : formatAmount(balance.totalAmount)}
+                                            </span>
+                                            <span className="text-sm font-medium text-theme-light truncate max-w-full">
+                                                {formatUnit(balance.displayCurrency, rawAmount, {
+                                                    standardUuid: balance.standardUuid,
+                                                    standardName: balance.standardName,
+                                                    isTestVoucher: balance.isTestVoucher,
+                                                })}
+                                            </span>
+                                        </div>
                                         {balanceViewMode === 'net' &&
                                             balance.ownAvailableAmount &&
                                             parseFloat(balance.ownAvailableAmount) > 0 && (
-                                                <span className="text-[11px] font-medium text-white/80 mt-1">
+                                                <span className="text-xs font-medium text-theme-light mt-0.5">
                                                     {t('dashboard.ownFrameAvailable', {
                                                         amount: formatAmount(balance.ownAvailableAmount),
                                                     })}
                                                 </span>
                                             )}
                                     </div>
-
-                                    <div className="relative z-10 flex justify-end">
-                                        <div className="text-[10px] font-bold text-white/40 uppercase tracking-widest group-hover:text-white transition-colors">
-                                            {t('dashboard.viewDetails')}
-                                        </div>
-                                    </div>
                                 </Card>
                             );
                         })}
-
-                        {balances.length === 1 && (
-                            <Card
-                                variant="none"
-                                className="border-2 border-dashed border-theme-subtle bg-transparent p-6 h-48 flex flex-col items-center justify-center text-theme-placeholder hover:border-theme-primary hover:text-theme-primary transition-all group cursor-pointer"
-                                hover
-                                onClick={() =>
-                                    onProtectedNavigate({
-                                        view: 'create_voucher',
-                                        previousView: { view: 'logged_in' },
-                                    })
-                                }
-                            >
-                                <Plus
-                                    size={32}
-                                    className="mb-2 opacity-50 group-hover:scale-110 transition-transform"
-                                />
-                                <span className="text-sm font-bold uppercase tracking-widest">
-                                    {t('voucher.create')}
-                                </span>
-                            </Card>
-                        )}
 
                         {sortedBalances.length > COMPACT_THRESHOLD && (
                             <div className="col-span-full flex justify-center">
                                 <button
                                     type="button"
                                     data-testid="toggle-all-balances-btn"
-                                    onClick={() => setShowAllBalances((prev) => !prev)}
+                                    onClick={() => {
+                                        setActiveInfoPopover(null);
+                                        setPopoverAnchorRect(null);
+                                        setShowAllBalances((prev) => !prev);
+                                    }}
                                     className="text-xs font-bold text-theme-primary hover:underline cursor-pointer px-3 py-1.5"
                                 >
                                     {showAllBalances
@@ -377,64 +367,53 @@ export function BalanceSummaryCards({
                 )}
             </section>
 
-            <Advanced>
-                {activeBalance &&
-                    popoverPos &&
-                    createPortal(
-                        <div
-                            ref={popoverRef}
-                            style={{ top: `${popoverPos.top}px`, left: `${popoverPos.left}px` }}
-                            onClick={(e) => e.stopPropagation()}
-                            onMouseEnter={() => {
-                                if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-                            }}
-                            onMouseLeave={() => {
-                                closeTimerRef.current = setTimeout(() => {
-                                    setActiveInfoPopover(null);
-                                    setPopoverAnchorRect(null);
-                                }, 200);
-                            }}
-                            className="fixed z-[9999] w-64 p-3 bg-slate-900/95 backdrop-blur-md text-white rounded-2xl shadow-2xl border border-white/20 text-xs space-y-2 pointer-events-auto animate-in fade-in zoom-in-95 duration-150"
-                        >
-                            <div className="font-bold border-b border-white/10 pb-1 text-white/90">
-                                {t('dashboard.balanceBreakdownTitle')}
-                            </div>
-                            <div className="flex justify-between items-center text-white/80">
-                                <span>{t('dashboard.breakdownReceived')}:</span>
-                                <span className="font-mono font-bold text-emerald-400">
-                                    +{formatAmount(activeBalance.receivedAmount || activeBalance.totalAmount)}
-                                </span>
-                            </div>
-                            <div className="flex justify-between items-center text-white/80">
-                                <span>{t('dashboard.breakdownOwnAvailable')}:</span>
-                                <span className="font-mono font-bold text-sky-400">
-                                    +{formatAmount(activeBalance.ownAvailableAmount || '0')}
-                                </span>
-                            </div>
-                            <div className="flex justify-between items-center text-white/80">
-                                <span>{t('dashboard.breakdownOwnCirculating')}:</span>
-                                <span className="font-mono font-bold text-amber-400">
-                                    -{formatAmount(activeBalance.ownCirculatingAmount || '0')}
-                                </span>
-                            </div>
-                            <div className="border-t border-white/10 pt-1 flex justify-between items-center font-bold">
-                                <span className="text-white/90">{t('dashboard.breakdownNet')}:</span>
-                                <span
-                                    className={`font-mono ${
-                                        parseFloat(activeBalance.netBalance || '0') < 0
-                                            ? 'text-rose-400'
-                                            : 'text-emerald-400'
-                                    }`}
-                                >
-                                    {formatSignedNetBalance(
-                                        activeBalance.netBalance || activeBalance.totalAmount,
-                                    )}
-                                </span>
-                            </div>
-                        </div>,
-                        document.body,
-                    )}
-            </Advanced>
+            {activeBalance &&
+                popoverPos &&
+                createPortal(
+                    <div
+                        ref={popoverRef}
+                        style={{ top: `${popoverPos.top}px`, left: `${popoverPos.left}px` }}
+                        onClick={(e) => e.stopPropagation()}
+                        className="fixed z-[9999] w-64 p-3 bg-slate-900/95 backdrop-blur-md text-white rounded-2xl shadow-2xl border border-white/20 text-xs space-y-2 pointer-events-auto animate-in fade-in zoom-in-95 duration-150"
+                    >
+                        <div className="font-bold border-b border-white/10 pb-1 text-white/90">
+                            {t('dashboard.balanceBreakdownTitle')}
+                        </div>
+                        <div className="flex justify-between items-center text-white/80">
+                            <span>{t('dashboard.breakdownReceived')}:</span>
+                            <span className="font-mono font-bold text-emerald-400">
+                                +{formatAmount(activeBalance.receivedAmount || activeBalance.totalAmount)}
+                            </span>
+                        </div>
+                        <div className="flex justify-between items-center text-white/80">
+                            <span>{t('dashboard.breakdownOwnAvailable')}:</span>
+                            <span className="font-mono font-bold text-sky-400">
+                                +{formatAmount(activeBalance.ownAvailableAmount || '0')}
+                            </span>
+                        </div>
+                        <div className="flex justify-between items-center text-white/80">
+                            <span>{t('dashboard.breakdownOwnCirculating')}:</span>
+                            <span className="font-mono font-bold text-amber-400">
+                                -{formatAmount(activeBalance.ownCirculatingAmount || '0')}
+                            </span>
+                        </div>
+                        <div className="border-t border-white/10 pt-1 flex justify-between items-center font-bold">
+                            <span className="text-white/90">{t('dashboard.breakdownNet')}:</span>
+                            <span
+                                className={`font-mono ${
+                                    parseFloat(activeBalance.netBalance || '0') < 0
+                                        ? 'text-rose-400'
+                                        : 'text-emerald-400'
+                                }`}
+                            >
+                                {formatSignedNetBalance(
+                                    activeBalance.netBalance || activeBalance.totalAmount,
+                                )}
+                            </span>
+                        </div>
+                    </div>,
+                    document.body,
+                )}
         </>
     );
 }
