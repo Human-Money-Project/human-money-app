@@ -19,11 +19,12 @@ import {
     Plus, 
     History,
     ArrowUpRight,
-    ArrowDownLeft
+    ArrowDownLeft,
+    ChevronDown
 } from "lucide-react";
 
 import { useNavigation } from "../../context/NavigationContext";
-import { useVoucherFilters } from "../../hooks/useVoucherFilters";
+import { getVoucherStatusKey, matchesVoucherQuery, useVoucherFilters } from "../../hooks/useVoucherFilters";
 import { isSameIdentity } from "../../utils/userIdHelper";
 import { VOUCHER_EXPIRING_SOON_DAYS } from "../../utils/walletEvents";
 import { VoucherFilterBar } from "../voucher/VoucherFilterBar";
@@ -38,7 +39,17 @@ export function WalletView() {
         overview: EndorsementOverview | null;
         error: string | null;
     }>({ loading: true, overview: null, error: null });
-    const [activeTab, setActiveTab] = useState<'vouchers' | 'endorsements'>('vouchers');
+    const initialTab = appState.view === 'wallet' ? appState.initialTab : undefined;
+    const [activeTab, setActiveTab] = useState<'vouchers' | 'endorsements'>(
+        initialTab === 'endorsements' ? 'endorsements' : 'vouchers'
+    );
+    const [isArchiveExpanded, setIsArchiveExpanded] = useState(false);
+
+    useEffect(() => {
+        if (initialTab === 'endorsements' || initialTab === 'vouchers') {
+            setActiveTab(initialTab);
+        }
+    }, [initialTab]);
     const [ownUserId, setOwnUserId] = useState<string>("");
     const [pendingSignRequests, setPendingSignRequests] = useState<FrontendPendingSignRequest[]>([]);
     const [openSentSignRequests, setOpenSentSignRequests] = useState<OpenSentSignRequestItem[]>([]);
@@ -54,6 +65,25 @@ export function WalletView() {
         initialExpiringDays && initialExpiringDays > 0
             ? initialExpiringDays
             : VOUCHER_EXPIRING_SOON_DAYS;
+
+    const { currentVouchers, archivedVouchers } = useMemo(() => {
+        const current: VoucherSummary[] = [];
+        const archived: VoucherSummary[] = [];
+        for (const v of vouchers || []) {
+            if (!v) continue;
+            const statusKey = getVoucherStatusKey(v.status);
+            if (statusKey === 'endorsed') {
+                // Co-signed foreign vouchers live exclusively in the Endorsements tab.
+                continue;
+            }
+            if (statusKey === 'archived') {
+                archived.push(v);
+            } else {
+                current.push(v);
+            }
+        }
+        return { currentVouchers: current, archivedVouchers: archived };
+    }, [vouchers]);
 
     const {
         statusFilters,
@@ -76,7 +106,7 @@ export function WalletView() {
         toggleStandardFilter,
         resetFilters
     } = useVoucherFilters({ 
-        vouchers, 
+        vouchers: currentVouchers, 
         ownUserId,
         initialStatusFilter, 
         initialStandardFilter,
@@ -172,33 +202,69 @@ export function WalletView() {
         };
     }, [loadWalletData]);
 
+    const walletReturnView = useMemo(
+        () => (appState.view === 'wallet' ? { ...appState, initialTab: activeTab } : appState),
+        [appState, activeTab],
+    );
+
     const handleOpenVoucher = useCallback((voucherId: string) => {
-        navigate({ view: "voucher_details", voucherId, previousView: appState });
-    }, [navigate, appState]);
+        navigate({ view: "voucher_details", voucherId, previousView: walletReturnView });
+    }, [navigate, walletReturnView]);
 
     const handleRequestSignature = useCallback((voucherId: string, e: React.MouseEvent) => {
         e.stopPropagation();
-        navigate({ view: "voucher_details", voucherId, previousView: appState });
-    }, [navigate, appState]);
+        navigate({ view: "voucher_details", voucherId, previousView: walletReturnView });
+    }, [navigate, walletReturnView]);
 
-    const allStatusNames = ['active', 'incomplete', 'pending_reconciliation', 'expired', 'archived', 'quarantined'];
+    const allStatusNames = ['active', 'incomplete', 'pending_reconciliation', 'expired', 'quarantined'];
     const availableStatuses = allStatusNames.filter(s => statusCounts[s] > 0 || statusFilters.includes(s));
     const availableStandards = useMemo(
         () =>
             Array.from(
-                new Set((vouchers || []).map((v) => v?.displayStandardName).filter(Boolean)),
+                new Set(currentVouchers.map((v) => v?.displayStandardName).filter(Boolean)),
             ).sort() as string[],
-        [vouchers],
+        [currentVouchers],
     );
+    const trimmedSearchQuery = searchQuery.trim().toLowerCase();
+    const visibleArchivedVouchers = useMemo(() => {
+        if (archivedVouchers.length === 0) return [];
+        const filtered = archivedVouchers.filter((v) => {
+            if (standardFilters.length > 0 && !standardFilters.includes(v.displayStandardName || '')) {
+                return false;
+            }
+            if (originFilter === 'own') {
+                if (!ownUserId || !isSameIdentity(v.creatorId, ownUserId)) return false;
+            } else if (originFilter === 'received') {
+                if (ownUserId && isSameIdentity(v.creatorId, ownUserId)) return false;
+            }
+            if (modeFilter === 'real' && v.isTestVoucher) return false;
+            if (modeFilter === 'test' && !v.isTestVoucher) return false;
+            if (trimmedSearchQuery && !matchesVoucherQuery(v, trimmedSearchQuery)) {
+                return false;
+            }
+            return true;
+        });
+        return [...filtered].sort((a, b) => {
+            const parsedA = a.validUntil ? Date.parse(a.validUntil) : NaN;
+            const parsedB = b.validUntil ? Date.parse(b.validUntil) : NaN;
+            const timeA = Number.isFinite(parsedA) ? parsedA : 0;
+            const timeB = Number.isFinite(parsedB) ? parsedB : 0;
+            return timeB - timeA;
+        });
+    }, [archivedVouchers, standardFilters, originFilter, modeFilter, ownUserId, trimmedSearchQuery]);
+    const showArchiveSection =
+        statusFilters.length === 0 &&
+        !expiringSoonOnly &&
+        visibleArchivedVouchers.length > 0;
     const draftVouchers = useMemo(
         () =>
-            (vouchers || []).filter(
+            currentVouchers.filter(
                 (v) =>
                     v.status === 'incomplete' &&
                     Boolean(ownUserId) &&
                     isSameIdentity(v.creatorId, ownUserId),
             ),
-        [vouchers, ownUserId],
+        [currentVouchers, ownUserId],
     );
     const activeEndorsementCount =
         (endorsementState.overview?.groups ?? []).reduce(
@@ -234,7 +300,7 @@ export function WalletView() {
                         <span className="hidden @[375px]:inline whitespace-nowrap">{t('transfer.receive')}</span>
                     </Button>
                     <Button 
-                        onClick={() => navigate({ view: 'create_voucher', previousView: appState })} 
+                        onClick={() => navigate({ view: 'create_voucher', previousView: walletReturnView })} 
                         size="sm" 
                         variant="primary"
                         className="gap-1.5 px-2.5 @[420px]:px-4"
@@ -318,15 +384,19 @@ export function WalletView() {
                     )) : (
                         <div className="text-center py-16 px-6 bg-white/50 rounded-3xl border-2 border-dashed border-theme-subtle/50 space-y-4">
                             <History size={48} className="mx-auto text-theme-light opacity-20" />
-                            <p className="text-sm font-black text-theme-placeholder uppercase tracking-[0.2em]">{t('wallet.noVouchersFound')}</p>
+                            <p className="text-sm font-black text-theme-placeholder uppercase tracking-[0.2em]">
+                                {activeFilterCount === 0 && archivedVouchers.length > 0
+                                    ? t('wallet.noCurrentVouchers')
+                                    : t('wallet.noVouchersFound')}
+                            </p>
                             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                                {vouchers.length > 0 ? (
+                                {activeFilterCount > 0 ? (
                                     <Button variant="outline" size="sm" onClick={resetFilters}>
                                         {t('voucher.filter.reset')}
                                     </Button>
                                 ) : (
                                     <>
-                                        <Button variant="primary" size="sm" onClick={() => navigate({ view: 'create_voucher', previousView: appState })}>
+                                        <Button variant="primary" size="sm" onClick={() => navigate({ view: 'create_voucher', previousView: walletReturnView })}>
                                             {t('voucher.create')}
                                         </Button>
                                         <Button variant="outline" size="sm" onClick={() => navigate({ view: 'receive_bundle' })}>
@@ -338,6 +408,60 @@ export function WalletView() {
                         </div>
                     )}
                 </div>
+
+                {showArchiveSection && (
+                    <div className="pt-2 space-y-3" data-testid="wallet-archive-section">
+                        <button
+                            type="button"
+                            data-testid="wallet-archive-toggle"
+                            aria-expanded={isArchiveExpanded}
+                            onClick={() => setIsArchiveExpanded((prev) => !prev)}
+                            className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-white/60 border border-theme-subtle/50 hover:bg-white transition-colors text-left cursor-pointer"
+                        >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                                <History size={16} className="text-theme-light shrink-0" />
+                                <div className="min-w-0">
+                                    <span className="text-xs font-black text-theme-secondary uppercase tracking-wider">
+                                        {t('wallet.archiveSectionTitle', { count: visibleArchivedVouchers.length })}
+                                    </span>
+                                    {trimmedSearchQuery.length > 0 && !isArchiveExpanded ? (
+                                        <span className="block sm:inline text-xs text-theme-light sm:ml-2">
+                                            {t('wallet.archiveSearchMatches', { count: visibleArchivedVouchers.length })}
+                                        </span>
+                                    ) : (
+                                        <span className="hidden sm:inline text-xs text-theme-light ml-2">
+                                            {t('wallet.archiveSectionHint')}
+                                        </span>
+                                    )}
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                                {trimmedSearchQuery.length > 0 && !isArchiveExpanded && (
+                                    <span className="text-xs font-bold text-theme-primary">
+                                        {t('wallet.archiveShowMatches')}
+                                    </span>
+                                )}
+                                <ChevronDown
+                                    size={16}
+                                    className={`text-theme-light transition-transform duration-200 ${isArchiveExpanded ? 'rotate-180' : ''}`}
+                                />
+                            </div>
+                        </button>
+
+                        {isArchiveExpanded && (
+                            <div className="space-y-4" data-testid="wallet-archive-list">
+                                {visibleArchivedVouchers.map((v) => (
+                                    <VoucherCard
+                                        key={v.localInstanceId}
+                                        voucher={v}
+                                        mode="view"
+                                        onOpen={handleOpenVoucher}
+                                    />
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                )}
                     </>
                 )}
             </div>

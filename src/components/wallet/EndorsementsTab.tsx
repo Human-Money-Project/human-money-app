@@ -189,7 +189,11 @@ export function EndorsementsTab({
         if (onOpenVoucherDetails) {
             onOpenVoucherDetails(localInstanceId);
         } else {
-            navigate({ view: "voucher_details", voucherId: localInstanceId, previousView: appState });
+            const returnView =
+                appState.view === "wallet"
+                    ? { ...appState, initialTab: "endorsements" as const }
+                    : appState;
+            navigate({ view: "voucher_details", voucherId: localInstanceId, previousView: returnView });
         }
     };
 
@@ -225,7 +229,7 @@ export function EndorsementsTab({
         return selectedGroup.counterparties
             .map((cp) => {
                 const filteredEntries = activeOnly
-                    ? cp.entries.filter((e) => e.status === "active")
+                    ? cp.entries.filter((e) => e.status === "active" || e.isQuarantined)
                     : cp.entries;
                 return { cp, filteredEntries };
             })
@@ -235,7 +239,7 @@ export function EndorsementsTab({
     const visibleExpiryEntries = useMemo(() => {
         if (!selectedGroup) return [];
         const base = activeOnly
-            ? selectedGroup.allEntries.filter((e) => e.status === "active")
+            ? selectedGroup.allEntries.filter((e) => e.status === "active" || e.isQuarantined)
             : [...selectedGroup.allEntries];
         return base.sort((a, b) => {
             const ta = Date.parse(a.validUntil);

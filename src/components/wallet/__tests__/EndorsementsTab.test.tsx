@@ -432,7 +432,7 @@ describe('EndorsementsTab', () => {
         expect(mockNavigate).toHaveBeenCalledWith({
             view: 'voucher_details',
             voucherId: 'local-g1',
-            previousView: { view: 'wallet' },
+            previousView: { view: 'wallet', initialTab: 'endorsements' },
         });
 
         fireEvent.click(screen.getByTestId('endorsements-view-expiry'));
@@ -441,6 +441,77 @@ describe('EndorsementsTab', () => {
         expect(buttons[0].getAttribute('data-testid')).toBe('open-expiry-endorsement-local-d1-did:key:zAlice');
         expect(buttons[1].getAttribute('data-testid')).toBe('open-expiry-endorsement-local-r1-did:key:zAlice');
         expect(buttons[2].getAttribute('data-testid')).toBe('open-expiry-endorsement-local-g1-did:key:zAlice');
+    });
+
+    it('keeps quarantined endorsed vouchers visible even when activeOnly is enabled and entry is expiredOrSettled', async () => {
+        const quarantinedEntry = {
+            localInstanceId: 'local-q1',
+            voucherId: 'vid-q1',
+            direction: 'given' as const,
+            status: 'expiredOrSettled' as const,
+            role: 'guarantor',
+            nominalAmount: '25',
+            validUntil: '2025-01-01T00:00:00Z',
+            signatureTime: '2024-01-01T00:00:00Z',
+            counterpartyDid: 'did:key:zAlice',
+            counterpartyName: 'Alice',
+            isFullyRedeemed: false,
+            isQuarantined: true,
+        };
+        const quarantinedOverview: EndorsementOverview = {
+            ownIncompleteDraftsCount: 0,
+            groups: [
+                {
+                    standardUuid: 'minuto-uuid',
+                    displayStandardName: 'Minuto',
+                    displayCurrency: 'MIN',
+                    isTestVoucher: false,
+                    role: 'guarantor',
+                    roleCategory: 'liability',
+                    carriesLiability: true,
+                    givenActiveTotal: '0',
+                    givenActiveCount: 0,
+                    givenAllTotal: '25',
+                    givenAllCount: 1,
+                    receivedActiveTotal: '0',
+                    receivedActiveCount: 0,
+                    receivedAllTotal: '0',
+                    receivedAllCount: 0,
+                    draftCount: 0,
+                    counterparties: [
+                        {
+                            counterpartyKeyHex: 'alice-hex',
+                            counterpartyDid: 'did:key:zAlice',
+                            counterpartyName: 'Alice',
+                            givenActiveAmount: '0',
+                            givenActiveCount: 0,
+                            givenAllAmount: '25',
+                            givenAllCount: 1,
+                            receivedActiveAmount: '0',
+                            receivedActiveCount: 0,
+                            receivedAllAmount: '0',
+                            receivedAllCount: 0,
+                            netActiveBalance: '0',
+                            netAllBalance: '25',
+                            draftCount: 0,
+                            entries: [quarantinedEntry],
+                        },
+                    ],
+                    allEntries: [quarantinedEntry],
+                },
+            ],
+        };
+        vi.mocked(voucherService.getEndorsementOverview).mockResolvedValue(quarantinedOverview);
+
+        render(<EndorsementsTab />);
+
+        await screen.findByTestId('endorsement-summary-given');
+        // activeOnly is enabled by default; quarantined entry must remain visible in both views
+        fireEvent.click(screen.getByTestId('counterparty-toggle-alice-hex'));
+        expect(screen.getByTestId('open-endorsement-local-q1')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByTestId('endorsements-view-expiry'));
+        expect(screen.getByTestId('open-expiry-endorsement-local-q1-did:key:zAlice')).toBeInTheDocument();
     });
 
     it('renders Core all-mode high-precision totals (>8 decimals), handles "-0"/"0.00" balanced netAllBalance, and keeps count-based reciprocity for non-liability roles', async () => {

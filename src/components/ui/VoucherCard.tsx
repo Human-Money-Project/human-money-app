@@ -115,6 +115,7 @@ export const VoucherCard = React.memo(({
         ? selectedAmount 
         : voucher.currentAmount;
     const isSelectable = mode === 'select' || mode === 'adjustable';
+    const isArchivedView = mode === 'view' && statusName === 'archived';
 
     return (
         <div className="relative group">
@@ -127,6 +128,8 @@ export const VoucherCard = React.memo(({
             <Card 
                 variant="default"
                 className={`p-0 overflow-hidden transition-all duration-500 ${
+                    isArchivedView ? 'opacity-80 hover:opacity-100' : ''
+                } ${
                     isSelectable || (mode === 'view' && onOpen && !onToggleExpand) ? 'cursor-pointer hover:border-theme-primary/50' : ''
                 } ${
                     isExpanded ? 'ring-2 ring-theme-primary ring-offset-4 ring-offset-bg-app' : ''
@@ -178,7 +181,7 @@ export const VoucherCard = React.memo(({
                                     testId="voucher-card-l2-badge"
                                 />
                                 <TrustBadge trust={voucher.trust} size="sm" voucherStatus={statusName} />
-                                {showStatus && (
+                                {showStatus && !isArchivedView && (
                                     statusName === 'active' ? (
                                         <Advanced>
                                             <div className={`flex items-center gap-1.5 px-2 py-1 rounded-full text-[10px] font-black uppercase ${bgColor} ${color}`}>
@@ -222,17 +225,28 @@ export const VoucherCard = React.memo(({
                         {/* Middle Section: Amount & Title */}
                         <div className="px-6 py-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
                             <div>
-                                <div className="flex items-baseline gap-2">
-                                    <h3 className="text-3xl font-black text-theme-primary tracking-tighter">
-                                        {formatAmount(displayAmount, precision)}
-                                    </h3>
-                                    <span className="text-lg font-bold text-theme-light uppercase">
-                                        {formatUnit(voucher.displayCurrency, displayAmount, {
-                                            standardUuid: voucher.voucherStandardUuid,
-                                            isTestVoucher: voucher.isTestVoucher,
-                                        })}
-                                    </span>
-                                </div>
+                                {isArchivedView ? (
+                                    <div className="space-y-0.5" data-testid="voucher-card-archived-summary">
+                                        <h3 className="text-2xl font-black text-theme-light tracking-tight">
+                                            {t('voucher.statusArchived')}
+                                        </h3>
+                                        <p className="text-xs font-bold text-theme-light/80">
+                                            {t('voucher.remainingZero')}
+                                        </p>
+                                    </div>
+                                ) : (
+                                    <div className="flex items-baseline gap-2">
+                                        <h3 className="text-3xl font-black text-theme-primary tracking-tighter">
+                                            {formatAmount(displayAmount, precision)}
+                                        </h3>
+                                        <span className="text-lg font-bold text-theme-light uppercase">
+                                            {formatUnit(voucher.displayCurrency, displayAmount, {
+                                                standardUuid: voucher.voucherStandardUuid,
+                                                isTestVoucher: voucher.isTestVoucher,
+                                            })}
+                                        </span>
+                                    </div>
+                                )}
                                 <div className="flex items-center gap-2 mt-1">
                                     <UserAvatar
                                         size={18}

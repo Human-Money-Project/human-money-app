@@ -17,6 +17,24 @@ interface UseVoucherFiltersProps {
     expiringSoonDays?: number;
 }
 
+export function getVoucherStatusKey(status: VoucherSummary['status'] | string | undefined): string {
+    if (!status) return 'unknown';
+    return (typeof status === 'string' ? status : (Object.keys(status)[0] || 'unknown')).toLowerCase();
+}
+
+export function matchesVoucherQuery(v: VoucherSummary, normalizedQuery: string): boolean {
+    if (!normalizedQuery) return true;
+    const fullName = `${v.creatorFirstName || ''} ${v.creatorLastName || ''}`.toLowerCase();
+    const matchesName = fullName.includes(normalizedQuery);
+    const matchesStandard = (v.displayStandardName || '').toLowerCase().includes(normalizedQuery) ||
+                            (v.rawStandardName || '').toLowerCase().includes(normalizedQuery);
+    const matchesCurrency = (v.displayCurrency || '').toLowerCase().includes(normalizedQuery) ||
+                            (v.unit || '').toLowerCase().includes(normalizedQuery);
+    const matchesId = (v.localInstanceId || '').toLowerCase().includes(normalizedQuery) ||
+                      (v.creatorId || '').toLowerCase().includes(normalizedQuery);
+    return matchesName || matchesStandard || matchesCurrency || matchesId;
+}
+
 export function useVoucherFilters({ 
     vouchers, 
     ownUserId,
@@ -37,7 +55,7 @@ export function useVoucherFilters({
 
     const statusCounts = useMemo(() => (vouchers || []).reduce((acc, v) => {
         if (!v) return acc;
-        const s = (typeof v.status === 'string' ? v.status : (Object.keys(v.status)[0] || 'unknown')).toLowerCase();
+        const s = getVoucherStatusKey(v.status);
         acc[s] = (acc[s] || 0) + 1;
         return acc;
     }, {} as Record<string, number>), [vouchers]);
@@ -57,7 +75,7 @@ export function useVoucherFilters({
             if (!v) return false;
 
             // 1. Status Filter
-            const statusName = (typeof v.status === 'string' ? v.status : (Object.keys(v.status)[0] || 'unknown')).toLowerCase();
+            const statusName = getVoucherStatusKey(v.status);
             if (statusFilters.length > 0 && !statusFilters.includes(statusName)) {
                 return false;
             }
@@ -85,19 +103,8 @@ export function useVoucherFilters({
             }
 
             // 6. Search Query
-            if (query) {
-                const fullName = `${v.creatorFirstName || ''} ${v.creatorLastName || ''}`.toLowerCase();
-                const matchesName = fullName.includes(query);
-                const matchesStandard = (v.displayStandardName || '').toLowerCase().includes(query) ||
-                                        (v.rawStandardName || '').toLowerCase().includes(query);
-                const matchesCurrency = (v.displayCurrency || '').toLowerCase().includes(query) ||
-                                        (v.unit || '').toLowerCase().includes(query);
-                const matchesId = (v.localInstanceId || '').toLowerCase().includes(query) ||
-                                  (v.creatorId || '').toLowerCase().includes(query);
-
-                if (!matchesName && !matchesStandard && !matchesCurrency && !matchesId) {
-                    return false;
-                }
+            if (query && !matchesVoucherQuery(v, query)) {
+                return false;
             }
 
             return true;

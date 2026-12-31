@@ -279,7 +279,7 @@ export type AppState =
     | { view: "sign_request"; voucherData: VoucherDetails; requestMsgId?: string; senderDid?: string; anchorManifestJson?: string; anchorDelegationsJson?: string }
     | { view: "conflict_details"; proofId: string; previousView?: AppState }
     | { view: "conflict_list" }
-    | { view: "wallet"; initialStatusFilter?: string; initialStandardFilter?: string; initialFilter?: 'all' | 'received' | 'own' | 'expiringSoon'; initialExpiringDays?: number }
+    | { view: "wallet"; initialTab?: 'vouchers' | 'endorsements'; initialStatusFilter?: string; initialStandardFilter?: string; initialFilter?: 'all' | 'received' | 'own' | 'expiringSoon'; initialExpiringDays?: number }
     | { view: "marketplace"; selectedDid?: string; initialTab?: 'board' | 'people' | 'mine'; initialOpenEditor?: boolean }
     | { view: "network_atlas"; initialTargetKey?: string; initialDepth?: number; previousView?: AppState }
     | { view: "messages"; initialThreadId?: string; initialFilterAdId?: string }
