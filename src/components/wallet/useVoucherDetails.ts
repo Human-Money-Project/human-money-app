@@ -39,6 +39,8 @@ export function useVoucherDetails(voucherId: string) {
     const [existingContact, setExistingContact] = useState<Contact | null>(null);
     const [showRemoveSignatureModal, setShowRemoveSignatureModal] = useState<string | null>(null);
     const [isRemovingSignature, setIsRemovingSignature] = useState(false);
+    const [showDeleteVoucherModal, setShowDeleteVoucherModal] = useState(false);
+    const [isDeletingVoucher, setIsDeletingVoucher] = useState(false);
     const [proofId, setProofId] = useState<string | null>(null);
     const [trustStatus, setTrustStatus] = useState<TrustStatus>('clean');
     const [userProfile, setUserProfile] = useState<PublicProfile | null>(null);
@@ -391,6 +393,36 @@ export function useVoucherDetails(voucherId: string) {
         }
     };
 
+    const handleDeleteVoucher = async () => {
+        if (!details || isDeletingVoucher) return;
+        setIsDeletingVoucher(true);
+        try {
+            let deleted = false;
+            await protectAction(async (pwd) => {
+                await voucherService.deleteIncompleteVoucher(
+                    details.localInstanceId,
+                    pwd || undefined,
+                );
+                deleted = true;
+            });
+            if (!deleted || !mountedRef.current) return;
+            setShowDeleteVoucherModal(false);
+            navigate({ view: 'wallet' });
+        } catch (e) {
+            if (!mountedRef.current) return;
+            logger.error(`Failed to delete unused voucher: ${stringifyError(e)}`);
+            setShowDeleteVoucherModal(false);
+            setSignatureImportFeedback({
+                type: 'error',
+                msg: t('voucher.deleteVoucherFailed', { error: translateError(e, t) }),
+            });
+        } finally {
+            if (mountedRef.current) {
+                setIsDeletingVoucher(false);
+            }
+        }
+    };
+
     return {
         i18n,
         navigate,
@@ -415,6 +447,9 @@ export function useVoucherDetails(voucherId: string) {
         showRemoveSignatureModal,
         setShowRemoveSignatureModal,
         isRemovingSignature,
+        showDeleteVoucherModal,
+        setShowDeleteVoucherModal,
+        isDeletingVoucher,
         proofId,
         trustStatus,
         userProfile,
@@ -453,5 +488,6 @@ export function useVoucherDetails(voucherId: string) {
         executeSignatureAttachment,
         handleImportSignatureFile,
         handleRemoveSignature,
+        handleDeleteVoucher,
     };
 }

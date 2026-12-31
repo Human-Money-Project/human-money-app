@@ -14,11 +14,18 @@ import {
 import { voucherService } from "../../services/voucherService";
 import { useNavigation } from "../../context/NavigationContext";
 import {
+    Contact,
     EndorsementCounterpartySummary,
     EndorsementGroup,
     EndorsementOverview,
     EndorsementVoucherEntry,
+    FrontendPendingSignRequest,
+    VoucherSummary,
 } from "../../types";
+import {
+    OpenSignatureRequestsPanel,
+    type OpenSentSignRequestItem,
+} from "./OpenSignatureRequestsPanel";
 import { translateSignatureRole } from "../../utils/signatureHints";
 import { formatDate } from "../../utils/format";
 import { stringifyError, translateError } from "../../utils/errorHelper";
@@ -52,6 +59,11 @@ interface EndorsementsTabProps {
         overview: EndorsementOverview | null;
         error: string | null;
     };
+    pendingSignRequests?: FrontendPendingSignRequest[];
+    openSentSignRequests?: OpenSentSignRequestItem[];
+    draftVouchers?: VoucherSummary[];
+    contacts?: Contact[];
+    onRequestsChanged?: () => void;
     onOpenVoucherDetails?: (localInstanceId: string) => void;
 }
 
@@ -70,7 +82,15 @@ function standardKey(g: Pick<EndorsementGroup, "standardUuid" | "isTestVoucher">
     return `${g.standardUuid}::${g.isTestVoucher ? "test" : "real"}`;
 }
 
-export function EndorsementsTab({ externalState, onOpenVoucherDetails }: EndorsementsTabProps) {
+export function EndorsementsTab({
+    externalState,
+    pendingSignRequests = [],
+    openSentSignRequests = [],
+    draftVouchers = [],
+    contacts = [],
+    onRequestsChanged,
+    onOpenVoucherDetails,
+}: EndorsementsTabProps) {
     const { t } = useTranslation();
     const { navigate, appState } = useNavigation();
 
@@ -247,11 +267,26 @@ export function EndorsementsTab({ externalState, onOpenVoucherDetails }: Endorse
     }
 
     const ownDraftsCount = overview?.ownIncompleteDraftsCount ?? 0;
+    const hasOpenRequests =
+        pendingSignRequests.length > 0 ||
+        openSentSignRequests.length > 0 ||
+        draftVouchers.length > 0;
+    const openRequestsPanel = hasOpenRequests ? (
+        <OpenSignatureRequestsPanel
+            receivedRequests={pendingSignRequests}
+            sentRequests={openSentSignRequests}
+            draftVouchers={draftVouchers}
+            contacts={contacts}
+            onOpenVoucherDetails={openVoucher}
+            onChanged={onRequestsChanged}
+        />
+    ) : null;
 
     if (groups.length === 0) {
         return (
             <div className="space-y-4">
-                {ownDraftsCount > 0 && (
+                {openRequestsPanel}
+                {!hasOpenRequests && ownDraftsCount > 0 && (
                     <AlertBanner variant="info" data-testid="endorsements-drafts-banner">
                         {t("wallet.endorsements.draftsPendingBanner", { count: ownDraftsCount })}
                     </AlertBanner>
@@ -309,7 +344,8 @@ export function EndorsementsTab({ externalState, onOpenVoucherDetails }: Endorse
 
     return (
         <div className="space-y-6" data-testid="endorsements-tab-content">
-            {ownDraftsCount > 0 && (
+            {openRequestsPanel}
+            {!hasOpenRequests && ownDraftsCount > 0 && (
                 <AlertBanner variant="info" data-testid="endorsements-drafts-banner">
                     {t("wallet.endorsements.draftsPendingBanner", { count: ownDraftsCount })}
                 </AlertBanner>

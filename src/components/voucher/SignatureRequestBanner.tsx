@@ -22,6 +22,7 @@ interface SignatureRequestBannerProps {
     hint?: string | null;
     progressText?: string | null;
     pendingRequestsText?: string | null;
+    hasSentRequests?: boolean;
 }
 
 export const SignatureRequestBanner: React.FC<SignatureRequestBannerProps> = ({
@@ -30,6 +31,7 @@ export const SignatureRequestBanner: React.FC<SignatureRequestBannerProps> = ({
     hint,
     progressText,
     pendingRequestsText,
+    hasSentRequests = false,
 }) => {
     const { t } = useTranslation();
 
@@ -52,6 +54,14 @@ export const SignatureRequestBanner: React.FC<SignatureRequestBannerProps> = ({
                                 <span>{progressText}</span>
                             </div>
                         )}
+                        {!hasSentRequests && (
+                            <p
+                                data-testid="voucher-sign-steps-hint"
+                                className="text-xs text-theme-secondary leading-snug pt-0.5"
+                            >
+                                {t('voucher.signRequest.twoStepHint')}
+                            </p>
+                        )}
                         {pendingRequestsText && (
                             <div
                                 data-testid="voucher-pending-sign-requests"
@@ -63,27 +73,39 @@ export const SignatureRequestBanner: React.FC<SignatureRequestBannerProps> = ({
                         )}
                     </div>
                 </div>
-                <div className="flex items-center gap-2.5 w-full lg:w-auto justify-end flex-wrap">
-                    {onImportSignature && (
-                        <Button 
-                            size="sm" 
-                            variant="outline"
-                            onClick={onImportSignature}
-                            className="bg-white/90 hover:bg-white text-xs font-bold gap-2 px-4 shadow-sm"
-                        >
-                            <Upload size={14} />
-                            {t('voucher.importSignatureBtn')}
-                        </Button>
-                    )}
+                <div className="flex flex-col items-stretch sm:items-end gap-2 w-full lg:w-auto shrink-0">
                     <Button 
                         size="sm" 
                         variant="primary"
                         onClick={onAction}
+                        data-testid="request-signatures-btn"
                         className="text-xs font-bold gap-2 px-5"
                     >
                         <FileSignature size={14} />
                         {t('voucher.requestSignaturesBtn')}
                     </Button>
+                    {onImportSignature && (hasSentRequests ? (
+                        <Button 
+                            size="sm" 
+                            variant="outline"
+                            onClick={onImportSignature}
+                            data-testid="import-signature-btn"
+                            className="bg-white/90 hover:bg-white text-xs font-bold gap-2 px-4 shadow-sm"
+                        >
+                            <Upload size={14} />
+                            {t('voucher.importSignatureBtn')}
+                        </Button>
+                    ) : (
+                        <button
+                            type="button"
+                            onClick={onImportSignature}
+                            data-testid="import-signature-secondary-link"
+                            className="inline-flex items-center justify-center sm:justify-end gap-1.5 text-[11px] font-semibold text-theme-light hover:text-theme-primary underline underline-offset-2 cursor-pointer transition-colors"
+                        >
+                            <Upload size={12} />
+                            <span>{t('voucher.importSignatureExistingLink')}</span>
+                        </button>
+                    ))}
                 </div>
             </Card>
             

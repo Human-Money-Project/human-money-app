@@ -68,6 +68,35 @@ export const postService = {
         return Array.isArray(res) ? res : [];
     },
 
+    getAllOpenSentSignRequests: async (): Promise<
+        Array<{
+            voucherId: string;
+            localInstanceId: string;
+            recipientDid: string;
+            sentAt: number;
+            channel: 'postbox' | 'file';
+            nominalAmount: string;
+            displayCurrency: string;
+            displayStandardName: string;
+            isTestVoucher: boolean;
+        }>
+    > => {
+        const res = await invoke<
+            Array<{
+                voucherId: string;
+                localInstanceId: string;
+                recipientDid: string;
+                sentAt: number;
+                channel: 'postbox' | 'file';
+                nominalAmount: string;
+                displayCurrency: string;
+                displayStandardName: string;
+                isTestVoucher: boolean;
+            }>
+        >("get_all_open_sent_sign_requests");
+        return Array.isArray(res) ? res : [];
+    },
+
     recordSentSignRequest: async (
         voucherId: string,
         recipientDid: string,
@@ -79,6 +108,20 @@ export const postService = {
             voucherId,
             recipientDid,
             channel,
+            password: password || undefined,
+        });
+        notifyPostInboxUpdated();
+    },
+
+    deleteSentSignRequest: async (
+        voucherId: string,
+        recipientDid: string,
+        password?: string
+    ): Promise<void> => {
+        if (!voucherId || !recipientDid) return;
+        await invoke<void>("delete_sent_sign_request", {
+            voucherId,
+            recipientDid,
             password: password || undefined,
         });
         notifyPostInboxUpdated();

@@ -12,6 +12,7 @@ import {
     Clock,
     ShieldAlert,
     Store,
+    Trash2,
     WifiOff,
 } from 'lucide-react';
 import type { VoucherStatus } from '../../types';
@@ -268,6 +269,39 @@ export function VoucherDetailsView() {
         Boolean(voucher.creator.id);
     const canClaimAtGuarantor =
         statusInfo.id === 'active' && !details.isExpired && !isOwnVoucher && guarantorSignatures.length > 0;
+    const hasSingleInitTx =
+        voucher.transactions.length === 1 && voucher.transactions[0]?.tType === 'init';
+    const hasExternalSignatures = (voucher.signatures || []).some((s) => {
+        const role = (s.role || '').toLowerCase();
+        return role !== 'creator' && role !== 'issuer';
+    });
+    const canDeleteUnusedVoucher =
+        isOwnVoucher &&
+        hasSingleInitTx &&
+        (statusInfo.id === 'incomplete' ||
+            statusInfo.id === 'active' ||
+            statusInfo.id === 'expired');
+    const deleteVoucherTitle =
+        statusInfo.id === 'incomplete'
+            ? t('voucher.deleteDraftTitle')
+            : t('voucher.deleteUnusedTitle');
+    const deleteVoucherDescription = (() => {
+        if (statusInfo.id === 'incomplete') {
+            if (hasExternalSignatures && sentSignRequests.length > 0) {
+                return t('voucher.deleteDraftConfirmWithSignedAndRequests');
+            }
+            if (hasExternalSignatures) {
+                return t('voucher.deleteDraftConfirmWithSigned');
+            }
+            if (sentSignRequests.length > 0) {
+                return t('voucher.deleteDraftConfirmWithRequests');
+            }
+            return t('voucher.deleteDraftConfirm');
+        }
+        return hasExternalSignatures
+            ? t('voucher.deleteUnusedConfirmWithGuarantors')
+            : t('voucher.deleteUnusedConfirm');
+    })();
     const formatDateTime = (iso?: string) => (iso ? new Date(iso).toLocaleString() : t('common.na'));
 
     return (
@@ -316,6 +350,7 @@ export function VoucherDetailsView() {
                     signatureHint={signatureHint}
                     guarantorProgress={guarantorProgress}
                     pendingRequestsText={pendingRequestsText}
+                    hasSentRequests={sentSignRequests.length > 0}
                     showJson={state.showJson}
                     onViewProof={(id) =>
                         state.navigate({ view: 'conflict_details', proofId: id, previousView: appState })
@@ -838,6 +873,25 @@ export function VoucherDetailsView() {
                                     </div>
                                 </AlertBanner>
                             )}
+
+                        {canDeleteUnusedVoucher && (
+                            <div className="pt-2 flex justify-end">
+                                <button
+                                    type="button"
+                                    data-testid="delete-unused-voucher-btn"
+                                    disabled={state.isDeletingVoucher}
+                                    onClick={() => state.setShowDeleteVoucherModal(true)}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-rose-600 hover:text-rose-700 hover:bg-rose-50 border border-rose-200/80 transition-colors cursor-pointer disabled:opacity-50"
+                                >
+                                    <Trash2 size={14} />
+                                    <span>
+                                        {statusInfo.id === 'incomplete'
+                                            ? t('voucher.deleteDraftBtn')
+                                            : t('voucher.deleteUnusedBtn')}
+                                    </span>
+                                </button>
+                            </div>
+                        )}
                     </div>
                 </div>
             </div>
@@ -892,6 +946,12 @@ export function VoucherDetailsView() {
                 isRemovingSignature={state.isRemovingSignature}
                 onConfirmRemoveSignature={state.handleRemoveSignature}
                 onCancelRemoveSignature={() => state.setShowRemoveSignatureModal(null)}
+                showDeleteVoucherModal={state.showDeleteVoucherModal}
+                isDeletingVoucher={state.isDeletingVoucher}
+                deleteVoucherTitle={deleteVoucherTitle}
+                deleteVoucherDescription={deleteVoucherDescription}
+                onConfirmDeleteVoucher={() => { void state.handleDeleteVoucher(); }}
+                onCancelDeleteVoucher={() => state.setShowDeleteVoucherModal(false)}
             />
         </PageLayout>
     );

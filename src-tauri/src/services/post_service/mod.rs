@@ -43,8 +43,9 @@ pub use inbox_poller::{
 #[cfg(test)]
 pub use outbox::send_wot_handshake_via_post_impl;
 pub use outbox::{
-    accept_wot_handshake_impl, deposit_transfer_to_post_impl,
-    deposit_transfer_to_post_with_hints_impl, reply_detached_signature_via_post_impl,
+    accept_wot_handshake_impl, delete_sent_sign_request_impl, deposit_transfer_to_post_impl,
+    deposit_transfer_to_post_with_hints_impl, get_all_open_sent_sign_requests_impl,
+    reply_detached_signature_via_post_impl,
     get_sent_sign_requests_impl, record_sent_sign_request_impl,
     send_payment_request_via_post_impl, send_resolution_endorsement_via_post_impl,
     send_signing_request_via_post_impl, send_signing_request_via_post_with_tracking_impl,
@@ -53,7 +54,8 @@ pub use outbox::{
 };
 pub(crate) use outbox::{
     deposit_transfer_to_post_with_hints_session, deposit_transfer_to_post_with_session,
-    flush_post_slots_impl, send_wot_handshake_via_post_with_session,
+    flush_post_slots_impl, is_deleted_draft_voucher_id,
+    record_deleted_draft_and_clear_sent_requests, send_wot_handshake_via_post_with_session,
 };
 
 pub(crate) const MAX_PRUNED_OUTBOX_TAG16S: usize = 512;

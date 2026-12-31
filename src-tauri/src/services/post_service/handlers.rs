@@ -1596,6 +1596,7 @@ fn handle_detached_signature(
     let all_standards = load_all_standard_tomls(ctx.app, ctx.extra_standards);
     let mut attached = false;
     let mut duplicate_already_attached = false;
+    let mut dropped_deleted_draft = false;
     let mut retryable_error: Option<String> = None;
     let baseline_snapshot = baseline_post_state.clone();
     let working_snapshot = post_state.clone();
@@ -1667,8 +1668,19 @@ fn handle_detached_signature(
                     human_money_core::app_service::AppFacadeError::MismatchedSignatureData(msg)
                         if msg.to_ascii_lowercase().contains("already attached")
                 );
+                let deleted_draft_vid = match &e {
+                    human_money_core::app_service::AppFacadeError::VoucherNotFound(msg) => msg
+                        .strip_prefix("No voucher found matching signature's voucher_id: ")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
+                    _ => None,
+                };
                 if is_already_attached {
                     duplicate_already_attached = true;
+                } else if deleted_draft_vid.is_some_and(|vid| {
+                    super::is_deleted_draft_voucher_id(service, vid, ctx.password)
+                }) {
+                    dropped_deleted_draft = true;
                 } else if is_retryable_post_attach_error(&e) {
                     retryable_error = Some(e.to_string());
                 }
@@ -1706,6 +1718,11 @@ fn handle_detached_signature(
     }
     if duplicate_already_attached {
         queue_ack_receipt(ctx, post_state, None);
+        return true;
+    }
+    if dropped_deleted_draft {
+        // Late detached signature for a draft the user explicitly deleted: ACK and drop cleanly
+        // so the sender's reply does not stall the inbox poll ETag forever.
         return true;
     }
     if let Some(err) = retryable_error {

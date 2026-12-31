@@ -970,6 +970,59 @@ pub fn remove_voucher_signature(
     Ok(())
 }
 
+pub(crate) fn delete_incomplete_voucher_impl(
+    local_instance_id: &str,
+    password: Option<&str>,
+    state: &AppState,
+) -> Result<(), FrontendError> {
+    let (mut service, resolved_pw) =
+        state.authorize_and_lock_secret(crate::state::RequiredAccess::DailyPay, password)?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    let deleted_voucher_id = service
+        .with_wallet(|w| {
+            w.voucher_store
+                .vouchers
+                .get(local_instance_id)
+                .map(|inst| inst.voucher.voucher_id.clone())
+        })
+        .map_err(FrontendError::from)?;
+    service
+        .delete_incomplete_voucher(local_instance_id, pw)
+        .map_err(FrontendError::from)?;
+    if let Some(ref vid) = deleted_voucher_id {
+        if let Err(e) = crate::services::post_service::record_deleted_draft_and_clear_sent_requests(
+            &mut service,
+            vid,
+            pw,
+        ) {
+            log::warn!(
+                "Failed to clean up sent sign requests / tombstone for deleted draft {}: {}",
+                vid,
+                e.message
+            );
+        }
+    }
+    if let Err(e) = state.refresh_events_cache(&mut service, pw) {
+        log::warn!(
+            "Failed to refresh events cache after delete_incomplete_voucher: {}",
+            e
+        );
+    }
+    drop(service);
+    crate::services::backup_service::mark_critical_backup_pending_in_state(&state);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_incomplete_voucher(
+    local_instance_id: String,
+    password: Option<String>,
+    state: tauri::State<AppState>,
+) -> Result<(), FrontendError> {
+    info!("Deleting unused voucher {}...", local_instance_id);
+    delete_incomplete_voucher_impl(&local_instance_id, password.as_deref(), &state)
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct FrontendGuarantorServerTrustDto {

@@ -107,6 +107,8 @@ pub const STORE_APP_NOTICES: StoreSpec<crate::models::StoredAppNotices> =
     StoreSpec::new(StorageTier::Cache, "app_notices");
 pub const STORE_SENT_SIGN_REQUESTS: StoreSpec<crate::models::SentSignRequestsMap> =
     StoreSpec::new(StorageTier::Cache, "sent_sign_requests");
+pub const STORE_DELETED_DRAFT_VOUCHER_IDS: StoreSpec<crate::models::DeletedDraftVoucherIdsMap> =
+    StoreSpec::new(StorageTier::Cache, "deleted_draft_voucher_ids");
 
 /// Loads raw encrypted blob bytes from `tier`, returning `Ok(None)` only on `StorageError::NotFound`.
 ///

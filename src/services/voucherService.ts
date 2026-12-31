@@ -49,6 +49,12 @@ export const voucherService = {
         afterWalletMutation(password);
         return result;
     },
+
+    deleteIncompleteVoucher: async (localInstanceId: string, password?: string) => {
+        const result = await invoke<void>("delete_incomplete_voucher", { localInstanceId, password });
+        afterWalletMutation(password);
+        return result;
+    },
     evaluateGuarantorAnchorCheck: async (args: {
         voucher: Voucher;
         standardTomlContent: string;

@@ -134,6 +134,7 @@ interface VoucherActionsPanelProps {
     signatureHint: string | null;
     guarantorProgress: string | null;
     pendingRequestsText?: string | null;
+    hasSentRequests?: boolean;
     showJson: boolean;
     onViewProof: (proofId: string) => void;
     onOpenExportModal: () => void;
@@ -154,6 +155,7 @@ export function VoucherActionsPanel({
     signatureHint,
     guarantorProgress,
     pendingRequestsText,
+    hasSentRequests = false,
     showJson,
     onViewProof,
     onOpenExportModal,
@@ -368,6 +370,7 @@ export function VoucherActionsPanel({
                     onImportSignature={onImportSignatureFile}
                     progressText={guarantorProgress}
                     pendingRequestsText={pendingRequestsText}
+                    hasSentRequests={hasSentRequests}
                 />
             )}
 

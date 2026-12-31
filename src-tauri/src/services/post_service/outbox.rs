@@ -1838,6 +1838,231 @@ pub fn get_sent_sign_requests_impl(
     Ok(out)
 }
 
+const DELETED_DRAFT_TTL_SECS: u64 = 90 * 86_400;
+const MAX_DELETED_DRAFT_VOUCHER_IDS: usize = 200;
+
+/// Returns all open outgoing signing requests joined live against currently `Incomplete`
+/// vouchers, excluding any recipient whose signature is already attached.
+pub fn get_all_open_sent_sign_requests_impl(
+    state: &AppState,
+) -> Result<Vec<crate::models::FrontendOpenSentSignRequestDto>, FrontendError> {
+    let now_secs = sync_client::current_unix_timestamp();
+    let cutoff = now_secs.saturating_sub(SENT_SIGN_REQUEST_TTL_SECS);
+    let mut service = state.authorize_and_lock(crate::state::RequiredAccess::Unlocked, None)?;
+    let map: crate::models::SentSignRequestsMap = crate::state::load_store_or_default(
+        &mut service,
+        crate::state::STORE_SENT_SIGN_REQUESTS,
+        None,
+    )
+    .map_err(FrontendError::from)?;
+    if map.is_empty() {
+        return Ok(Vec::new());
+    }
+    let out = service
+        .with_wallet_and_identity(|w, id| {
+            let summaries = w.list_vouchers(id, None, None, None);
+            let mut by_vid: std::collections::HashMap<
+                String,
+                (
+                    crate::models::FrontendVoucherSummary,
+                    String,
+                    Vec<String>,
+                ),
+            > = std::collections::HashMap::new();
+            for summary in summaries {
+                let fe_summary: crate::models::FrontendVoucherSummary = summary.into();
+                if fe_summary.status != "incomplete" {
+                    continue;
+                }
+                let Some(inst) = w.voucher_store.vouchers.get(&fe_summary.local_instance_id) else {
+                    continue;
+                };
+                if !matches!(
+                    inst.status,
+                    human_money_core::wallet::instance::VoucherStatus::Incomplete { .. }
+                ) {
+                    continue;
+                }
+                if !inst
+                    .voucher
+                    .creator_profile
+                    .id
+                    .as_deref()
+                    .is_some_and(|cid| are_dids_equal(cid, &id.user_id))
+                {
+                    continue;
+                }
+                let signed_dids = inst
+                    .voucher
+                    .signatures
+                    .iter()
+                    .map(|s| s.signer_id.clone())
+                    .collect::<Vec<_>>();
+                by_vid.insert(
+                    inst.voucher.voucher_id.clone(),
+                    (fe_summary, inst.voucher.nominal_value.amount.clone(), signed_dids),
+                );
+            }
+            let mut rows = Vec::new();
+            for (vid, recipients) in &map {
+                let Some((summary, nominal_amount, signed_dids)) = by_vid.get(vid) else {
+                    continue;
+                };
+                for (recipient_did, entry) in recipients {
+                    if entry.sent_at < cutoff {
+                        continue;
+                    }
+                    if signed_dids.iter().any(|s| are_dids_equal(s, recipient_did)) {
+                        continue;
+                    }
+                    rows.push(crate::models::FrontendOpenSentSignRequestDto {
+                        voucher_id: vid.clone(),
+                        local_instance_id: summary.local_instance_id.clone(),
+                        recipient_did: recipient_did.clone(),
+                        sent_at: entry.sent_at,
+                        channel: entry.channel.clone(),
+                        nominal_amount: nominal_amount.clone(),
+                        display_currency: summary.display_currency.clone(),
+                        display_standard_name: summary.display_standard_name.clone(),
+                        is_test_voucher: summary.is_test_voucher,
+                    });
+                }
+            }
+            rows.sort_by_key(|r| std::cmp::Reverse(r.sent_at));
+            rows
+        })
+        .map_err(FrontendError::from)?;
+    Ok(out)
+}
+
+/// Removes one outgoing signing request tracking entry from the local cache store.
+pub fn delete_sent_sign_request_impl(
+    voucher_id: &str,
+    recipient_did: &str,
+    password: Option<&str>,
+    state: &AppState,
+) -> Result<(), FrontendError> {
+    let vid = voucher_id.trim();
+    if vid.is_empty() || vid.len() > MAX_SENT_SIGN_REQUEST_VOUCHER_ID_LEN {
+        return Ok(());
+    }
+    let target = recipient_did.trim();
+    if target.is_empty() {
+        return Ok(());
+    }
+    let (mut service, resolved_pw) =
+        state.authorize_and_lock_secret(crate::state::RequiredAccess::DailyPay, password)?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    let mut map: crate::models::SentSignRequestsMap = crate::state::load_store_or_default(
+        &mut service,
+        crate::state::STORE_SENT_SIGN_REQUESTS,
+        pw,
+    )
+    .map_err(FrontendError::from)?;
+    let mut changed = false;
+    if let Some(recipients) = map.get_mut(vid) {
+        let before = recipients.len();
+        recipients.retain(|did, _| !are_dids_equal(did, target));
+        if recipients.len() != before {
+            changed = true;
+        }
+        if recipients.is_empty() {
+            map.remove(vid);
+        }
+    }
+    if changed {
+        crate::state::save_store(
+            &mut service,
+            crate::state::STORE_SENT_SIGN_REQUESTS,
+            &map,
+            pw,
+        )
+        .map_err(FrontendError::from)?;
+    }
+    Ok(())
+}
+
+/// Clears all sent-request entries for a deleted draft and records its `voucher_id` in the
+/// bounded cache tombstone map so late incoming `DetachedSignature` replies ACK cleanly.
+pub(crate) fn record_deleted_draft_and_clear_sent_requests(
+    service: &mut human_money_core::app_service::AppService,
+    voucher_id: &str,
+    pw: Option<&str>,
+) -> Result<(), FrontendError> {
+    let vid = voucher_id.trim();
+    if vid.is_empty() || vid.len() > MAX_SENT_SIGN_REQUEST_VOUCHER_ID_LEN {
+        return Ok(());
+    }
+    let now_secs = sync_client::current_unix_timestamp();
+
+    let mut sent_map: crate::models::SentSignRequestsMap = crate::state::load_store_or_default(
+        service,
+        crate::state::STORE_SENT_SIGN_REQUESTS,
+        pw,
+    )
+    .map_err(FrontendError::from)?;
+    if sent_map.remove(vid).is_some() {
+        crate::state::save_store(
+            service,
+            crate::state::STORE_SENT_SIGN_REQUESTS,
+            &sent_map,
+            pw,
+        )
+        .map_err(FrontendError::from)?;
+    }
+
+    let mut deleted_map: crate::models::DeletedDraftVoucherIdsMap =
+        crate::state::load_store_or_default(
+            service,
+            crate::state::STORE_DELETED_DRAFT_VOUCHER_IDS,
+            pw,
+        )
+        .map_err(FrontendError::from)?;
+    let cutoff = now_secs.saturating_sub(DELETED_DRAFT_TTL_SECS);
+    deleted_map.retain(|_, ts| *ts >= cutoff);
+    while !deleted_map.contains_key(vid) && deleted_map.len() >= MAX_DELETED_DRAFT_VOUCHER_IDS {
+        if let Some(oldest) = deleted_map
+            .iter()
+            .min_by_key(|(_, ts)| **ts)
+            .map(|(k, _)| k.clone())
+        {
+            deleted_map.remove(&oldest);
+        } else {
+            break;
+        }
+    }
+    deleted_map.insert(vid.to_string(), now_secs);
+    crate::state::save_store(
+        service,
+        crate::state::STORE_DELETED_DRAFT_VOUCHER_IDS,
+        &deleted_map,
+        pw,
+    )
+    .map_err(FrontendError::from)?;
+    Ok(())
+}
+
+/// Checks whether `voucher_id` belongs to a draft explicitly deleted by this user.
+pub(crate) fn is_deleted_draft_voucher_id(
+    service: &mut human_money_core::app_service::AppService,
+    voucher_id: &str,
+    pw: Option<&str>,
+) -> bool {
+    let vid = voucher_id.trim();
+    if vid.is_empty() || vid.len() > MAX_SENT_SIGN_REQUEST_VOUCHER_ID_LEN {
+        return false;
+    }
+    let cutoff = sync_client::current_unix_timestamp().saturating_sub(DELETED_DRAFT_TTL_SECS);
+    let Ok(map) = crate::state::load_store_or_default(
+        service,
+        crate::state::STORE_DELETED_DRAFT_VOUCHER_IDS,
+        pw,
+    ) else {
+        return false;
+    };
+    map.get(vid).is_some_and(|ts| *ts >= cutoff)
+}
+
 pub async fn send_signing_request_via_post_with_tracking_impl(
     recipient_did: String,
     container_bytes: Vec<u8>,

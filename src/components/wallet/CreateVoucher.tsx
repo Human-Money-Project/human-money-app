@@ -384,8 +384,9 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                             {isLoading ? t('voucher.create.creating') : t('voucher.create')}
                         </Button>
                         {requiresAdditionalSignatures && (
-                            <p className="text-[10px] font-bold text-theme-light flex items-center gap-2">
-                                <Lock size={12} /> {t('voucher.create.nextStepSign')}
+                            <p className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200/80 rounded-xl px-3.5 py-2 flex items-center gap-2 text-center">
+                                <Lock size={14} className="shrink-0 text-amber-600" />
+                                <span>{t('voucher.create.nextStepSign')}</span>
                             </p>
                         )}
                     </div>
@@ -493,12 +494,17 @@ export function CreateVoucher({ onVoucherCreated, onCancel }: CreateVoucherProps
                                 tone="warning"
                                 testId="create-confirm-required-signatures"
                             >
-                                <span className="font-bold">
-                                    {t('voucher.create.confirmRequiredSignatures', {
-                                        summary,
-                                        defaultValue: 'Requires before circulation: {{summary}}',
-                                    })}
-                                </span>
+                                <div className="space-y-1">
+                                    <p className="font-bold">
+                                        {t('voucher.create.confirmRequiredSignatures', {
+                                            summary,
+                                            defaultValue: 'Requires before circulation: {{summary}}',
+                                        })}
+                                    </p>
+                                    <p className="text-xs font-normal leading-relaxed">
+                                        {t('voucher.create.confirmRequiredSignaturesNextStep')}
+                                    </p>
+                                </div>
                             </ConfirmSummaryCallout>
                         );
                     })()}

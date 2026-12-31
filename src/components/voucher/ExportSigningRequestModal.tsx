@@ -93,6 +93,7 @@ export function ExportSigningRequestModal({
     const [exportError, setExportError] = useState("");
     const [availableContacts, setAvailableContacts] = useState<Contact[]>(contacts || []);
     const [hasOwnSync, setHasOwnSync] = useState(false);
+    const [showManualInput, setShowManualInput] = useState(false);
     const [sentRequests, setSentRequests] = useState<Array<{ recipientDid: string; sentAt: number; channel: 'postbox' | 'file' }>>([]);
     const isMountedRef = useRef(true);
     const cardResolveGenRef = useRef(0);
@@ -329,6 +330,7 @@ export function ExportSigningRequestModal({
         setExportPasswordConfirm("");
         setExportError("");
         setPostSuccessMsg("");
+        setShowManualInput(false);
         setSentRequests([]);
         onClose();
     };
@@ -401,6 +403,13 @@ export function ExportSigningRequestModal({
     const matchedContactForPost = recipientId.trim()
         ? findContactByDid(availableContacts, recipientId)
         : undefined;
+    const isSelectedAlreadySigned = Boolean(
+        normalizedRecipientForHint && isAlreadySigned(normalizedRecipientForHint),
+    );
+    const shouldShowManualDidInput =
+        availableContacts.length === 0 ||
+        showManualInput ||
+        (Boolean(recipientId.trim()) && !matchedContactForPost);
     const hasKnownSyncCapability =
         config === null
             ? true
@@ -408,7 +417,7 @@ export function ExportSigningRequestModal({
               ? hasContactPostSync(matchedContactForPost)
               : hasLocalPostSync(config, hasOwnSync);
     const isPostButtonActive = Boolean(
-        encryptToDid && recipientId.trim() && hasKnownSyncCapability,
+        encryptToDid && recipientId.trim() && hasKnownSyncCapability && !isSelectedAlreadySigned,
     );
     const fileConfirmLabel = canNativeShareFile()
         ? t('voucher.export.shareRequest')
@@ -447,14 +456,18 @@ export function ExportSigningRequestModal({
                                         {t('voucher.export.selectFromContacts')}
                                     </label>
                                     <select
+                                        data-testid="signing-request-contact-select"
                                         className="w-full px-4 py-2.5 border border-theme-subtle rounded-xl bg-bg-input text-theme-primary focus:outline-none focus:ring-2 focus:ring-theme-primary/20 text-xs font-semibold"
-                                        value={findContactByDid(availableContacts, recipientId)?.did || ""}
+                                        value={matchedContactForPost?.did || ""}
                                         onChange={(e) => {
+                                            cardResolveGenRef.current += 1;
+                                            setIsResolvingCard(false);
+                                            setExportError("");
                                             if (e.target.value) {
-                                                cardResolveGenRef.current += 1;
-                                                setIsResolvingCard(false);
-                                                setExportError("");
+                                                setShowManualInput(false);
                                                 setRecipientId(e.target.value);
+                                            } else {
+                                                setRecipientId("");
                                             }
                                         }}
                                     >
@@ -467,70 +480,95 @@ export function ExportSigningRequestModal({
                                     </select>
                                 </div>
                             )}
-                            <div className="space-y-1">
-                                <label className="text-[10px] font-black text-theme-light uppercase tracking-widest px-1">
-                                    {t('voucher.export.signerDid')}
-                                </label>
-                                <input
-                                    type="text"
-                                    value={recipientId}
-                                    onChange={(e) => {
-                                        const rawVal = e.target.value;
-                                        const parsed = parseHumocoInput(rawVal);
-                                        if (parsed?.kind === 'card') {
-                                            const resolveGen = ++cardResolveGenRef.current;
-                                            setRecipientId(rawVal);
-                                            setIsResolvingCard(true);
-                                            setExportError("");
-                                            void marketService
-                                                .resolveCardRecipient(parsed.payload)
-                                                .then((resolved) => {
-                                                    if (!isMountedRef.current || cardResolveGenRef.current !== resolveGen) {
-                                                        return;
-                                                    }
-                                                    setExportError("");
-                                                    setRecipientId(resolved.recipientId);
-                                                })
-                                                .catch((err) => {
-                                                    if (!isMountedRef.current || cardResolveGenRef.current !== resolveGen) {
-                                                        return;
-                                                    }
-                                                    setExportError(translateError(err, t));
-                                                })
-                                                .finally(() => {
-                                                    if (isMountedRef.current && cardResolveGenRef.current === resolveGen) {
-                                                        setIsResolvingCard(false);
-                                                    }
-                                                });
-                                            return;
-                                        }
-                                        cardResolveGenRef.current += 1;
-                                        setIsResolvingCard(false);
-                                        const normalized = normalizeUserIdInput(rawVal);
-                                        setRecipientId(normalized ?? rawVal);
-                                    }}
-                                    placeholder={t('voucher.export.pasteCardPlaceholder')}
-                                    className="w-full px-4 py-3 border border-theme-subtle rounded-xl bg-bg-input text-theme-primary focus:outline-none focus:ring-2 focus:ring-theme-primary/20 focus:border-theme-primary shadow-inner-soft transition-all"
-                                />
-                                {normalizedRecipientForHint && !isResolvingCard && (
-                                    <div
-                                        data-testid="signing-request-recipient-preview"
-                                        className="flex flex-col px-2.5 py-1.5 rounded-lg bg-slate-50 border border-theme-subtle/70"
-                                    >
-                                        <span className="text-xs font-bold text-theme-primary truncate">
-                                            {matchedContactForPost
-                                                ? getContactBaseName(matchedContactForPost) ||
-                                                  t('contacts.unknownPerson', 'Unbekannte Person')
-                                                : t('contacts.unknownPerson', 'Unbekannte Person')}
-                                        </span>
-                                        <TechId value={normalizedRecipientForHint} kind="did" compact className="mt-0.5 self-start" />
-                                    </div>
-                                )}
-                            </div>
+                            {availableContacts.length > 0 && !shouldShowManualDidInput && !matchedContactForPost && (
+                                <button
+                                    type="button"
+                                    data-testid="signing-request-manual-toggle"
+                                    onClick={() => setShowManualInput(true)}
+                                    className="text-[11px] font-semibold text-theme-light hover:text-theme-primary underline underline-offset-2 px-1 cursor-pointer transition-colors"
+                                >
+                                    {t('voucher.export.manualSignerToggle')}
+                                </button>
+                            )}
+                            {shouldShowManualDidInput && (
+                                <div className="space-y-1">
+                                    <label className="text-[10px] font-black text-theme-light uppercase tracking-widest px-1">
+                                        {t('voucher.export.signerDid')}
+                                    </label>
+                                    <input
+                                        type="text"
+                                        data-testid="signing-request-manual-input"
+                                        value={recipientId}
+                                        onChange={(e) => {
+                                            const rawVal = e.target.value;
+                                            const parsed = parseHumocoInput(rawVal);
+                                            if (parsed?.kind === 'card') {
+                                                const resolveGen = ++cardResolveGenRef.current;
+                                                setRecipientId(rawVal);
+                                                setIsResolvingCard(true);
+                                                setExportError("");
+                                                void marketService
+                                                    .resolveCardRecipient(parsed.payload)
+                                                    .then((resolved) => {
+                                                        if (!isMountedRef.current || cardResolveGenRef.current !== resolveGen) {
+                                                            return;
+                                                        }
+                                                        setExportError("");
+                                                        setRecipientId(resolved.recipientId);
+                                                    })
+                                                    .catch((err) => {
+                                                        if (!isMountedRef.current || cardResolveGenRef.current !== resolveGen) {
+                                                            return;
+                                                        }
+                                                        setExportError(translateError(err, t));
+                                                    })
+                                                    .finally(() => {
+                                                        if (isMountedRef.current && cardResolveGenRef.current === resolveGen) {
+                                                            setIsResolvingCard(false);
+                                                        }
+                                                    });
+                                                return;
+                                            }
+                                            cardResolveGenRef.current += 1;
+                                            setIsResolvingCard(false);
+                                            const normalized = normalizeUserIdInput(rawVal);
+                                            setRecipientId(normalized ?? rawVal);
+                                        }}
+                                        placeholder={t('voucher.export.pasteCardPlaceholder')}
+                                        className="w-full px-4 py-3 border border-theme-subtle rounded-xl bg-bg-input text-theme-primary focus:outline-none focus:ring-2 focus:ring-theme-primary/20 focus:border-theme-primary shadow-inner-soft transition-all"
+                                    />
+                                    {availableContacts.length === 0 && (
+                                        <p className="text-[11px] text-theme-light px-1">
+                                            {t('voucher.export.emptyContactsHint')}
+                                        </p>
+                                    )}
+                                </div>
+                            )}
+                            {normalizedRecipientForHint && !isResolvingCard && (
+                                <div
+                                    data-testid="signing-request-recipient-preview"
+                                    className="flex flex-col px-3 py-2 rounded-xl bg-slate-50 border border-theme-subtle/70"
+                                >
+                                    <span className="text-xs font-bold text-theme-primary truncate">
+                                        {matchedContactForPost
+                                            ? getContactBaseName(matchedContactForPost) ||
+                                              t('contacts.unknownPerson', 'Unbekannte Person')
+                                            : t('contacts.unknownPerson', 'Unbekannte Person')}
+                                    </span>
+                                    <TechId value={normalizedRecipientForHint} kind="did" compact className="mt-0.5 self-start" />
+                                </div>
+                            )}
 
                             {recipientId.trim() && (
                                 <div className="pt-2 space-y-1.5">
-                                    {hasKnownSyncCapability ? (
+                                    {isSelectedAlreadySigned ? (
+                                        <p
+                                            data-testid="signing-request-already-signed-hint"
+                                            className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5"
+                                        >
+                                            {t('voucher.signRequest.alreadySignedRecipientHint')}
+                                        </p>
+                                    ) : hasKnownSyncCapability ? (
                                         <>
                                             {selectedSentEntry && (
                                                 <p
@@ -651,7 +689,11 @@ export function ExportSigningRequestModal({
             onConfirm={isPostSuccess ? resetAndClose : handleExportSigningRequest}
             onCancel={resetAndClose}
             isProcessing={isPostSuccess ? false : isExporting}
-            confirmDisabled={isPostSuccess ? false : isResolvingCard}
+            confirmDisabled={
+                isPostSuccess
+                    ? false
+                    : isResolvingCard || (encryptToDid && isSelectedAlreadySigned)
+            }
         />
     );
 }

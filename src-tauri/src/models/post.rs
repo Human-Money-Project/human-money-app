@@ -56,6 +56,25 @@ pub struct FrontendSentSignRequestDto {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct FrontendOpenSentSignRequestDto {
+    pub voucher_id: String,
+    pub local_instance_id: String,
+    pub recipient_did: String,
+    pub sent_at: u64,
+    pub channel: String,
+    pub nominal_amount: String,
+    pub display_currency: String,
+    pub display_standard_name: String,
+    pub is_test_voucher: bool,
+}
+
+/// Bounded local cache (`StorageTier::Cache`): `voucher_id -> deleted_at_secs` for drafts the user
+/// explicitly deleted, so late incoming `DetachedSignature` replies ACK cleanly instead of
+/// retrying forever and stalling the inbox poll ETag.
+pub type DeletedDraftVoucherIdsMap = std::collections::BTreeMap<String, u64>;
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct FrontendPendingWotHandshake {
     pub msg_id: String,
     pub sender_did: String,

@@ -39,6 +39,12 @@ interface VoucherDetailsModalsProps {
     isRemovingSignature: boolean;
     onConfirmRemoveSignature: () => void;
     onCancelRemoveSignature: () => void;
+    showDeleteVoucherModal: boolean;
+    isDeletingVoucher: boolean;
+    deleteVoucherTitle: string;
+    deleteVoucherDescription: string;
+    onConfirmDeleteVoucher: () => void;
+    onCancelDeleteVoucher: () => void;
 }
 
 export function VoucherDetailsModals({
@@ -69,6 +75,12 @@ export function VoucherDetailsModals({
     isRemovingSignature,
     onConfirmRemoveSignature,
     onCancelRemoveSignature,
+    showDeleteVoucherModal,
+    isDeletingVoucher,
+    deleteVoucherTitle,
+    deleteVoucherDescription,
+    onConfirmDeleteVoucher,
+    onCancelDeleteVoucher,
 }: VoucherDetailsModalsProps) {
     const { t } = useTranslation();
 
@@ -159,6 +171,17 @@ export function VoucherDetailsModals({
                 onConfirm={onConfirmRemoveSignature}
                 onCancel={onCancelRemoveSignature}
                 isProcessing={isRemovingSignature}
+            />
+
+            <ConfirmationModal
+                isOpen={showDeleteVoucherModal}
+                title={deleteVoucherTitle}
+                description={deleteVoucherDescription}
+                confirmText={t('common.delete')}
+                confirmVariant="danger"
+                onConfirm={onConfirmDeleteVoucher}
+                onCancel={onCancelDeleteVoucher}
+                isProcessing={isDeletingVoucher}
             />
         </>
     );

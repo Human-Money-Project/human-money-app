@@ -8718,6 +8718,114 @@ fn todo_0118_sent_sign_request_cache_roundtrip_and_channel_validation() {
     assert!(super::get_sent_sign_requests_impl("voucher-other", &alice_state).unwrap().is_empty());
 }
 
+#[test]
+fn open_sent_sign_requests_live_filter_delete_and_draft_tombstone() {
+    let dir = TempDirGuard(crate::test_support::temp_test_dir("open_sent_sign_req"));
+    let pw = "TestPassword123!";
+    let mut alice_svc =
+        crate::test_support::setup_test_app(&dir.0, "Alice", crate::test_support::ALICE_PHRASE, pw);
+    alice_svc.unlock_session(pw, 600).unwrap();
+    let bob_did = human_money_core::test_utils::ACTORS.bob.user_id.to_string();
+    let carol_did = human_money_core::test_utils::ACTORS.guarantor1.user_id.to_string();
+
+    let std_toml = human_money_core::BUILTIN_MINUTO_V1_TOML;
+    let new_data = human_money_core::NewVoucherData {
+        validity_duration: Some("P3Y".to_string()),
+        non_redeemable_test_voucher: true,
+        nominal_value: human_money_core::models::voucher::ValueDefinition {
+            amount: "100".to_string(),
+            unit: "Minuten".to_string(),
+            abbreviation: Some("Min".to_string()),
+            description: None,
+        },
+        collateral: None,
+        creator_profile: human_money_core::models::profile::PublicProfile {
+            gender: Some("2".to_string()),
+            first_name: Some("Alice".to_string()),
+            last_name: Some("Example".to_string()),
+            ..Default::default()
+        },
+        layer2_anchor: None,
+        required_signatures: std::collections::BTreeMap::new(),
+    };
+    let created = alice_svc
+        .create_new_voucher(std_toml, new_data, Some(pw))
+        .expect("incomplete Minuto draft must be created");
+    let draft_vid = created.voucher_id.clone();
+    let draft_lid = alice_svc
+        .with_wallet(|w| {
+            w.voucher_store
+                .vouchers
+                .values()
+                .find(|inst| inst.voucher.voucher_id == draft_vid)
+                .map(|inst| inst.local_instance_id.clone())
+                .expect("created draft must exist in voucher_store")
+        })
+        .unwrap();
+    let alice_state = crate::test_support::create_test_state(alice_svc);
+
+    // Record requests for Bob and Carol + one unrelated voucher_id that is NOT an Incomplete voucher
+    super::record_sent_sign_request_impl(&draft_vid, &bob_did, "postbox", Some(pw), &alice_state)
+        .unwrap();
+    super::record_sent_sign_request_impl(&draft_vid, &carol_did, "file", Some(pw), &alice_state)
+        .unwrap();
+    super::record_sent_sign_request_impl("non-existent-vid", &bob_did, "postbox", Some(pw), &alice_state)
+        .unwrap();
+
+    // Live filter shows only the two entries belonging to the open Incomplete draft
+    let open = super::get_all_open_sent_sign_requests_impl(&alice_state).unwrap();
+    assert_eq!(open.len(), 2);
+    assert!(open.iter().all(|r| r.voucher_id == draft_vid && r.local_instance_id == draft_lid));
+
+    // Deleting one recipient leaves the other intact
+    super::delete_sent_sign_request_impl(&draft_vid, &bob_did, Some(pw), &alice_state).unwrap();
+    let after_del = super::get_all_open_sent_sign_requests_impl(&alice_state).unwrap();
+    assert_eq!(after_del.len(), 1);
+    assert_eq!(after_del[0].recipient_did, carol_did);
+
+    // Failed delete of missing local_instance_id must leave sent_sign_requests and tombstones intact
+    let fail_del = crate::commands::vouchers::delete_incomplete_voucher_impl(
+        "does-not-exist",
+        Some(pw),
+        &alice_state,
+    );
+    assert!(
+        fail_del
+            .unwrap_err()
+            .message
+            .contains("Cannot delete circulating, endorsed, quarantined, or foreign voucher")
+    );
+    assert_eq!(
+        super::get_all_open_sent_sign_requests_impl(&alice_state)
+            .unwrap()
+            .len(),
+        1
+    );
+    {
+        let mut s = alice_state.service.lock().unwrap();
+        assert!(!super::is_deleted_draft_voucher_id(&mut s, &draft_vid, Some(pw)));
+    }
+
+    // Deleting the draft clears its sent_sign_requests AND records a tombstone only for its voucher_id
+    crate::commands::vouchers::delete_incomplete_voucher_impl(&draft_lid, Some(pw), &alice_state)
+        .expect("own unused draft must delete cleanly");
+    assert!(
+        super::get_all_open_sent_sign_requests_impl(&alice_state)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        super::get_sent_sign_requests_impl(&draft_vid, &alice_state)
+            .unwrap()
+            .is_empty()
+    );
+    {
+        let mut s = alice_state.service.lock().unwrap();
+        assert!(super::is_deleted_draft_voucher_id(&mut s, &draft_vid, Some(pw)));
+        assert!(!super::is_deleted_draft_voucher_id(&mut s, "other-unknown-vid", Some(pw)));
+    }
+}
+
 fn store_own_private_sync_admin(
     state: &AppState,
     server: &MockSyncServer,

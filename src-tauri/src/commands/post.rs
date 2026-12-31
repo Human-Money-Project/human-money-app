@@ -12,7 +12,8 @@ use crate::services::post_service::{
     dismiss_pending_non_contact_payment_impl, dismiss_pending_post_item_impl,
     get_post_inbox_summary_impl, mark_message_thread_read_impl,
     reply_detached_signature_via_post_impl, return_pending_non_contact_payment_impl,
-    rotate_post_open_token_impl, get_sent_sign_requests_impl, record_sent_sign_request_impl,
+    rotate_post_open_token_impl, get_sent_sign_requests_impl, get_all_open_sent_sign_requests_impl,
+    record_sent_sign_request_impl, delete_sent_sign_request_impl,
     send_payment_request_via_post_impl, send_resolution_endorsement_via_post_impl,
     send_signing_request_via_post_with_tracking_impl,
     send_thread_reply_via_post_impl, start_message_thread_via_post_impl,
@@ -69,6 +70,13 @@ pub fn get_sent_sign_requests(
 }
 
 #[tauri::command]
+pub fn get_all_open_sent_sign_requests(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::models::FrontendOpenSentSignRequestDto>, FrontendError> {
+    get_all_open_sent_sign_requests_impl(&state)
+}
+
+#[tauri::command]
 pub fn record_sent_sign_request(
     voucher_id: String,
     recipient_did: String,
@@ -77,6 +85,16 @@ pub fn record_sent_sign_request(
     state: State<'_, AppState>,
 ) -> Result<(), FrontendError> {
     record_sent_sign_request_impl(&voucher_id, &recipient_did, &channel, password.as_deref(), &state)
+}
+
+#[tauri::command]
+pub fn delete_sent_sign_request(
+    voucher_id: String,
+    recipient_did: String,
+    password: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), FrontendError> {
+    delete_sent_sign_request_impl(&voucher_id, &recipient_did, password.as_deref(), &state)
 }
 
 #[tauri::command]

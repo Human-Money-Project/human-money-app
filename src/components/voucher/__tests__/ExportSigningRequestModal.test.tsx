@@ -305,7 +305,7 @@ describe('ExportSigningRequestModal', () => {
       />,
     );
 
-    fireEvent.change(screen.getByPlaceholderText(en['voucher.export.pasteCardPlaceholder']), {
+    fireEvent.change(screen.getByTestId('signing-request-contact-select'), {
       target: { value: 'did:key:z6MkBobOffline' },
     });
 
@@ -364,7 +364,7 @@ describe('ExportSigningRequestModal', () => {
       />,
     );
 
-    fireEvent.change(screen.getByPlaceholderText(en['voucher.export.pasteCardPlaceholder']), {
+    fireEvent.change(screen.getByTestId('signing-request-contact-select'), {
       target: { value: 'did:key:z6MkAliceDid11' },
     });
     fireEvent.click(screen.getByRole('button', { name: en['voucher.export.saveFileRequest'] }));
@@ -381,7 +381,7 @@ describe('ExportSigningRequestModal', () => {
     vi.mocked(save).mockResolvedValueOnce('/tmp/signature-request-v-123456-bio-hof-rg2222.ask');
     vi.mocked(writeFile).mockResolvedValueOnce(undefined);
 
-    fireEvent.change(screen.getByPlaceholderText(en['voucher.export.pasteCardPlaceholder']), {
+    fireEvent.change(screen.getByTestId('signing-request-contact-select'), {
       target: { value: 'did:key:z6MkBioOrg2222' },
     });
     fireEvent.click(screen.getByRole('button', { name: en['voucher.export.saveFileRequest'] }));
@@ -483,9 +483,12 @@ describe('ExportSigningRequestModal', () => {
       />,
     );
 
-    const input = screen.getByPlaceholderText(en['voucher.export.pasteCardPlaceholder']);
-    fireEvent.change(input, { target: { value: 'did:key:z6MkFileOnly123456' } });
+    // Select known contact from dropdown -> raw DID input stays hidden, compact preview shown
+    fireEvent.change(screen.getByTestId('signing-request-contact-select'), {
+      target: { value: 'did:key:z6MkFileOnly123456' },
+    });
 
+    expect(screen.queryByTestId('signing-request-manual-input')).not.toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByTestId('signing-request-already-sent-hint')).toHaveTextContent(
         /already exported/i,
@@ -500,11 +503,50 @@ describe('ExportSigningRequestModal', () => {
       en['voucher.signRequest.resendViaPostButton'],
     );
 
+    // Clearing the dropdown resets selection and reveals the manual-entry toggle
+    fireEvent.change(screen.getByTestId('signing-request-contact-select'), {
+      target: { value: '' },
+    });
+    expect(screen.queryByTestId('signing-request-recipient-preview')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('signing-request-manual-toggle'));
+    const input = screen.getByTestId('signing-request-manual-input');
     fireEvent.change(input, { target: { value: 'did:key:z6MkPostSent123456' } });
     await waitFor(() => {
       expect(screen.getByTestId('send-signing-request-post-button')).toHaveTextContent(
         en['voucher.signRequest.resendViaPostButton'],
       );
     });
+  });
+
+  it('blocks postbox send and shows hint when selecting a contact who already signed', () => {
+    render(
+      <ExportSigningRequestModal
+        isOpen={true}
+        voucherId="v-already-signed"
+        alreadySignedDids={['did:key:z6MkSigned123456']}
+        onClose={vi.fn()}
+        config={null}
+        protectAction={async (fn) => fn(null)}
+        onConfigRefresh={vi.fn()}
+        contacts={[
+          {
+            did: 'did:key:z6MkSigned123456',
+            profile: { id: 'did:key:z6MkSigned123456', firstName: 'Clara' },
+            tags: [],
+            addedAt: '',
+            syncs: [],
+          },
+        ]}
+      />,
+    );
+
+    fireEvent.change(screen.getByTestId('signing-request-contact-select'), {
+      target: { value: 'did:key:z6MkSigned123456' },
+    });
+
+    expect(screen.queryByTestId('signing-request-manual-input')).not.toBeInTheDocument();
+    expect(screen.getByTestId('signing-request-already-signed-hint')).toBeInTheDocument();
+    expect(screen.queryByTestId('send-signing-request-post-button')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: en['voucher.export.saveFileRequest'] })).toBeDisabled();
   });
 });

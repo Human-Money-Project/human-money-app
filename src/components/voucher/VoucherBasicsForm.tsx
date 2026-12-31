@@ -746,6 +746,12 @@ export function VoucherBasicsForm({
                                                     ? t('voucher.basics.guarantorRequirementMinuto')
                                                     : t('voucher.basics.guarantorRequirementGeneric', { count: minGuarantors })}
                                             </p>
+                                            <p
+                                                data-testid="create-request-after-creation-hint"
+                                                className="text-amber-900 font-semibold text-[11px] mt-1.5"
+                                            >
+                                                {t('voucher.basics.requestAfterCreationHint')}
+                                            </p>
                                         </div>
                                     </div>
                                 );
@@ -761,6 +767,14 @@ export function VoucherBasicsForm({
                                                 'Standard allows {{min}}–{{max}} additional signatures. The voucher becomes active only once these requirements are met.',
                                         })}
                                     </p>
+                                    {totalSelected > 0 && (
+                                        <p
+                                            data-testid="create-request-after-creation-hint"
+                                            className="text-amber-900 font-semibold text-[11px] leading-relaxed"
+                                        >
+                                            {t('voucher.basics.requestAfterCreationHint')}
+                                        </p>
+                                    )}
                                     <div className="space-y-2">
                                         {allowedSignatureRoles.map((role) => {
                                             const roleMin = isSingleRole ? minGuarantors : 0;

@@ -2,11 +2,14 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { voucherService } from "../../services/voucherService";
+import { postService } from "../../services/postService";
+import { contactService } from "../../services/contactService";
 import { logger } from "../../utils/log";
 import { APP_EVENTS } from "../../utils/appEvents";
 import { Button } from "../ui/Button";
-import { VoucherSummary, EndorsementOverview } from "../../types";
+import { Contact, FrontendPendingSignRequest, VoucherSummary, EndorsementOverview } from "../../types";
 import { EndorsementsTab } from "./EndorsementsTab";
+import type { OpenSentSignRequestItem } from "./OpenSignatureRequestsPanel";
 import { stringifyError, translateError } from "../../utils/errorHelper";
 import { PageLayout } from "../ui/PageLayout";
 import { AlertBanner } from "../ui/AlertBanner";
@@ -21,6 +24,7 @@ import {
 
 import { useNavigation } from "../../context/NavigationContext";
 import { useVoucherFilters } from "../../hooks/useVoucherFilters";
+import { isSameIdentity } from "../../utils/userIdHelper";
 import { VOUCHER_EXPIRING_SOON_DAYS } from "../../utils/walletEvents";
 import { VoucherFilterBar } from "../voucher/VoucherFilterBar";
 
@@ -36,6 +40,9 @@ export function WalletView() {
     }>({ loading: true, overview: null, error: null });
     const [activeTab, setActiveTab] = useState<'vouchers' | 'endorsements'>('vouchers');
     const [ownUserId, setOwnUserId] = useState<string>("");
+    const [pendingSignRequests, setPendingSignRequests] = useState<FrontendPendingSignRequest[]>([]);
+    const [openSentSignRequests, setOpenSentSignRequests] = useState<OpenSentSignRequestItem[]>([]);
+    const [contacts, setContacts] = useState<Contact[]>([]);
     const [feedbackMsg, setFeedbackMsg] = useState("");
 
     // Extract initial filters from appState if available
@@ -114,6 +121,31 @@ export function WalletView() {
             if (!isMountedRef.current || fetchSeqRef.current !== seq) return;
             setVouchers(voucherList || []);
             setOwnUserId(id || "");
+
+            if (typeof postService?.getPostInboxSummary === 'function') {
+                Promise.resolve(postService.getPostInboxSummary())
+                    .then((summary) => {
+                        if (!isMountedRef.current || fetchSeqRef.current !== seq) return;
+                        setPendingSignRequests(summary?.pendingSignRequests ?? []);
+                    })
+                    .catch(() => {});
+            }
+            if (typeof postService?.getAllOpenSentSignRequests === 'function') {
+                Promise.resolve(postService.getAllOpenSentSignRequests())
+                    .then((rows) => {
+                        if (!isMountedRef.current || fetchSeqRef.current !== seq) return;
+                        setOpenSentSignRequests(Array.isArray(rows) ? rows : []);
+                    })
+                    .catch(() => {});
+            }
+            if (typeof contactService?.getContacts === 'function') {
+                Promise.resolve(contactService.getContacts())
+                    .then((list) => {
+                        if (!isMountedRef.current || fetchSeqRef.current !== seq) return;
+                        setContacts(Array.isArray(list) ? list : []);
+                    })
+                    .catch(() => {});
+            }
         } catch (e) {
             if (!isMountedRef.current || fetchSeqRef.current !== seq) return;
             void logger.error('Failed to fetch wallet data', e);
@@ -158,10 +190,21 @@ export function WalletView() {
             ).sort() as string[],
         [vouchers],
     );
-    const activeEndorsementCount = (endorsementState.overview?.groups ?? []).reduce(
-        (sum, g) => sum + g.givenActiveCount + g.receivedActiveCount,
-        0,
+    const draftVouchers = useMemo(
+        () =>
+            (vouchers || []).filter(
+                (v) =>
+                    v.status === 'incomplete' &&
+                    Boolean(ownUserId) &&
+                    isSameIdentity(v.creatorId, ownUserId),
+            ),
+        [vouchers, ownUserId],
     );
+    const activeEndorsementCount =
+        (endorsementState.overview?.groups ?? []).reduce(
+            (sum, g) => sum + g.givenActiveCount + g.receivedActiveCount,
+            0,
+        ) + pendingSignRequests.length;
 
     return (
         <PageLayout
@@ -224,7 +267,14 @@ export function WalletView() {
                 />
 
                 {activeTab === 'endorsements' ? (
-                    <EndorsementsTab externalState={endorsementState} />
+                    <EndorsementsTab
+                        externalState={endorsementState}
+                        pendingSignRequests={pendingSignRequests}
+                        openSentSignRequests={openSentSignRequests}
+                        draftVouchers={draftVouchers}
+                        contacts={contacts}
+                        onRequestsChanged={() => { void loadWalletData(); }}
+                    />
                 ) : (
                     <>
                         {feedbackMsg && (
