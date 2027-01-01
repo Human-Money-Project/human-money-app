@@ -1525,7 +1525,6 @@
   "history.senderDid": "ID utente mittente",
   "history.shareAsFileBtn": "Condividi come file",
   "history.shared": "File di pagamento pronto per la condivisione.",
-  "history.statusAutoRetryRunning": "La consegna automatica prosegue in background.",
   "history.statusLocalHandover": "Consegnato localmente — senza ricevuta di consegna",
   "history.statusQuarantined": "Bloccato per conflitto — controlla",
   "history.statusReceivedVerified": "Verificato e ricevuto",

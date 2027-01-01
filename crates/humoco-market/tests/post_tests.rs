@@ -321,11 +321,11 @@ fn test_fixed_tier_padding_and_aad_tamper_detection() {
     let entry_xl = seal_post_box(&alice_sk, &bob_vk, &env_xl).unwrap();
     assert_eq!(entry_xl.ciphertext.len(), 262_144);
 
-    let env_xxl = sample_envelope(&alice_sk, &bob_vk, "xxlarge", 115_000);
+    let env_xxl = sample_envelope(&alice_sk, &bob_vk, "xxlarge", 255_000);
     let entry_xxl = seal_post_box(&alice_sk, &bob_vk, &env_xxl).unwrap();
     assert_eq!(entry_xxl.ciphertext.len(), POST_BOX_MAX_TIER_BYTES);
 
-    let env_too_large = sample_envelope(&alice_sk, &bob_vk, "too_large", 200_000);
+    let env_too_large = sample_envelope(&alice_sk, &bob_vk, "too_large", 400_000);
     let err = seal_post_box(&alice_sk, &bob_vk, &env_too_large);
     let expected_limit = format!("exceeds maximum post box tier {POST_BOX_MAX_TIER_BYTES}");
     assert_payload_too_large_err(err, &expected_limit);
@@ -827,7 +827,7 @@ fn test_512kb_tier_seals_340kb_and_fits_max_entry_wire_budget() {
     let bob_sk = make_key(32);
     let bob_vk = bob_sk.verifying_key();
 
-    let env_340k = sample_envelope(&alice_sk, &bob_vk, "large-340k", 115_000);
+    let env_340k = sample_envelope(&alice_sk, &bob_vk, "large-340k", 255_000);
     let entry = seal_post_box(&alice_sk, &bob_vk, &env_340k).unwrap();
     assert_eq!(entry.ciphertext.len(), POST_BOX_MAX_TIER_BYTES);
     assert_eq!(entry.ciphertext.len(), POST_BOX_TIERS[4]);

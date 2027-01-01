@@ -752,7 +752,7 @@ fn build_sender_classifier(
         }
     }
     for e in &post_state.outbox_entries {
-        if e.msg_id.starts_with("ack-") {
+        if e.msg_id.starts_with(super::outbox::POST_RECEIPT_PREFIX) {
             continue;
         }
         let can = crate::state::canonicalize_did(&e.recipient_did)

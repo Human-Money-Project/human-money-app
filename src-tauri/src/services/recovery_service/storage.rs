@@ -188,7 +188,11 @@ pub(super) fn enqueue_recovery_container_to_outbox(
     now_secs: u64,
     reply_drops: &[DropDescriptor],
 ) -> Result<(), FrontendError> {
-    let msg_id = format!("grd-{}", uuid::Uuid::new_v4());
+    let msg_id = format!(
+        "{}{}",
+        crate::services::post_service::outbox::POST_GUARDIAN_PREFIX,
+        uuid::Uuid::new_v4()
+    );
     let validated_recipient = ValidatedUserId::parse(recipient_did)
         .map_err(|e| FrontendError::from(format!("Invalid guardian DID: {}", e)))?;
     let recipient_did = validated_recipient.as_str();

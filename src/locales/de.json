@@ -1525,7 +1525,6 @@
   "history.senderDid": "Absender-Benutzer-ID",
   "history.shareAsFileBtn": "Als Datei teilen",
   "history.shared": "Zahlungsdatei zum Teilen bereit.",
-  "history.statusAutoRetryRunning": "Automatische Zustellung läuft im Hintergrund.",
   "history.statusLocalHandover": "Lokal übergeben — ohne Empfangsbestätigung",
   "history.statusQuarantined": "Wegen Konflikt gesperrt — bitte prüfen",
   "history.statusReceivedVerified": "Geprüft & erhalten",

@@ -283,10 +283,33 @@ impl AppState {
         format!("{canonical_recipient_did}\0{norm_url}")
     }
 
-    pub fn record_post_507_cooldown(&self, canonical_recipient_did: &str, write_url: &str, secs: u64) {
+    pub fn record_post_507_cooldown(
+        &self,
+        canonical_recipient_did: &str,
+        write_url: &str,
+        secs: u64,
+        error_code: &'static str,
+    ) {
         let key = Self::post_recipient_server_key(canonical_recipient_did, write_url);
+        let clamped = secs.clamp(5, 3600);
+        let now = std::time::Instant::now();
+        let target = now + std::time::Duration::from_secs(clamped);
         let mut guard = self.sync_control.lock().unwrap_or_else(|e| e.into_inner());
-        Self::record_bounded_key_deadline(&mut guard.post_507_cooldowns, key, secs);
+        guard.post_507_cooldowns.retain(|_, (until, _)| *until > now);
+        const MAX_POST_507_COOLDOWNS: usize = 256;
+        if !guard.post_507_cooldowns.contains_key(&key)
+            && guard.post_507_cooldowns.len() >= MAX_POST_507_COOLDOWNS
+        {
+            if let Some(oldest_key) = guard
+                .post_507_cooldowns
+                .iter()
+                .min_by_key(|(_, (until, _))| *until)
+                .map(|(k, _)| k.clone())
+            {
+                guard.post_507_cooldowns.remove(&oldest_key);
+            }
+        }
+        guard.post_507_cooldowns.insert(key, (target, error_code));
     }
 
     pub fn clear_post_507_cooldown(&self, canonical_recipient_did: &str, write_url: &str) {
@@ -295,18 +318,18 @@ impl AppState {
         guard.post_507_cooldowns.remove(&key);
     }
 
-    pub fn is_post_507_cooling_down(
+    pub fn post_507_cooldown_code(
         &self,
         canonical_recipient_did: &str,
         write_url: &str,
         now: std::time::Instant,
-    ) -> bool {
+    ) -> Option<&'static str> {
         let key = Self::post_recipient_server_key(canonical_recipient_did, write_url);
         let guard = self.sync_control.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .post_507_cooldowns
             .get(&key)
-            .is_some_and(|until| now < *until)
+            .and_then(|(until, code)| (now < *until).then_some(*code))
     }
 
     pub fn is_recipient_post_507_cooling_down(
@@ -319,7 +342,7 @@ impl AppState {
         guard
             .post_507_cooldowns
             .iter()
-            .any(|(k, until)| k.starts_with(&prefix) && now < *until)
+            .any(|(k, (until, _))| k.starts_with(&prefix) && now < *until)
     }
 
     pub fn set_post_space_low(

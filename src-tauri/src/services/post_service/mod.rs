@@ -1964,7 +1964,7 @@ pub(crate) fn queue_receipt_with_target(
     target_open_token_b64: Option<String>,
     target_syncs: Vec<FrontendSyncDescriptor>,
 ) {
-    let receipt_msg_id = format!("ack-{}", msg_id);
+    let receipt_msg_id = format!("{}{}", outbox::POST_RECEIPT_PREFIX, msg_id);
     if post_state
         .outbox_entries
         .iter()

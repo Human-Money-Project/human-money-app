@@ -1130,16 +1130,20 @@ async fn flush_post_slots_impl_inner(
                     continue;
                 }
             }
-            if !is_forced_retry
-                && state.is_post_507_cooling_down(&can_rcpt, &target.write_url, flush_now_instant)
-            {
-                record_entry_error(
-                    &mut errors,
-                    &mut errors_by_tag,
-                    entry.entry.tag16,
-                    "error.sync.ticketQuotaExceeded".to_string(),
-                );
-                continue;
+            if !is_forced_retry {
+                if let Some(code) = state.post_507_cooldown_code(
+                    &can_rcpt,
+                    &target.write_url,
+                    flush_now_instant,
+                ) {
+                    record_entry_error(
+                        &mut errors,
+                        &mut errors_by_tag,
+                        entry.entry.tag16,
+                        code.to_string(),
+                    );
+                    continue;
+                }
             }
             if state.is_origin_cooling_down(&target.write_url, flush_now_instant) {
                 record_entry_error(
@@ -1423,6 +1427,7 @@ async fn flush_post_slots_impl_inner(
                             &can_rcpt,
                             &target.write_url,
                             POST_507_AUTO_COOLDOWN_SECS,
+                            code,
                         );
                         health_updates.push((target.write_url.clone(), true));
                     } else if !err.is_local_validation()
@@ -3941,8 +3946,17 @@ mod unit_tests {
         ));
         assert!(super::has_undeposited_urgent_outbox(&ps, &state, now));
 
-        // While recipient is in 507 auto-cooldown, urgent background flag pauses.
-        state.record_post_507_cooldown(rcpt, "https://sync.example/sync.php", 30);
+        // While recipient is in 507 auto-cooldown, urgent background flag pauses and preserves exact code.
+        state.record_post_507_cooldown(
+            rcpt,
+            "https://sync.example/sync.php",
+            30,
+            "error.sync.inboxFull",
+        );
+        assert_eq!(
+            state.post_507_cooldown_code(rcpt, "https://sync.example/sync.php", now),
+            Some("error.sync.inboxFull")
+        );
         assert!(!super::has_undeposited_urgent_outbox(&ps, &state, now));
         assert!(super::has_undeposited_urgent_outbox(
             &ps,
