@@ -218,6 +218,11 @@ pub(super) fn enqueue_recovery_container_to_outbox(
         deposited_server_count: 0,
         target_open_token_b64: None,
         target_syncs: Vec::new(),
+        last_attempt_at: None,
+        voucher_deadline_at: None,
+        manual_received_confirmed_at: None,
+        reminded_7d_at: None,
+        reminded_335d_at: None,
     });
     Ok(())
 }

@@ -13,8 +13,8 @@ use rand::RngCore;
 
 use crate::models::{
     FrontendAppNotice, FrontendError, FrontendPendingNonContactPayment,
-    FrontendPendingTolerancePayment, FrontendPostInboxSummary, FrontendPostSyncResult,
-    FrontendRotatePostOpenTokenResult,
+    FrontendPendingOutgoingPayment, FrontendPendingTolerancePayment, FrontendPostInboxSummary,
+    FrontendPostSyncResult, FrontendRotatePostOpenTokenResult,
 };
 use crate::services::common::are_dids_equal;
 use crate::session::SessionToken;
@@ -45,6 +45,77 @@ const RELOCATION_POST_POLL_WINDOW_SECS: u64 = 20 * 86_400;
 pub const POST_POLL_COOLDOWN_SECS: u64 = 30;
 pub const POST_OPEN_TOKEN_ROTATION_COOLDOWN_SECS: u64 = 600;
 const MAX_POST_MSG_ID_LEN: usize = 128;
+
+/// Records the sender's manual confirmation that the recipient already received an outgoing
+/// payment offline. This is deliberately separate from cryptographic `acknowledged_at` and keeps
+/// the outbox entry active for 90 days so a genuine duplicate receipt can still arrive.
+pub fn confirm_outgoing_payment_offline_received_impl(
+    bundle_id: &str,
+    password: Option<&str>,
+    state: &AppState,
+) -> Result<u64, FrontendError> {
+    let trimmed_bid = bundle_id.trim();
+    if trimmed_bid.is_empty() {
+        return Err(FrontendError::from("Invalid bundle ID".to_string()));
+    }
+    let (mut service, resolved_pw) = state
+        .authorize_and_lock_secret(crate::state::RequiredAccess::DailyPay, password)?;
+    let pw = resolved_pw.as_deref().map(String::as_str);
+    let now_secs = sync_client::current_unix_timestamp();
+
+    let mut history = state
+        .load_history_from_disk(&mut service, pw)
+        .map_err(FrontendError::from)?;
+    let mut found_record = false;
+    let mut effective_confirmed_at = now_secs;
+    let mut history_changed = false;
+    for record in &mut history {
+        if record.direction == "sent" && record.bundle_id == trimmed_bid {
+            found_record = true;
+            if let Some(existing) = record.manual_received_confirmed_at {
+                effective_confirmed_at = existing;
+            } else {
+                record.manual_received_confirmed_at = Some(now_secs);
+                history_changed = true;
+            }
+        }
+    }
+    if !found_record {
+        return Err(FrontendError::from(format!(
+            "Outgoing transaction record with bundle_id {} not found",
+            trimmed_bid
+        )));
+    }
+
+    let mut post_state: StoredPostState =
+        load_store_or_default(&mut service, STORE_POST_STATE, pw).map_err(FrontendError::from)?;
+    let mut post_changed = false;
+    for entry in &mut post_state.outbox_entries {
+        if entry.message_class == crate::state::OutboxMessageClass::ValueTransfer
+            && entry.bundle_id.as_deref() == Some(trimmed_bid)
+            && entry.manual_received_confirmed_at.is_none()
+        {
+            entry.manual_received_confirmed_at = Some(effective_confirmed_at);
+            post_changed = true;
+        }
+    }
+
+    if history_changed || post_changed {
+        let mut batch = crate::state::ProfileBatchCommit::new();
+        if history_changed {
+            batch.history(history);
+        }
+        if post_changed {
+            batch.post_state(post_state.clone());
+        }
+        batch
+            .commit(state, &mut service, pw)
+            .map_err(FrontendError::from)?;
+    }
+    let _ = state.reconcile_app_notices_with_post_state(&mut service, &post_state, pw)?;
+
+    Ok(effective_confirmed_at)
+}
 
 /// Marks an asynchronous message thread as read atomically under `state.service`.
 pub fn mark_message_thread_read_impl(
@@ -440,11 +511,36 @@ pub fn get_post_inbox_summary_impl(
     };
     let pw = resolved_pw.as_deref().map(String::as_str);
     let mut post_state = load_post_state_read_only_for_session(state, &session, pw)?;
+    let now_secs = sync_client::current_unix_timestamp();
     let unacknowledged_payments = post_state
         .outbox_entries
         .iter()
-        .filter(|e| e.deposited_server_count > 0)
+        .filter(|e| e.deposited_server_count > 0 && e.manual_received_confirmed_at.is_none())
         .filter_map(|e| e.bundle_id.clone())
+        .collect();
+    let pending_outgoing_payments: Vec<FrontendPendingOutgoingPayment> = post_state
+        .outbox_entries
+        .iter()
+        .filter(|e| e.message_class == crate::state::OutboxMessageClass::ValueTransfer)
+        .filter_map(|e| {
+            let bundle_id = e.bundle_id.clone()?;
+            let expires_at = super::effective_outgoing_payment_deadline(e);
+            let needs_offline_check = e.deposited_server_count == 0
+                && e.manual_received_confirmed_at.is_none()
+                && now_secs.saturating_sub(e.created_at) >= super::OUTGOING_PAYMENT_STALL_SECS;
+            let is_expiring_soon = e.manual_received_confirmed_at.is_none()
+                && now_secs.saturating_add(super::OUTGOING_PAYMENT_FINAL_REMINDER_LEAD_SECS)
+                    >= expires_at;
+            Some(FrontendPendingOutgoingPayment {
+                bundle_id,
+                created_at: e.created_at,
+                deposited_server_count: e.deposited_server_count,
+                expires_at,
+                needs_offline_check,
+                is_expiring_soon,
+                manual_received_confirmed_at: e.manual_received_confirmed_at,
+            })
+        })
         .collect();
     let resolver = CounterpartyInfoResolver::load_for_session_read_only(state, &session, pw)?;
 
@@ -578,6 +674,7 @@ pub fn get_post_inbox_summary_impl(
         pending_payment_requests: post_state.pending_payment_requests,
         message_threads: post_state.message_threads,
         unacknowledged_payments,
+        pending_outgoing_payments,
         unsupported_messages: post_state.unsupported_messages,
         pending_tolerance_payments,
         pending_non_contact_payments,
@@ -1803,14 +1900,6 @@ pub async fn sync_post_channels_impl(
         .await
 }
 
-fn outbox_entry_ttl_secs(msg_id: &str) -> u64 {
-    if msg_id.starts_with(super::postbox_update::POSTBOX_UPDATE_RELAY_PREFIX) {
-        super::postbox_update::POSTBOX_UPDATE_RELAY_TTL_SECS
-    } else {
-        POST_TTL_SECS
-    }
-}
-
 pub async fn sync_post_channels_with_options_impl(
     app: Option<&tauri::AppHandle>,
     is_wifi: Option<bool>,
@@ -1899,11 +1988,51 @@ pub async fn sync_post_channels_with_options_impl(
             },
         )?;
 
+    let mut outgoing_notices: Vec<FrontendAppNotice> = Vec::new();
     if let Some(cleanup_now) = cleanup_now_secs {
+        // Lazy backfill of voucher courtesy deadline / manual confirmation for ValueTransfer entries.
+        let needs_deadline_backfill = post_state.outbox_entries.iter().any(|e| {
+            e.message_class == crate::state::OutboxMessageClass::ValueTransfer
+                && (e.voucher_deadline_at.is_none() || e.manual_received_confirmed_at.is_none())
+                && e.bundle_id.is_some()
+        });
+        if needs_deadline_backfill {
+            let _ = state.with_session(&session, |service| {
+                if let Ok(history) = state.load_history_from_disk(service, pw) {
+                    for entry in &mut post_state.outbox_entries {
+                        if entry.message_class == crate::state::OutboxMessageClass::ValueTransfer
+                            && (entry.voucher_deadline_at.is_none()
+                                || entry.manual_received_confirmed_at.is_none())
+                        {
+                            if let Some(ref bid) = entry.bundle_id {
+                                if let Some(rec) = history
+                                    .iter()
+                                    .find(|r| r.direction == "sent" && &r.bundle_id == bid)
+                                {
+                                    if entry.voucher_deadline_at.is_none() {
+                                        entry.voucher_deadline_at =
+                                            super::resolve_voucher_courtesy_deadline_secs(
+                                                service,
+                                                &rec.involved_vouchers,
+                                            );
+                                    }
+                                    if entry.manual_received_confirmed_at.is_none() {
+                                        entry.manual_received_confirmed_at =
+                                            rec.manual_received_confirmed_at;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            });
+        }
+
         let before_count = post_state.outbox_entries.len();
         let mut pruned_tags = std::mem::take(&mut post_state.pruned_outbox_tag16s);
         post_state.outbox_entries.retain(|e| {
-            if cleanup_now.saturating_sub(e.created_at) <= outbox_entry_ttl_secs(&e.msg_id) {
+            if !super::is_outbox_entry_expired(e, cleanup_now) {
                 true
             } else {
                 push_pruned_outbox_tag16(&mut pruned_tags, e.tag16_hex.clone());
@@ -1912,6 +2041,92 @@ pub async fn sync_post_channels_with_options_impl(
         });
         post_state.pruned_outbox_tag16s = pruned_tags;
         stats.pruned_boxes += before_count - post_state.outbox_entries.len();
+
+        // Emit calm one-time notices for stalled (7d undeposited) and expiring-soon (<=30d left) payments.
+        let need_resolver = post_state.outbox_entries.iter().any(|e| {
+            if e.message_class != crate::state::OutboxMessageClass::ValueTransfer
+                || e.manual_received_confirmed_at.is_some()
+                || e.bundle_id.is_none()
+            {
+                return false;
+            }
+            let deadline = super::effective_outgoing_payment_deadline(e);
+            let stalled = e.deposited_server_count == 0
+                && e.reminded_7d_at.is_none()
+                && cleanup_now.saturating_sub(e.created_at) >= super::OUTGOING_PAYMENT_STALL_SECS;
+            let expiring = e.reminded_335d_at.is_none()
+                && cleanup_now.saturating_add(super::OUTGOING_PAYMENT_FINAL_REMINDER_LEAD_SECS)
+                    >= deadline;
+            stalled || expiring
+        });
+        if need_resolver {
+            let resolver =
+                CounterpartyInfoResolver::load_for_session_read_only(state, &session, pw).ok();
+            for entry in &mut post_state.outbox_entries {
+                if entry.message_class != crate::state::OutboxMessageClass::ValueTransfer
+                    || entry.manual_received_confirmed_at.is_some()
+                {
+                    continue;
+                }
+                let Some(ref bid) = entry.bundle_id else {
+                    continue;
+                };
+                let counterparty_name = resolver.as_ref().and_then(|r| r.resolve(&entry.recipient_did).0);
+                let deadline = super::effective_outgoing_payment_deadline(entry);
+                let expiring_due = entry.reminded_335d_at.is_none()
+                    && cleanup_now
+                        .saturating_add(super::OUTGOING_PAYMENT_FINAL_REMINDER_LEAD_SECS)
+                        >= deadline;
+                let stalled_due = entry.deposited_server_count == 0
+                    && entry.reminded_7d_at.is_none()
+                    && cleanup_now.saturating_sub(entry.created_at)
+                        >= super::OUTGOING_PAYMENT_STALL_SECS;
+                if expiring_due {
+                    entry.reminded_335d_at = Some(cleanup_now);
+                    if entry.reminded_7d_at.is_none() && stalled_due {
+                        entry.reminded_7d_at = Some(cleanup_now);
+                    }
+                    outgoing_notices.push(FrontendAppNotice {
+                        id: format!("out-expiring-{}-{}", &bid[..bid.len().min(16)], cleanup_now),
+                        kind: "outgoing_expiring".to_string(),
+                        created_at: now_secs,
+                        read: false,
+                        imported_payments: 0,
+                        imported_receipts: 0,
+                        imported_signatures: 0,
+                        new_sign_requests: 0,
+                        new_wot_handshakes: 0,
+                        new_message_threads: 0,
+                        new_thread_messages: 0,
+                        imported_cards: 0,
+                        new_ads: 0,
+                        counterparty_name,
+                        thread_id: None,
+                        bundle_id: Some(bid.clone()),
+                    });
+                } else if stalled_due {
+                    entry.reminded_7d_at = Some(cleanup_now);
+                    outgoing_notices.push(FrontendAppNotice {
+                        id: format!("out-stalled-{}-{}", &bid[..bid.len().min(16)], cleanup_now),
+                        kind: "outgoing_stalled".to_string(),
+                        created_at: now_secs,
+                        read: false,
+                        imported_payments: 0,
+                        imported_receipts: 0,
+                        imported_signatures: 0,
+                        new_sign_requests: 0,
+                        new_wot_handshakes: 0,
+                        new_message_threads: 0,
+                        new_thread_messages: 0,
+                        imported_cards: 0,
+                        new_ads: 0,
+                        counterparty_name,
+                        thread_id: None,
+                        bundle_id: Some(bid.clone()),
+                    });
+                }
+            }
+        }
 
         let cutoff_24h = cleanup_now.saturating_sub(super::NON_CONTACT_ANTI_DUST_WINDOW_SECS);
         post_state.non_contact_auto_accept_log.retain(|_, vec| {
@@ -2490,7 +2705,8 @@ pub async fn sync_post_channels_with_options_impl(
         }
     }
 
-    let post_notices = build_post_notices(&stats, &post_state, now_secs);
+    let mut post_notices = build_post_notices(&stats, &post_state, now_secs);
+    post_notices.extend(outgoing_notices);
     let pre_flush_sync_ts = if any_post_poll_succeeded {
         Some(now_secs)
     } else {
@@ -2535,9 +2751,12 @@ pub async fn sync_post_channels_with_options_impl(
     if post_state != baseline_post_state {
         merge_and_save_post_state(state, &session, &baseline_post_state, &mut post_state, pw)?;
     }
-    if uploaded_to > 0 && pre_flush_sync_ts.is_none() {
+    if uploaded_to > 0 {
         let _ = state.with_session(&session, |service| {
-            state.append_app_notices_with_service(service, Some(now_secs), Vec::new(), pw);
+            if pre_flush_sync_ts.is_none() {
+                state.append_app_notices_with_service(service, Some(now_secs), Vec::new(), pw);
+            }
+            let _ = state.reconcile_app_notices_with_post_state(service, &post_state, pw);
             Ok(())
         });
     }
@@ -2750,10 +2969,136 @@ mod tests {
         assert_eq!(multi_notices[0].bundle_id, None);
     }
 
+    fn make_test_outbox(
+        msg_id: &str,
+        message_class: crate::state::OutboxMessageClass,
+        created_at: u64,
+        deposited_server_count: u32,
+    ) -> crate::state::PostOutboxEntry {
+        crate::state::PostOutboxEntry {
+            msg_id: msg_id.to_string(),
+            recipient_did: "did:test:bob".to_string(),
+            tag16_hex: "00".repeat(16),
+            bundle_id: Some("bundle-test-1".to_string()),
+            message_class,
+            entry: humoco_market::PostBoxEntry {
+                ephemeral_pk: [0; 32],
+                msg_nonce: [0; 24],
+                tag16: [0; 16],
+                ciphertext: Vec::new(),
+            },
+            created_at,
+            deposited_server_count,
+            target_open_token_b64: None,
+            target_syncs: Vec::new(),
+            last_attempt_at: None,
+            voucher_deadline_at: None,
+            manual_received_confirmed_at: None,
+            reminded_7d_at: None,
+            reminded_335d_at: None,
+        }
+    }
+
     #[test]
-    fn outbox_entry_ttl_secs_uses_7_days_for_relays_only() {
-        assert_eq!(outbox_entry_ttl_secs("pbrel-abcd-1"), 7 * 86_400);
-        assert_eq!(outbox_entry_ttl_secs("pbupd-1"), POST_TTL_SECS);
-        assert_eq!(outbox_entry_ttl_secs("pay-1"), POST_TTL_SECS);
+    fn outgoing_payment_expiry_respects_365d_voucher_deadline_and_manual_confirm_90d() {
+        let t0 = 1_700_000_000u64;
+        // 1. Unconfirmed ValueTransfer (both undeposited and deposited > 90d) survives past 90d up to day 365
+        for deposited in [0u32, 1u32] {
+            let entry = make_test_outbox(
+                "pay-1",
+                crate::state::OutboxMessageClass::ValueTransfer,
+                t0,
+                deposited,
+            );
+            assert!(!super::super::is_outbox_entry_expired(&entry, t0 + 91 * 86_400));
+            assert!(!super::super::is_outbox_entry_expired(&entry, t0 + 364 * 86_400));
+            assert!(super::super::is_outbox_entry_expired(&entry, t0 + 365 * 86_400));
+        }
+
+        // 2. Shorter voucher courtesy deadline caps unconfirmed retention
+        let mut short_voucher = make_test_outbox(
+            "pay-short",
+            crate::state::OutboxMessageClass::ValueTransfer,
+            t0,
+            0,
+        );
+        short_voucher.voucher_deadline_at = Some(t0 + 120 * 86_400);
+        assert!(!super::super::is_outbox_entry_expired(
+            &short_voucher,
+            t0 + 119 * 86_400
+        ));
+        assert!(super::super::is_outbox_entry_expired(
+            &short_voucher,
+            t0 + 120 * 86_400
+        ));
+
+        // 3. Manual confirmation retains for 90d from confirmation timestamp
+        let mut confirmed = make_test_outbox(
+            "pay-conf",
+            crate::state::OutboxMessageClass::ValueTransfer,
+            t0,
+            0,
+        );
+        let conf_at = t0 + 15 * 86_400;
+        confirmed.manual_received_confirmed_at = Some(conf_at);
+        assert!(!super::super::is_outbox_entry_expired(
+            &confirmed,
+            conf_at + 89 * 86_400
+        ));
+        assert!(super::super::is_outbox_entry_expired(
+            &confirmed,
+            conf_at + 90 * 86_400
+        ));
+
+        // 4. Control keeps 90d and relay keeps 7d
+        let relay = make_test_outbox(
+            "pbrel-abcd-1",
+            crate::state::OutboxMessageClass::Control,
+            t0,
+            0,
+        );
+        assert!(!super::super::is_outbox_entry_expired(&relay, t0 + 7 * 86_400));
+        assert!(super::super::is_outbox_entry_expired(&relay, t0 + 7 * 86_400 + 1));
+
+        let ctrl = make_test_outbox(
+            "pbupd-1",
+            crate::state::OutboxMessageClass::Control,
+            t0,
+            0,
+        );
+        assert!(!super::super::is_outbox_entry_expired(&ctrl, t0 + POST_TTL_SECS));
+        assert!(super::super::is_outbox_entry_expired(&ctrl, t0 + POST_TTL_SECS + 1));
+    }
+
+    #[test]
+    fn outgoing_payment_throttle_starts_at_7d_and_resets_after_24h_or_clear() {
+        let t0 = 1_700_000_000u64;
+        let mut entry = make_test_outbox(
+            "pay-throttle",
+            crate::state::OutboxMessageClass::ValueTransfer,
+            t0,
+            0,
+        );
+        // Before day 7: never throttled even with recent attempt
+        entry.last_attempt_at = Some(t0 + 6 * 86_400 - 60);
+        assert!(!super::super::is_outbox_entry_throttled(&entry, t0 + 6 * 86_400));
+
+        // At day 7 with attempt < 24h ago: throttled
+        let day7 = t0 + 7 * 86_400;
+        entry.last_attempt_at = Some(day7 - (86_400 - 1));
+        assert!(super::super::is_outbox_entry_throttled(&entry, day7));
+
+        // At day 7 with attempt == 24h ago: unthrottled
+        entry.last_attempt_at = Some(day7 - 86_400);
+        assert!(!super::super::is_outbox_entry_throttled(&entry, day7));
+
+        // Resetting last_attempt_at (manual retry or postbox_update) unthrottles immediately
+        entry.last_attempt_at = None;
+        assert!(!super::super::is_outbox_entry_throttled(&entry, day7));
+
+        // Already deposited entry is not throttled by this rule
+        entry.deposited_server_count = 1;
+        entry.last_attempt_at = Some(day7);
+        assert!(!super::super::is_outbox_entry_throttled(&entry, day7));
     }
 }

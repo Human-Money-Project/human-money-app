@@ -824,8 +824,15 @@ pub(crate) fn has_undeposited_urgent_outbox(
     state: &AppState,
     now: std::time::Instant,
 ) -> bool {
+    let now_secs = sync_client::current_unix_timestamp();
     post_state.outbox_entries.iter().any(|e| {
-        if e.deposited_server_count > 0 || outbox_entry_priority(e) > 2 {
+        if e.deposited_server_count > 0
+            || outbox_entry_priority(e) > 2
+            || e.manual_received_confirmed_at.is_some()
+        {
+            return false;
+        }
+        if super::is_outbox_entry_throttled(e, now_secs) {
             return false;
         }
         let can_rcpt = crate::state::canonicalize_did(&e.recipient_did)
@@ -974,6 +981,8 @@ async fn flush_post_slots_impl_inner(
         .filter(|e| {
             e.deposited_server_count == 0
                 && e.message_class == crate::state::OutboxMessageClass::ValueTransfer
+                && e.manual_received_confirmed_at.is_none()
+                && !super::is_outbox_entry_throttled(e, flush_ctx.now_secs)
         })
         .map(|e| {
             crate::state::canonicalize_did(&e.recipient_did)
@@ -998,6 +1007,12 @@ async fn flush_post_slots_impl_inner(
         }
         let is_forced_retry = force_retry_tag.is_some_and(|t| t == entry.entry.tag16);
         if entry.deposited_server_count > 0 && !is_forced_retry {
+            continue;
+        }
+        // Throttle automatic retries for undeposited ValueTransfer entries aged >= 7 days to 1x/day.
+        // Manual retries (is_forced_retry) and fresh postbox_update resets bypass this throttle.
+        if !is_forced_retry && super::is_outbox_entry_throttled(entry, flush_ctx.now_secs) {
+            deferred_tags.insert(entry.entry.tag16);
             continue;
         }
         let entry_prio = outbox_entry_priority(entry);
@@ -1089,6 +1104,7 @@ async fn flush_post_slots_impl_inner(
         }
 
         let mut deposited_for_entry = 0usize;
+        let mut attempted_target = false;
         for target in candidate_targets {
             if deposited_for_entry >= 2 || !state.is_generation_current(session.generation) {
                 break;
@@ -1136,6 +1152,7 @@ async fn flush_post_slots_impl_inner(
             }
 
             let c_key = salt_cache_key(&target.write_url, &slot_lower);
+            attempted_target = true;
             let mut deposit_res: Option<
                 Result<sync_client::PostDepositResponse, sync_client::SyncClientError>,
             > = None;
@@ -1440,6 +1457,12 @@ async fn flush_post_slots_impl_inner(
             }
         }
 
+        if attempted_target
+            && entry.message_class == crate::state::OutboxMessageClass::ValueTransfer
+            && deposited_for_entry == 0
+        {
+            entry.last_attempt_at = Some(flush_ctx.now_secs);
+        }
         if deposited_for_entry > 0 {
             entry.deposited_server_count =
                 entry.deposited_server_count.max(deposited_for_entry as u32);
@@ -1615,7 +1638,7 @@ pub(crate) async fn deposit_transfer_to_post_with_hints_session(
     password: Option<&str>,
     state: &AppState,
 ) -> Result<FrontendPostDepositResult, FrontendError> {
-    let (record, bundle_bytes) = state.with_session_required(
+    let (record, bundle_bytes, voucher_deadline_at) = state.with_session_required(
         session,
         "Active wallet session changed before PoST deposit",
         |service| {
@@ -1632,7 +1655,7 @@ pub(crate) async fn deposit_transfer_to_post_with_hints_session(
                     ))
                 })?;
             if record.direction == "sent" && record.acknowledged_at.is_some() {
-                return Ok((record, Vec::new()));
+                return Ok((record, Vec::new(), None));
             }
             let recipient_refs = [record.recipient_id.as_str()];
             let preflight = crate::services::preflight::ValueOutflowPreflight {
@@ -1653,7 +1676,9 @@ pub(crate) async fn deposit_transfer_to_post_with_hints_session(
                             "Outgoing bundle bytes not found (expired or not retained)".to_string(),
                         )
                     })?;
-            Ok((record, bundle_bytes))
+            let voucher_deadline_at =
+                super::resolve_voucher_courtesy_deadline_secs(service, &record.involved_vouchers);
+            Ok((record, bundle_bytes, voucher_deadline_at))
         },
     )?;
 
@@ -1686,6 +1711,13 @@ pub(crate) async fn deposit_transfer_to_post_with_hints_session(
         if existing.target_syncs.is_empty() && !clean_syncs.is_empty() {
             existing.target_syncs = clean_syncs.clone().into_iter().map(Into::into).collect();
         }
+        if existing.voucher_deadline_at.is_none() {
+            existing.voucher_deadline_at = voucher_deadline_at;
+        }
+        if existing.manual_received_confirmed_at.is_none() {
+            existing.manual_received_confirmed_at = record.manual_received_confirmed_at;
+        }
+        existing.last_attempt_at = None;
         let forced = Some(existing.entry.tag16);
         (existing.msg_id.clone(), forced)
     } else {
@@ -1711,7 +1743,13 @@ pub(crate) async fn deposit_transfer_to_post_with_hints_session(
             recipient_open_token_b64,
             clean_syncs,
         )?;
-        if let Some(created) = post_state.outbox_entries.iter().find(|e| e.msg_id == fresh_msg_id) {
+        if let Some(created) = post_state
+            .outbox_entries
+            .iter_mut()
+            .find(|e| e.msg_id == fresh_msg_id)
+        {
+            created.voucher_deadline_at = voucher_deadline_at;
+            created.manual_received_confirmed_at = record.manual_received_confirmed_at;
             log::info!(
                 "Queued PoST transfer bundle={}.. tag={}..",
                 &record.bundle_id[..record.bundle_id.len().min(12)],
@@ -3595,6 +3633,11 @@ mod unit_tests {
                         slot_id: Some(slot_lower),
                         drop_pub: hex::encode([0xD4u8; 32]),
                     }],
+                    last_attempt_at: None,
+                    voucher_deadline_at: None,
+                    manual_received_confirmed_at: None,
+                    reminded_7d_at: None,
+                    reminded_335d_at: None,
                 });
             crate::state::save_store(
                 &mut s,
@@ -3764,6 +3807,11 @@ mod unit_tests {
             deposited_server_count: 0,
             target_open_token_b64: None,
             target_syncs: Vec::new(),
+            last_attempt_at: None,
+            voucher_deadline_at: None,
+            manual_received_confirmed_at: None,
+            reminded_7d_at: None,
+            reminded_335d_at: None,
         };
         let p_value = super::outbox_entry_priority(&make(
             "pay-1",
@@ -3855,6 +3903,11 @@ mod unit_tests {
                 deposited_server_count,
                 target_open_token_b64: None,
                 target_syncs: Vec::new(),
+                last_attempt_at: None,
+                voucher_deadline_at: None,
+                manual_received_confirmed_at: None,
+                reminded_7d_at: None,
+                reminded_335d_at: None,
             }
         };
 
@@ -4043,6 +4096,11 @@ mod unit_tests {
                     slot_id: Some(slot_lower.clone()),
                     drop_pub: hex::encode([0xD4u8; 32]),
                 }],
+                last_attempt_at: None,
+                voucher_deadline_at: None,
+                manual_received_confirmed_at: None,
+                reminded_7d_at: None,
+                reminded_335d_at: None,
             });
         }
         crate::state::save_store(&mut s, crate::state::STORE_POST_STATE, &ps, Some(&pw)).unwrap();
@@ -4188,6 +4246,7 @@ mod unit_tests {
                 notes: None,
                 sender_profile_name: None,
                 acknowledged_at: Some(now_secs),
+                manual_received_confirmed_at: None,
             };
             state.save_history(&mut s, vec![rec], Some(pw)).unwrap();
         }

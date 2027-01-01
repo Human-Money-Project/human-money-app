@@ -54,6 +54,7 @@ export interface TransactionRecord {
     notes?: string;
     senderProfileName?: string;
     acknowledgedAt?: number | null;
+    manualReceivedConfirmedAt?: number | null;
     involvedSourcesDetails?: InvolvedVoucherInfo[];
 }
 

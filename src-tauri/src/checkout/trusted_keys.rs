@@ -774,6 +774,7 @@ pub(super) fn build_receive_payload_and_record(
         notes: opened_bundle.notes.clone(),
         sender_profile_name: opened_bundle.sender_profile_name.clone(),
         acknowledged_at: None,
+        manual_received_confirmed_at: None,
     };
 
     let mut wot_imported_lists = None;

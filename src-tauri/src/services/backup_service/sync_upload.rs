@@ -1770,7 +1770,7 @@ fn prepare_backup_payloads(
         |service| {
             // Prune expired outgoing transfer bundles BEFORE pinning the backup seal hash (non-fatal)
             if let Ok(mut outgoing) = crate::state::load_outgoing_bundles(service, pw) {
-                if crate::state::prune_expired_outgoing_bundles(service, &mut outgoing) {
+                if crate::state::prune_expired_outgoing_bundles(service, &mut outgoing, pw) {
                     let mut batch = crate::state::ProfileBatchCommit::new();
                     batch.outgoing_bundles(outgoing);
                     if let Err(err) = batch.commit(state, service, pw) {

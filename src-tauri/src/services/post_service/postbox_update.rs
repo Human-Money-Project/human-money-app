@@ -525,6 +525,14 @@ pub(crate) fn handle_postbox_update(
                 .insert(owner_can.clone(), update.notice.updated_at);
             if changed {
                 stats.updated_contact_syncs += 1;
+                // Wake any throttled (>= 7d) undeposited payments to this recipient immediately.
+                for entry in &mut post_state.outbox_entries {
+                    if entry.deposited_server_count == 0
+                        && are_dids_equal(&entry.recipient_did, &owner_can)
+                    {
+                        entry.last_attempt_at = None;
+                    }
+                }
             }
             if let Some(sync_ctx) = relay_sync_ctx {
                 let relayed_payload = PostboxUpdateEnvelope {
@@ -594,6 +602,11 @@ mod tests {
             deposited_server_count,
             target_open_token_b64: None,
             target_syncs: Vec::new(),
+            last_attempt_at: None,
+            voucher_deadline_at: None,
+            manual_received_confirmed_at: None,
+            reminded_7d_at: None,
+            reminded_335d_at: None,
         }
     }
 

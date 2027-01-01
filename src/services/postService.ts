@@ -40,6 +40,19 @@ export const postService = {
         return res;
     },
 
+    confirmOutgoingPaymentOfflineReceived: async (
+        bundleId: string,
+        password?: string
+    ): Promise<number> => {
+        const confirmedAt = await invoke<number>("confirm_outgoing_payment_offline_received", {
+            bundleId,
+            password: password || undefined,
+        });
+        notifyPostInboxUpdated();
+        notifyAppNoticesUpdated();
+        return confirmedAt;
+    },
+
     sendSigningRequestViaPost: async (
         recipientDid: string,
         containerBytes: number[] | Uint8Array,

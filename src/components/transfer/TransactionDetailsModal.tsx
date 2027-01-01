@@ -29,7 +29,11 @@ import {
     matchEventsForTransactionRecord,
     type WalletEventKind,
 } from '../../utils/walletEvents';
-import type { TransactionRecord, WalletEvent } from '../../types';
+import type {
+    FrontendPendingOutgoingPayment,
+    TransactionRecord,
+    WalletEvent,
+} from '../../types';
 
 export const HISTORY_EVENT_ICONS: Record<WalletEventKind, React.ElementType> = {
     created: PlusCircle,
@@ -46,6 +50,10 @@ interface TransactionDetailsModalProps {
     record: TransactionRecord;
     events: WalletEvent[];
     isUnacknowledged?: boolean;
+    pendingOutgoing?: FrontendPendingOutgoingPayment;
+    isConfirmingOffline?: boolean;
+    offlineConfirmFeedback?: string;
+    onConfirmOfflineReceived?: (bundleId: string) => void;
     isSavingBundle: boolean;
     bundleFeedback?: string;
     isRedepositing: boolean;
@@ -64,6 +72,10 @@ export function TransactionDetailsModal({
     record,
     events,
     isUnacknowledged = false,
+    pendingOutgoing,
+    isConfirmingOffline = false,
+    offlineConfirmFeedback,
+    onConfirmOfflineReceived,
     isSavingBundle,
     bundleFeedback,
     isRedepositing,
@@ -181,6 +193,132 @@ export function TransactionDetailsModal({
                                 </span>
                             </div>
                         </div>
+                    ) : isSent && record.acknowledgedAt != null ? (
+                        <div
+                            data-testid="tx-status-box"
+                            className="p-3.5 bg-emerald-50/70 border border-emerald-200/80 rounded-xl"
+                        >
+                            <p className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider mb-1">
+                                {t('history.txStatus')}
+                            </p>
+                            <div className="flex items-center gap-2 text-emerald-900">
+                                <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+                                <span className="text-xs font-bold leading-tight">
+                                    {t('history.statusSentAcknowledged')}
+                                </span>
+                            </div>
+                            <p
+                                data-testid="acknowledged-payment-detail"
+                                className="text-[11px] font-semibold text-emerald-800 mt-1.5"
+                            >
+                                ✓{' '}
+                                {t('history.postAcknowledgedAt', {
+                                    date: formatDateTime(
+                                        new Date(record.acknowledgedAt * 1000).toISOString(),
+                                    ),
+                                })}
+                            </p>
+                        </div>
+                    ) : isSent && record.manualReceivedConfirmedAt != null ? (
+                        <div
+                            data-testid="tx-status-box"
+                            className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5"
+                        >
+                            <p className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">
+                                {t('history.txStatus')}
+                            </p>
+                            <div className="flex items-center gap-2 text-slate-800">
+                                <CheckCircle2 size={16} className="text-slate-600 shrink-0" />
+                                <span className="text-xs font-bold leading-tight">
+                                    {t('history.manualConfirmedAt', {
+                                        date: formatDateTime(
+                                            new Date(
+                                                record.manualReceivedConfirmedAt * 1000,
+                                            ).toISOString(),
+                                        ),
+                                    })}
+                                </span>
+                            </div>
+                            <p
+                                data-testid="manual-confirmed-payment-detail"
+                                className="text-[11px] text-slate-600 leading-snug"
+                            >
+                                {t('history.manualConfirmedHint')}
+                            </p>
+                        </div>
+                    ) : isSent &&
+                      (pendingOutgoing?.needsOfflineCheck || pendingOutgoing?.isExpiringSoon) ? (
+                        <div
+                            data-testid="tx-status-box"
+                            className="p-3.5 bg-amber-50/80 border border-amber-200 rounded-xl space-y-2"
+                        >
+                            <p className="text-[10px] font-bold text-amber-800 uppercase tracking-wider">
+                                {t('history.txStatus')}
+                            </p>
+                            <div className="flex items-center gap-2 text-amber-950">
+                                <Clock size={16} className="text-amber-600 shrink-0" />
+                                <span className="text-xs font-bold leading-tight">
+                                    {pendingOutgoing.isExpiringSoon
+                                        ? t('history.expiringSoonTitle')
+                                        : t('history.offlineCheckTitle')}
+                                </span>
+                            </div>
+                            <p className="text-[11px] text-amber-900 leading-snug">
+                                {pendingOutgoing.isExpiringSoon
+                                    ? t('history.expiringSoonBody', {
+                                          date: formatDateTime(
+                                              new Date(
+                                                  pendingOutgoing.expiresAt * 1000,
+                                              ).toISOString(),
+                                          ),
+                                      })
+                                    : t('history.offlineCheckBody')}
+                            </p>
+                            <div className="flex flex-wrap gap-2 pt-0.5">
+                                {record.bundleData && record.bundleData.length > 0 && (
+                                    <Button
+                                        size="sm"
+                                        variant="secondary"
+                                        className="gap-1.5 rounded-xl text-xs"
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            onSaveBundle(record);
+                                        }}
+                                        disabled={isSavingBundle}
+                                        data-testid="history-share-file-button"
+                                    >
+                                        <Download size={12} />
+                                        {t('history.shareAsFileBtn')}
+                                    </Button>
+                                )}
+                                {record.bundleId && onConfirmOfflineReceived && (
+                                    <Button
+                                        size="sm"
+                                        variant="outline"
+                                        className="gap-1.5 rounded-xl text-xs border-amber-300 text-amber-950 hover:bg-amber-100"
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            if (record.bundleId) {
+                                                onConfirmOfflineReceived(record.bundleId);
+                                            }
+                                        }}
+                                        disabled={isConfirmingOffline}
+                                        data-testid="history-confirm-offline-received-button"
+                                    >
+                                        <CheckCircle2 size={12} />
+                                        {t('history.confirmOfflineReceivedBtn')}
+                                    </Button>
+                                )}
+                            </div>
+                            <p className="text-[10px] text-amber-800/90 leading-snug">
+                                {t('history.confirmOfflineReceivedNote')}
+                            </p>
+                            {offlineConfirmFeedback && (
+                                <p className="text-[10px] font-bold text-rose-700">
+                                    {offlineConfirmFeedback}
+                                </p>
+                            )}
+                        </div>
                     ) : isSent && isUnacknowledged ? (
                         <div
                             data-testid="tx-status-box"
@@ -196,7 +334,7 @@ export function TransactionDetailsModal({
                                 </span>
                             </div>
                         </div>
-                    ) : isSent && record.acknowledgedAt == null ? (
+                    ) : isSent ? (
                         <div
                             data-testid="tx-status-box"
                             className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl"
@@ -207,7 +345,9 @@ export function TransactionDetailsModal({
                             <div className="flex items-center gap-2 text-slate-800">
                                 <Info size={16} className="text-slate-500 shrink-0" />
                                 <span className="text-xs font-bold leading-tight">
-                                    {t('history.statusLocalHandover')}
+                                    {t('history.statusSentNoAck', {
+                                        date: formatDateTime(record.timestamp),
+                                    })}
                                 </span>
                             </div>
                         </div>
@@ -222,24 +362,9 @@ export function TransactionDetailsModal({
                             <div className="flex items-center gap-2 text-emerald-900">
                                 <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
                                 <span className="text-xs font-bold leading-tight">
-                                    {isSent
-                                        ? t('history.statusSentAcknowledged')
-                                        : t('history.statusReceivedVerified')}
+                                    {t('history.statusReceivedVerified')}
                                 </span>
                             </div>
-                            {isSent && record.acknowledgedAt != null && (
-                                <p
-                                    data-testid="acknowledged-payment-detail"
-                                    className="text-[11px] font-semibold text-emerald-800 mt-1.5"
-                                >
-                                    ✓{' '}
-                                    {t('history.postAcknowledgedAt', {
-                                        date: formatDateTime(
-                                            new Date(record.acknowledgedAt * 1000).toISOString(),
-                                        ),
-                                    })}
-                                </p>
-                            )}
                         </div>
                     )}
 

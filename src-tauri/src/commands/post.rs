@@ -7,7 +7,8 @@ use crate::models::{
 };
 use crate::services::post_service::{
     accept_pending_non_contact_payment_impl, accept_wot_handshake_impl,
-    confirm_pending_post_payment_impl, deposit_transfer_to_post_impl,
+    confirm_outgoing_payment_offline_received_impl, confirm_pending_post_payment_impl,
+    deposit_transfer_to_post_impl,
     deposit_transfer_to_post_with_hints_impl, dismiss_message_thread_impl,
     dismiss_pending_non_contact_payment_impl, dismiss_pending_post_item_impl,
     get_post_inbox_summary_impl, mark_message_thread_read_impl,
@@ -20,6 +21,15 @@ use crate::services::post_service::{
     sync_post_channels_with_options_impl, unmute_post_sender_impl,
 };
 use crate::state::AppState;
+
+#[tauri::command]
+pub fn confirm_outgoing_payment_offline_received(
+    bundle_id: String,
+    password: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<u64, FrontendError> {
+    confirm_outgoing_payment_offline_received_impl(&bundle_id, password.as_deref(), &state)
+}
 
 #[tauri::command]
 pub async fn deposit_transfer_to_post(

@@ -209,6 +209,8 @@ pub struct TransactionRecord {
     pub sender_profile_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acknowledged_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_received_confirmed_at: Option<u64>,
 }
 
 mod base64_bytes {

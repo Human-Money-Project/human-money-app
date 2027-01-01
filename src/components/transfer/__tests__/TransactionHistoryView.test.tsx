@@ -1262,4 +1262,86 @@ describe('TransactionHistoryView', () => {
         expect(screen.getByText('history.eventCreated')).toBeInTheDocument();
         expect(screen.getByTestId('history-event-log-load-more')).toBeEnabled();
     });
+
+    it('shows offline-check actions for stalled outgoing payments and prioritizes genuine receipt over manual confirm', async () => {
+        const { postService } = await import('../../../services/postService');
+        const summarySpy = vi.spyOn(postService, 'getPostInboxSummary').mockResolvedValue({
+            pendingSignRequests: [],
+            pendingWotHandshakes: [],
+            messageThreads: [],
+            unacknowledgedPayments: [],
+            pendingOutgoingPayments: [
+                {
+                    bundleId: 'bundle-stalled-7d',
+                    createdAt: 1_700_000_000,
+                    depositedServerCount: 0,
+                    expiresAt: 1_700_000_000 + 365 * 86_400,
+                    needsOfflineCheck: true,
+                    isExpiringSoon: false,
+                },
+            ],
+        });
+        const confirmSpy = vi
+            .spyOn(postService, 'confirmOutgoingPaymentOfflineReceived')
+            .mockResolvedValue(1_700_700_000);
+
+        vi.mocked(transferService.getHistory).mockResolvedValue([
+            {
+                id: 'tx-stalled-1',
+                direction: 'sent',
+                senderId: 'did:key:zMe',
+                recipientId: 'did:key:zBob',
+                timestamp: '2026-12-20T10:00:00Z',
+                summableAmounts: { Taler: '10' },
+                countableItems: {},
+                involvedVouchers: ['v-1'],
+                bundleId: 'bundle-stalled-7d',
+                bundleData: [1, 2, 3],
+            },
+            {
+                id: 'tx-both-1',
+                direction: 'sent',
+                senderId: 'did:key:zMe',
+                recipientId: 'did:key:zBob',
+                timestamp: '2026-12-21T10:00:00Z',
+                summableAmounts: { Taler: '5' },
+                countableItems: {},
+                involvedVouchers: ['v-2'],
+                bundleId: 'bundle-both-1',
+                notes: 'both-case',
+                acknowledgedAt: 1_700_800_000,
+                manualReceivedConfirmedAt: 1_700_700_000,
+            },
+        ]);
+
+        try {
+            render(<TransactionHistoryView initialExpandedId="bundle-stalled-7d" />);
+
+            expect(await screen.findByTestId('offline-check-payment-badge')).toBeInTheDocument();
+            expect(await screen.findByTestId('history-share-file-button')).toBeInTheDocument();
+            const confirmBtn = screen.getByTestId('history-confirm-offline-received-button');
+            fireEvent.click(confirmBtn);
+
+            await waitFor(() => {
+                expect(confirmSpy).toHaveBeenCalledWith('bundle-stalled-7d', undefined);
+            });
+            expect(await screen.findByTestId('manual-confirmed-payment-badge')).toBeInTheDocument();
+            expect(screen.getByTestId('manual-confirmed-payment-detail')).toBeInTheDocument();
+
+            // Genuine cryptographic receipt must take precedence over manual confirmation (both row badge and expanded detail).
+            const bothRow = screen
+                .getAllByTestId('tx-row-layout')
+                .find((el) => el.textContent?.includes('both-case'));
+            expect(bothRow?.textContent).toContain('both-case');
+            expect(bothRow!.querySelector('[data-testid="acknowledged-payment-badge"]')).toBeInTheDocument();
+            expect(bothRow!.querySelector('[data-testid="manual-confirmed-payment-badge"]')).not.toBeInTheDocument();
+            const bothToggle = bothRow!.querySelector('[data-testid="tx-row-toggle"]') as HTMLElement;
+            fireEvent.click(bothToggle);
+            expect(await screen.findByTestId('acknowledged-payment-detail')).toBeInTheDocument();
+            expect(screen.queryByTestId('manual-confirmed-payment-detail')).not.toBeInTheDocument();
+        } finally {
+            summarySpy.mockRestore();
+            confirmSpy.mockRestore();
+        }
+    });
 });

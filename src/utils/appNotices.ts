@@ -24,6 +24,36 @@ export function describeAppNotice(notice: FrontendAppNotice, t: TFunction): Desc
                 },
             };
 
+        case "outgoing_stalled":
+            return {
+                category: "payment",
+                title: t("common.noticeOutgoingStalledTitle", "Zahlung noch nicht zugestellt"),
+                subtitle: notice.counterpartyName
+                    ? t("common.noticeOutgoingStalledDescNamed", "An {{name}} – hat sie schon jemand offline erhalten?", {
+                          name: notice.counterpartyName,
+                      })
+                    : t("common.noticeOutgoingStalledDesc", "Seit 7 Tagen nicht abgelegt – im Verlauf prüfen."),
+                target: {
+                    view: "transaction_history",
+                    ...(notice.bundleId ? { initialExpandedId: notice.bundleId } : {}),
+                },
+            };
+
+        case "outgoing_expiring":
+            return {
+                category: "payment",
+                title: t("common.noticeOutgoingExpiringTitle", "Nachsenden endet bald"),
+                subtitle: notice.counterpartyName
+                    ? t("common.noticeOutgoingExpiringDescNamed", "An {{name}} – vor Ablauf im Verlauf prüfen.", {
+                          name: notice.counterpartyName,
+                      })
+                    : t("common.noticeOutgoingExpiringDesc", "Automatischer Versand endet in weniger als 30 Tagen."),
+                target: {
+                    view: "transaction_history",
+                    ...(notice.bundleId ? { initialExpandedId: notice.bundleId } : {}),
+                },
+            };
+
         case "message": {
             const total = Math.max(1, notice.newMessageThreads + notice.newThreadMessages);
             const title =

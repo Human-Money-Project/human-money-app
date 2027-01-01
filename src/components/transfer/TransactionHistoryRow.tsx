@@ -7,13 +7,21 @@ import { copyToClipboard } from '../../utils/clipboard';
 import { formatDateTime, formatSummary } from '../../utils/format';
 import { useStandardUnits } from '../../hooks/useStandardUnits';
 import { TransactionDetailsModal } from './TransactionDetailsModal';
-import type { TransactionRecord, WalletEvent } from '../../types';
+import type {
+    FrontendPendingOutgoingPayment,
+    TransactionRecord,
+    WalletEvent,
+} from '../../types';
 
 interface TransactionHistoryRowProps {
     record: TransactionRecord;
     events: WalletEvent[];
     isExpanded: boolean;
     isUnacknowledged: boolean;
+    pendingOutgoing?: FrontendPendingOutgoingPayment;
+    isConfirmingOffline?: boolean;
+    offlineConfirmFeedback?: string;
+    onConfirmOfflineReceived?: (bundleId: string) => void;
     isSavingBundle: boolean;
     bundleFeedback?: string;
     isRedepositing: boolean;
@@ -34,6 +42,10 @@ export function TransactionHistoryRow({
     events,
     isExpanded,
     isUnacknowledged,
+    pendingOutgoing,
+    isConfirmingOffline = false,
+    offlineConfirmFeedback,
+    onConfirmOfflineReceived,
     isSavingBundle,
     bundleFeedback,
     isRedepositing,
@@ -141,16 +153,7 @@ export function TransactionHistoryRow({
                                     #{shortReceiptNo}
                                 </button>
                             </Advanced>
-                            {isSent && isUnacknowledged && (
-                                <span
-                                    data-testid="unacknowledged-payment-badge"
-                                    className="font-semibold text-[9px] bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.2 rounded flex items-center gap-1"
-                                >
-                                    <span>📦</span>
-                                    <span>{t('history.postWaitingForPickup')}</span>
-                                </span>
-                            )}
-                            {isSent && !isUnacknowledged && record.acknowledgedAt != null && (
+                            {isSent && record.acknowledgedAt != null ? (
                                 <span
                                     data-testid="acknowledged-payment-badge"
                                     title={formatDateTime(new Date(record.acknowledgedAt * 1000).toISOString())}
@@ -159,7 +162,40 @@ export function TransactionHistoryRow({
                                     <span>✓</span>
                                     <span>{t('history.postAcknowledgedBadge')}</span>
                                 </span>
-                            )}
+                            ) : isSent && record.manualReceivedConfirmedAt != null ? (
+                                <span
+                                    data-testid="manual-confirmed-payment-badge"
+                                    title={formatDateTime(new Date(record.manualReceivedConfirmedAt * 1000).toISOString())}
+                                    className="font-semibold text-[9px] bg-slate-100 text-slate-700 border border-slate-200 px-1.5 py-0.2 rounded flex items-center gap-1"
+                                >
+                                    <span>✓</span>
+                                    <span>{t('history.manualConfirmedBadge')}</span>
+                                </span>
+                            ) : isSent && pendingOutgoing?.needsOfflineCheck ? (
+                                <span
+                                    data-testid="offline-check-payment-badge"
+                                    className="font-semibold text-[9px] bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.2 rounded flex items-center gap-1"
+                                >
+                                    <span>?</span>
+                                    <span>{t('history.offlineCheckBadge')}</span>
+                                </span>
+                            ) : isSent && pendingOutgoing?.isExpiringSoon ? (
+                                <span
+                                    data-testid="expiring-soon-payment-badge"
+                                    className="font-semibold text-[9px] bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.2 rounded flex items-center gap-1"
+                                >
+                                    <span>⏳</span>
+                                    <span>{t('history.expiringSoonBadge')}</span>
+                                </span>
+                            ) : isSent && isUnacknowledged ? (
+                                <span
+                                    data-testid="unacknowledged-payment-badge"
+                                    className="font-semibold text-[9px] bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.2 rounded flex items-center gap-1"
+                                >
+                                    <span>📦</span>
+                                    <span>{t('history.postWaitingForPickup')}</span>
+                                </span>
+                            ) : null}
                         </div>
 
                         <div className="flex items-baseline gap-1 text-sm font-bold text-theme-secondary min-w-0">
@@ -221,6 +257,10 @@ export function TransactionHistoryRow({
                     record={record}
                     events={events}
                     isUnacknowledged={isUnacknowledged}
+                    pendingOutgoing={pendingOutgoing}
+                    isConfirmingOffline={isConfirmingOffline}
+                    offlineConfirmFeedback={offlineConfirmFeedback}
+                    onConfirmOfflineReceived={onConfirmOfflineReceived}
                     isSavingBundle={isSavingBundle}
                     bundleFeedback={bundleFeedback}
                     isRedepositing={isRedepositing}

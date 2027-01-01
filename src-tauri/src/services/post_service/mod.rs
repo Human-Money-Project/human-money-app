@@ -33,7 +33,8 @@ pub(crate) mod postbox_update;
 mod tests;
 
 pub use inbox_poller::{
-    accept_pending_non_contact_payment_impl, confirm_pending_post_payment_impl,
+    accept_pending_non_contact_payment_impl, confirm_outgoing_payment_offline_received_impl,
+    confirm_pending_post_payment_impl,
     dismiss_message_thread_impl, dismiss_pending_non_contact_payment_impl,
     dismiss_pending_post_item_impl, get_post_inbox_summary_impl, mark_message_thread_read_impl,
     return_pending_non_contact_payment_impl, rotate_post_open_token_impl, sync_post_channels_impl,
@@ -66,8 +67,83 @@ pub(crate) const NON_CONTACT_ANTI_DUST_WINDOW_SECS: u64 = 86_400;
 pub(crate) const NON_CONTACT_ANTI_DUST_LIMIT: usize = 3;
 pub(crate) const MAX_POST_FUTURE_SKEW_SECS: u64 = 300;
 pub(crate) const POST_DEFERRED_RETRY_WINDOW_SECS: u64 = 86_400;
+/// Outgoing payment lifecycle thresholds (keep unconfirmed outgoing payments far beyond 90d).
+pub(crate) const OUTGOING_PAYMENT_STALL_SECS: u64 = 7 * 86_400;
+pub(crate) const OUTGOING_PAYMENT_THROTTLE_SECS: u64 = 86_400;
+pub(crate) const OUTGOING_PAYMENT_MAX_AGE_SECS: u64 = 365 * 86_400;
+pub(crate) const OUTGOING_PAYMENT_FINAL_REMINDER_LEAD_SECS: u64 = 30 * 86_400;
+pub(crate) const OUTGOING_PAYMENT_CONFIRMED_RETENTION_SECS: u64 = 90 * 86_400;
 /// Retain processed message IDs slightly longer than `POST_TTL_SECS` (99d vs 90d) to prevent replay after eviction.
 pub(crate) const PROCESSED_MSG_RETENTION_SECS: u64 = humoco_market::POST_TTL_SECS + 9 * 86_400;
+
+/// Computes the effective automatic cleanup deadline (Unix seconds) for an outgoing `ValueTransfer`.
+/// - Confirmed manually ("received offline"): 90 days after confirmation (so duplicate receipts can still arrive).
+/// - Unconfirmed: `min(created_at + 365d, voucher_deadline_at)` when a voucher deadline is known, else `created_at + 365d`.
+pub(crate) fn effective_outgoing_payment_deadline(entry: &PostOutboxEntry) -> u64 {
+    if let Some(confirmed_at) = entry.manual_received_confirmed_at {
+        return confirmed_at.saturating_add(OUTGOING_PAYMENT_CONFIRMED_RETENTION_SECS);
+    }
+    let max_by_age = entry
+        .created_at
+        .saturating_add(OUTGOING_PAYMENT_MAX_AGE_SECS);
+    match entry.voucher_deadline_at {
+        Some(voucher_deadline) => max_by_age.min(voucher_deadline),
+        None => max_by_age,
+    }
+}
+
+/// Returns `true` iff an outbox entry has reached its automatic cleanup deadline at `cleanup_now`.
+pub(crate) fn is_outbox_entry_expired(entry: &PostOutboxEntry, cleanup_now: u64) -> bool {
+    if entry.message_class == crate::state::OutboxMessageClass::ValueTransfer {
+        return cleanup_now >= effective_outgoing_payment_deadline(entry);
+    }
+    let ttl = if entry
+        .msg_id
+        .starts_with(postbox_update::POSTBOX_UPDATE_RELAY_PREFIX)
+    {
+        postbox_update::POSTBOX_UPDATE_RELAY_TTL_SECS
+    } else {
+        humoco_market::POST_TTL_SECS
+    };
+    cleanup_now.saturating_sub(entry.created_at) > ttl
+}
+
+/// Returns `true` iff an undeposited `ValueTransfer` is aged >= 7 days and already tried in the last 24 hours.
+pub(crate) fn is_outbox_entry_throttled(entry: &PostOutboxEntry, now_secs: u64) -> bool {
+    if entry.message_class != crate::state::OutboxMessageClass::ValueTransfer
+        || entry.deposited_server_count > 0
+    {
+        return false;
+    }
+    if now_secs.saturating_sub(entry.created_at) < OUTGOING_PAYMENT_STALL_SECS {
+        return false;
+    }
+    entry
+        .last_attempt_at
+        .is_some_and(|last| now_secs.saturating_sub(last) < OUTGOING_PAYMENT_THROTTLE_SECS)
+}
+
+/// Resolves the maximum final voucher deadline (`valid_until + COURTESY_REDEEM_GRACE_DAYS`) across
+/// the sender's local copies of `involved_voucher_ids` as Unix seconds.
+pub(crate) fn resolve_voucher_courtesy_deadline_secs(
+    service: &human_money_core::app_service::AppService,
+    involved_voucher_ids: &[String],
+) -> Option<u64> {
+    if involved_voucher_ids.is_empty() {
+        return None;
+    }
+    service
+        .with_wallet(|wallet| {
+            involved_voucher_ids
+                .iter()
+                .filter_map(|id| wallet.voucher_store.vouchers.get(id))
+                .filter_map(|lv| lv.voucher.courtesy_redeem_deadline())
+                .filter_map(|dt| u64::try_from(dt.timestamp()).ok())
+                .max()
+        })
+        .ok()
+        .flatten()
+}
 
 /// Prunes expired `processed_msg_ids` entries older than `PROCESSED_MSG_RETENTION_SECS`.
 pub(crate) fn prune_expired_processed_msg_ids(
@@ -573,9 +649,39 @@ pub(crate) fn merge_post_state_with_service(
                 .iter()
                 .find(|l| l.tag16_hex == entry.tag16_hex)
             {
+                let base_entry = baseline
+                    .outbox_entries
+                    .iter()
+                    .find(|b| b.tag16_hex == entry.tag16_hex);
                 entry.deposited_server_count = entry
                     .deposited_server_count
                     .max(latest_entry.deposited_server_count);
+                let working_changed_attempt =
+                    base_entry.is_some_and(|b| b.last_attempt_at != entry.last_attempt_at);
+                let latest_changed_attempt =
+                    base_entry.is_some_and(|b| b.last_attempt_at != latest_entry.last_attempt_at);
+                if !working_changed_attempt {
+                    if latest_changed_attempt {
+                        entry.last_attempt_at = latest_entry.last_attempt_at;
+                    } else if base_entry.is_none() {
+                        entry.last_attempt_at =
+                            match (entry.last_attempt_at, latest_entry.last_attempt_at) {
+                                (Some(a), Some(b)) => Some(a.max(b)),
+                                (a, b) => a.or(b),
+                            };
+                    }
+                }
+                entry.voucher_deadline_at =
+                    entry.voucher_deadline_at.or(latest_entry.voucher_deadline_at);
+                entry.manual_received_confirmed_at = match (
+                    entry.manual_received_confirmed_at,
+                    latest_entry.manual_received_confirmed_at,
+                ) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                entry.reminded_7d_at = entry.reminded_7d_at.or(latest_entry.reminded_7d_at);
+                entry.reminded_335d_at = entry.reminded_335d_at.or(latest_entry.reminded_335d_at);
             }
         }
         let cleanup_now_secs = service.conservative_cleanup_now_secs();
@@ -1734,6 +1840,11 @@ pub(crate) fn enqueue_post_envelope_with_target(
         deposited_server_count: 0,
         target_open_token_b64,
         target_syncs: target_syncs.into_iter().map(Into::into).collect(),
+        last_attempt_at: None,
+        voucher_deadline_at: None,
+        manual_received_confirmed_at: None,
+        reminded_7d_at: None,
+        reminded_335d_at: None,
     });
     Ok(())
 }

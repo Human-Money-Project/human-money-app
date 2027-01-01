@@ -173,6 +173,7 @@ export const COMMAND_ACCESS_POLICY = {
     clear_app_notices: "dailyPay",
     mark_market_ads_seen: "dailyPay",
     deposit_transfer_to_post: "dailyPay",
+    confirm_outgoing_payment_offline_received: "dailyPay",
     send_signing_request_via_post: "dailyPay",
     sync_with_local_peer: "dailyPay",
     start_local_peer_session: "dailyPay",

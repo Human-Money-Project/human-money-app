@@ -129,6 +129,25 @@ export function TransactionHistoryView({
                                                         record.bundleId,
                                                     ),
                                             )}
+                                            pendingOutgoing={
+                                                record.bundleId
+                                                    ? state.pendingOutgoingByBundleId.get(
+                                                          record.bundleId,
+                                                      )
+                                                    : undefined
+                                            }
+                                            isConfirmingOffline={
+                                                Boolean(record.bundleId) &&
+                                                state.isConfirmingOfflineId === record.bundleId
+                                            }
+                                            offlineConfirmFeedback={
+                                                record.bundleId
+                                                    ? state.offlineConfirmFeedback[record.bundleId]
+                                                    : undefined
+                                            }
+                                            onConfirmOfflineReceived={
+                                                state.handleConfirmOfflineReceived
+                                            }
                                             isSavingBundle={state.isSavingBundle === record.id}
                                             bundleFeedback={state.bundleFeedback[record.id]}
                                             isRedepositing={

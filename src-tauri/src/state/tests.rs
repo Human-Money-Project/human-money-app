@@ -3919,6 +3919,69 @@ fn test_reconcile_app_notices_with_post_state_handles_pending_wot_handshakes() {
     );
 }
 
+#[test]
+fn reconcile_app_notices_marks_outgoing_notices_read_when_deposited_confirmed_or_removed() {
+    let mut stalled_open = make_test_notice("out-st-1", "outgoing_stalled", 10, false);
+    stalled_open.bundle_id = Some("b-open".to_string());
+    let mut stalled_deposited = make_test_notice("out-st-2", "outgoing_stalled", 11, false);
+    stalled_deposited.bundle_id = Some("b-dep".to_string());
+    let mut stalled_confirmed = make_test_notice("out-st-3", "outgoing_stalled", 12, false);
+    stalled_confirmed.bundle_id = Some("b-conf".to_string());
+    let mut expiring_confirmed = make_test_notice("out-ex-1", "outgoing_expiring", 13, false);
+    expiring_confirmed.bundle_id = Some("b-conf".to_string());
+    let mut expiring_removed = make_test_notice("out-ex-2", "outgoing_expiring", 14, false);
+    expiring_removed.bundle_id = Some("b-gone".to_string());
+
+    let mk = |bid: &str, dep: u32, conf: Option<u64>| super::PostOutboxEntry {
+        msg_id: format!("m-{bid}"),
+        recipient_did: "did:test:bob".to_string(),
+        tag16_hex: format!("{bid:0<32}"),
+        bundle_id: Some(bid.to_string()),
+        message_class: super::OutboxMessageClass::ValueTransfer,
+        entry: humoco_market::PostBoxEntry {
+            ephemeral_pk: [0; 32],
+            msg_nonce: [0; 24],
+            tag16: [0; 16],
+            ciphertext: Vec::new(),
+        },
+        created_at: 100,
+        deposited_server_count: dep,
+        target_open_token_b64: None,
+        target_syncs: Vec::new(),
+        last_attempt_at: None,
+        voucher_deadline_at: None,
+        manual_received_confirmed_at: conf,
+        reminded_7d_at: None,
+        reminded_335d_at: None,
+    };
+
+    let mut notices = vec![
+        stalled_open,
+        stalled_deposited,
+        stalled_confirmed,
+        expiring_confirmed,
+        expiring_removed,
+    ];
+    let post_state = super::StoredPostState {
+        outbox_entries: vec![
+            mk("b-open", 0, None),
+            mk("b-dep", 1, None),
+            mk("b-conf", 0, Some(500)),
+        ],
+        ..Default::default()
+    };
+
+    assert!(super::storage::reconcile_app_notices_with_post_state(
+        &mut notices,
+        &post_state
+    ));
+    assert!(!notices[0].read, "undeposited unconfirmed notice stays unread");
+    assert!(notices[1].read, "deposited payment resolves stalled notice");
+    assert!(notices[2].read, "manual confirm resolves stalled notice");
+    assert!(notices[3].read, "manual confirm resolves expiring notice");
+    assert!(notices[4].read, "removed outbox entry resolves expiring notice");
+}
+
 fn make_test_webp_avatar_uri() -> String {
     use base64::Engine;
     let mut bytes = Vec::with_capacity(30);

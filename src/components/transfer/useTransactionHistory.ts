@@ -19,7 +19,12 @@ import { isTransferWalletEvent, summarizeTransactionHistory } from '../../utils/
 import { logger } from '../../utils/log';
 import { translateError, stringifyError } from '../../utils/errorHelper';
 import type { DirectionFilter, PeriodFilter } from './HistoryFilterBar';
-import type { AppConfigDto, TransactionRecord, WalletEvent } from '../../types';
+import type {
+    AppConfigDto,
+    FrontendPendingOutgoingPayment,
+    TransactionRecord,
+    WalletEvent,
+} from '../../types';
 
 export function subtractCalendarMonths(reference: Date, months: number): Date {
     const monthStart = new Date(reference.getFullYear(), reference.getMonth() - months, 1, 0, 0, 0, 0);
@@ -109,6 +114,7 @@ export function useTransactionHistory(
     const eventsRef = useRef<WalletEvent[]>([]);
     const hasLoadedEventsRef = useRef(false);
     const loadingMoreRef = useRef(false);
+    const postSummarySeqRef = useRef(0);
     const mountedRef = useRef(true);
     const tRef = useRef(t);
     tRef.current = t;
@@ -145,6 +151,11 @@ export function useTransactionHistory(
         }
     }, [initialExpandedId, history]);
     const [unacknowledgedPayments, setUnacknowledgedPayments] = useState<string[]>([]);
+    const [pendingOutgoingPayments, setPendingOutgoingPayments] = useState<
+        FrontendPendingOutgoingPayment[]
+    >([]);
+    const [isConfirmingOfflineId, setIsConfirmingOfflineId] = useState<string | null>(null);
+    const [offlineConfirmFeedback, setOfflineConfirmFeedback] = useState<Record<string, string>>({});
     const [isRedepositingId, setIsRedepositingId] = useState<string | null>(null);
     const [redepositFeedback, setRedepositFeedback] = useState<Record<string, string>>({});
 
@@ -216,11 +227,13 @@ export function useTransactionHistory(
         fetchHistory();
 
         const loadPostSummary = () => {
+            const seq = ++postSummarySeqRef.current;
             postService
                 .getPostInboxSummary()
                 .then((summary) => {
-                    if (!active) return;
+                    if (!active || seq !== postSummarySeqRef.current) return;
                     setUnacknowledgedPayments(summary.unacknowledgedPayments || []);
+                    setPendingOutgoingPayments(summary.pendingOutgoingPayments || []);
                 })
                 .catch(() => {});
         };
@@ -501,6 +514,61 @@ export function useTransactionHistory(
         }
     };
 
+    const pendingOutgoingByBundleId = useMemo(() => {
+        const map = new Map<string, FrontendPendingOutgoingPayment>();
+        for (const item of pendingOutgoingPayments) {
+            map.set(item.bundleId, item);
+        }
+        return map;
+    }, [pendingOutgoingPayments]);
+
+    const handleConfirmOfflineReceived = async (bundleId: string) => {
+        setIsConfirmingOfflineId(bundleId);
+        try {
+            const confirmedAt = await protectAction(async (pwd) => {
+                return await postService.confirmOutgoingPaymentOfflineReceived(
+                    bundleId,
+                    pwd || undefined,
+                );
+            });
+            if (typeof confirmedAt === 'number') {
+                postSummarySeqRef.current += 1;
+                setHistory((prev) =>
+                    prev.map((rec) =>
+                        rec.direction === 'sent' && rec.bundleId === bundleId
+                            ? { ...rec, manualReceivedConfirmedAt: rec.manualReceivedConfirmedAt ?? confirmedAt }
+                            : rec,
+                    ),
+                );
+                setPendingOutgoingPayments((prev) =>
+                    prev.map((item) =>
+                        item.bundleId === bundleId
+                            ? {
+                                  ...item,
+                                  needsOfflineCheck: false,
+                                  isExpiringSoon: false,
+                                  manualReceivedConfirmedAt: item.manualReceivedConfirmedAt ?? confirmedAt,
+                              }
+                            : item,
+                    ),
+                );
+                setUnacknowledgedPayments((prev) => prev.filter((id) => id !== bundleId));
+                setOfflineConfirmFeedback((prev) => {
+                    const next = { ...prev };
+                    delete next[bundleId];
+                    return next;
+                });
+            }
+        } catch (err) {
+            setOfflineConfirmFeedback((prev) => ({
+                ...prev,
+                [bundleId]: translateError(err, t),
+            }));
+        } finally {
+            setIsConfirmingOfflineId(null);
+        }
+    };
+
     const handleExportCsv = async () => {
         try {
             const datePart = new Date().toISOString().split('T')[0];
@@ -564,6 +632,10 @@ export function useTransactionHistory(
         expandedId,
         setExpandedId,
         unacknowledgedPayments,
+        pendingOutgoingByBundleId,
+        isConfirmingOfflineId,
+        offlineConfirmFeedback,
+        handleConfirmOfflineReceived,
         isRedepositingId,
         redepositFeedback,
         searchQuery,

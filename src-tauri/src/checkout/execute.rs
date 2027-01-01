@@ -669,6 +669,7 @@ fn commit_confirmed_checkout(
                         .map(str::to_string),
                     sender_profile_name: res.header.sender_profile_name.clone(),
                     acknowledged_at: None,
+                    manual_received_confirmed_at: None,
                 };
                 let (blobs, next_hist) =
                     crate::state::prepare_receive_history_companion(&baseline_history, record)

@@ -187,6 +187,7 @@ fn create_and_record_transfer_bundle(
         notes: None,
         sender_profile_name: Some("Alice".to_string()),
         acknowledged_at: None,
+        manual_received_confirmed_at: None,
     };
     state
         .record_outgoing_transactions_with_batch(
@@ -1561,6 +1562,11 @@ fn test_merge_and_save_post_state_preserves_concurrent_outbox() {
                 deposited_server_count: 0,
                 target_open_token_b64: None,
                 target_syncs: Vec::new(),
+                last_attempt_at: None,
+                voucher_deadline_at: None,
+                manual_received_confirmed_at: None,
+                reminded_7d_at: None,
+                reminded_335d_at: None,
             });
         save_post_state(&alice_state, &concurrent_state, Some(password)).unwrap();
     }
@@ -3681,6 +3687,11 @@ async fn wave2_post_cooldown_skips_inbox_poll_without_blocking_outbox() {
             deposited_server_count: 0,
             target_open_token_b64: None,
             target_syncs: Vec::new(),
+            last_attempt_at: None,
+            voucher_deadline_at: None,
+            manual_received_confirmed_at: None,
+            reminded_7d_at: None,
+            reminded_335d_at: None,
         });
         super::save_post_state(&bob_state, &ps, Some(password)).unwrap();
     }
@@ -3936,6 +3947,11 @@ async fn wave5_outbox_shared_own_and_reserve3_preserves_own_mirror_and_order() {
             deposited_server_count: 0,
             target_open_token_b64: None,
             target_syncs: Vec::new(),
+            last_attempt_at: None,
+            voucher_deadline_at: None,
+            manual_received_confirmed_at: None,
+            reminded_7d_at: None,
+            reminded_335d_at: None,
         });
         super::save_post_state(&alice_state, &ps, Some(password)).unwrap();
     }
@@ -4135,6 +4151,11 @@ async fn wave5_outbox_shared_own_sync_does_not_credit_unrelated_recipient() {
                 deposited_server_count: 0,
                 target_open_token_b64: None,
                 target_syncs: Vec::new(),
+                last_attempt_at: None,
+                voucher_deadline_at: None,
+                manual_received_confirmed_at: None,
+                reminded_7d_at: None,
+                reminded_335d_at: None,
             });
         }
         super::save_post_state(&alice_state, &ps, Some(password)).unwrap();
@@ -4203,6 +4224,7 @@ async fn wave5_handle_post_receipt_bundle_id_fallback_and_sender_guard() {
                     notes: None,
                     sender_profile_name: None,
                     acknowledged_at: None,
+                    manual_received_confirmed_at: None,
                 }],
                 Some(password),
             )
@@ -4342,6 +4364,7 @@ async fn wave5_handle_post_receipt_ignores_duplicate_already_acknowledged() {
                     notes: None,
                     sender_profile_name: None,
                     acknowledged_at: Some(now_secs),
+                    manual_received_confirmed_at: None,
                 }],
                 Some(password),
             )
@@ -4520,6 +4543,11 @@ fn get_post_inbox_summary_excludes_undeposited_offline_outbox_entries() {
         deposited_server_count: 0,
         target_open_token_b64: None,
         target_syncs: Vec::new(),
+        last_attempt_at: None,
+        voucher_deadline_at: None,
+        manual_received_confirmed_at: None,
+        reminded_7d_at: None,
+        reminded_335d_at: None,
     });
     ps.outbox_entries.push(crate::state::PostOutboxEntry {
         msg_id: "deposited-1".to_string(),
@@ -4537,6 +4565,11 @@ fn get_post_inbox_summary_excludes_undeposited_offline_outbox_entries() {
         deposited_server_count: 1,
         target_open_token_b64: None,
         target_syncs: Vec::new(),
+        last_attempt_at: None,
+        voucher_deadline_at: None,
+        manual_received_confirmed_at: None,
+        reminded_7d_at: None,
+        reminded_335d_at: None,
     });
     super::save_post_state(&state, &ps, Some(password)).unwrap();
 
@@ -5724,6 +5757,11 @@ async fn issue4_moderate_forward_clock_jump_40d_preserves_outbox_and_processed_m
         deposited_server_count: 0,
         target_open_token_b64: None,
         target_syncs: Vec::new(),
+        last_attempt_at: None,
+        voucher_deadline_at: None,
+        manual_received_confirmed_at: None,
+        reminded_7d_at: None,
+        reminded_335d_at: None,
     });
     super::save_post_state(&alice_state, &initial, Some(password)).unwrap();
 
@@ -7955,6 +7993,11 @@ async fn handle_post_receipt_prunes_acked_bundle_from_outgoing_store() {
             deposited_server_count: 1,
             target_open_token_b64: None,
             target_syncs: Vec::new(),
+            last_attempt_at: None,
+            voucher_deadline_at: None,
+            manual_received_confirmed_at: None,
+            reminded_7d_at: None,
+            reminded_335d_at: None,
         });
     let mut stats = super::handlers::PostDispatchStats::default();
     assert!(super::handlers::handle_post_receipt(
@@ -9980,5 +10023,134 @@ async fn control_message_thread_start_does_not_queue_dead_ack_receipt() {
         ps.outbox_entries.is_empty(),
         "Control message must not queue dead ack receipt, got {:?}",
         ps.outbox_entries.iter().map(|e| &e.msg_id).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn confirm_outgoing_payment_offline_received_keeps_outbox_and_separates_crypto_ack() {
+    let dir = temp_test_dir("confirm_offline_received");
+    let _dir_guard = TempDirGuard(dir.clone());
+    let password = "pw-offline-confirm";
+    let svc = setup_test_app(&dir, "Alice", ALICE_PHRASE, password);
+    let state = create_test_state(svc);
+    let bob_did = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK".to_string();
+    let bundle_id = "bundle-offline-confirm-1".to_string();
+    let created_at = crate::sync_client::current_unix_timestamp().saturating_sub(10 * 86_400);
+
+    {
+        let mut s = state.service.lock().unwrap();
+        state
+            .save_history(
+                &mut s,
+                vec![TransactionRecord {
+                    id: "tx-off-1".to_string(),
+                    direction: "sent".to_string(),
+                    sender_id: "did:alice".to_string(),
+                    recipient_id: bob_did.clone(),
+                    timestamp: "2026-12-22T10:00:00Z".to_string(),
+                    summable_amounts: Default::default(),
+                    countable_items: Default::default(),
+                    involved_vouchers: Vec::new(),
+                    involved_sources_details: None,
+                    bundle_data: Vec::new(),
+                    bundle_id: bundle_id.clone(),
+                    notes: None,
+                    sender_profile_name: None,
+                    acknowledged_at: None,
+                    manual_received_confirmed_at: None,
+                }],
+                Some(password),
+            )
+            .unwrap();
+        let mut ps = StoredPostState::default();
+        ps.outbox_entries.push(crate::state::PostOutboxEntry {
+            msg_id: "msg-off-1".to_string(),
+            recipient_did: bob_did,
+            tag16_hex: "aa".repeat(16),
+            bundle_id: Some(bundle_id.clone()),
+            message_class: crate::state::OutboxMessageClass::ValueTransfer,
+            entry: humoco_market::PostBoxEntry {
+                ephemeral_pk: [1u8; 32],
+                msg_nonce: [2u8; 24],
+                tag16: [0xAAu8; 16],
+                ciphertext: vec![1, 2, 3],
+            },
+            created_at,
+            deposited_server_count: 0,
+            target_open_token_b64: None,
+            target_syncs: Vec::new(),
+            last_attempt_at: None,
+            voucher_deadline_at: None,
+            manual_received_confirmed_at: None,
+            reminded_7d_at: Some(created_at + 7 * 86_400),
+            reminded_335d_at: None,
+        });
+        save_post_state_with_service(&state, &mut s, &ps, Some(password)).unwrap();
+        state.save_app_notices(
+            &mut s,
+            &crate::models::StoredAppNotices {
+                last_sync_at: Some(created_at),
+                notices: vec![crate::models::FrontendAppNotice {
+                    id: "out-stalled-1".to_string(),
+                    kind: "outgoing_stalled".to_string(),
+                    created_at: created_at + 7 * 86_400,
+                    read: false,
+                    imported_payments: 0,
+                    imported_receipts: 0,
+                    imported_signatures: 0,
+                    new_sign_requests: 0,
+                    new_wot_handshakes: 0,
+                    new_message_threads: 0,
+                    new_thread_messages: 0,
+                    imported_cards: 0,
+                    new_ads: 0,
+                    counterparty_name: Some("Bob".to_string()),
+                    thread_id: None,
+                    bundle_id: Some(bundle_id.clone()),
+                }],
+            },
+            Some(password),
+        ).unwrap();
+    }
+
+    let confirmed_at =
+        super::confirm_outgoing_payment_offline_received_impl(&bundle_id, Some(password), &state)
+            .unwrap();
+    assert!(confirmed_at > created_at);
+
+    // Repeating confirmation preserves the original manual timestamp (idempotent).
+    let confirmed_again =
+        super::confirm_outgoing_payment_offline_received_impl(&bundle_id, Some(password), &state)
+            .unwrap();
+    assert_eq!(confirmed_again, confirmed_at);
+
+    let mut s = state.service.lock().unwrap();
+    let hist = state.load_history_from_disk(&mut s, Some(password)).unwrap();
+    assert_eq!(hist[0].acknowledged_at, None);
+    assert_eq!(hist[0].manual_received_confirmed_at, Some(confirmed_at));
+
+    let ps = load_post_state_with_service(&mut s, Some(password)).unwrap();
+    assert_eq!(
+        ps.outbox_entries.len(),
+        1,
+        "outbox entry must remain active for 90d so a genuine duplicate receipt can arrive"
+    );
+    assert_eq!(
+        ps.outbox_entries[0].manual_received_confirmed_at,
+        Some(confirmed_at)
+    );
+    assert_eq!(
+        super::effective_outgoing_payment_deadline(&ps.outbox_entries[0]),
+        confirmed_at + 90 * 86_400
+    );
+    let notices: crate::models::StoredAppNotices = crate::state::load_store_or_default(
+        &mut s,
+        crate::state::STORE_APP_NOTICES,
+        Some(password),
+    )
+    .unwrap();
+    assert!(
+        notices.notices.iter().all(|n| n.read),
+        "manual offline confirmation must mark outgoing_stalled notice as read"
     );
 }

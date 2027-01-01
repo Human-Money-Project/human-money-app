@@ -228,6 +228,7 @@ pub(crate) async fn create_guarantor_claim_bundle_impl(
                                     notes: notes.clone(),
                                     sender_profile_name: None,
                                     acknowledged_at: None,
+                                    manual_received_confirmed_at: None,
                                 };
                                 let batch =
                                     crate::state::prepare_outgoing_history_and_bundle_companions(

@@ -609,12 +609,23 @@ export interface FrontendPendingNonContactPayment {
     isToCreator: boolean;
 }
 
+export interface FrontendPendingOutgoingPayment {
+    bundleId: string;
+    createdAt: number;
+    depositedServerCount: number;
+    expiresAt: number;
+    needsOfflineCheck: boolean;
+    isExpiringSoon: boolean;
+    manualReceivedConfirmedAt?: number | null;
+}
+
 export interface FrontendPostInboxSummary {
     pendingSignRequests: FrontendPendingSignRequest[];
     pendingWotHandshakes: FrontendPendingWotHandshake[];
     pendingPaymentRequests?: FrontendPendingPaymentRequest[];
     messageThreads: FrontendMessageThread[];
     unacknowledgedPayments: string[];
+    pendingOutgoingPayments?: FrontendPendingOutgoingPayment[];
     unsupportedMessages?: FrontendUnsupportedPostItem[];
     pendingTolerancePayments?: FrontendPendingTolerancePayment[];
     pendingNonContactPayments?: FrontendPendingNonContactPayment[];

@@ -976,6 +976,7 @@ pub fn run() {
             delete_public_sync_account,
             get_sync_overview_status,
             deposit_transfer_to_post,
+            confirm_outgoing_payment_offline_received,
             send_signing_request_via_post,
             get_sent_sign_requests,
             get_all_open_sent_sign_requests,

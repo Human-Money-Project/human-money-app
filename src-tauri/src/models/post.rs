@@ -240,6 +240,19 @@ pub struct FrontendPendingNonContactPayment {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct FrontendPendingOutgoingPayment {
+    pub bundle_id: String,
+    pub created_at: u64,
+    pub deposited_server_count: u32,
+    pub expires_at: u64,
+    pub needs_offline_check: bool,
+    pub is_expiring_soon: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_received_confirmed_at: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct FrontendPostInboxSummary {
     pub pending_sign_requests: Vec<FrontendPendingSignRequest>,
     pub pending_wot_handshakes: Vec<FrontendPendingWotHandshake>,
@@ -247,6 +260,8 @@ pub struct FrontendPostInboxSummary {
     pub pending_payment_requests: Vec<FrontendPendingPaymentRequest>,
     pub message_threads: Vec<FrontendMessageThread>,
     pub unacknowledged_payments: Vec<String>,
+    #[serde(default)]
+    pub pending_outgoing_payments: Vec<FrontendPendingOutgoingPayment>,
     #[serde(default)]
     pub unsupported_messages: Vec<FrontendUnsupportedPostItem>,
     #[serde(default)]

@@ -1004,7 +1004,8 @@ impl AppState {
                         history_changed = true;
                     }
                 }
-                let outgoing_changed = prune_expired_outgoing_bundles(service, &mut outgoing);
+                let outgoing_changed =
+                    prune_expired_outgoing_bundles(service, &mut outgoing, preload_pw);
 
                 if history_changed || outgoing_changed {
                     info!("Saving pruned outgoing bundles / transaction history back to disk...");
@@ -1218,11 +1219,42 @@ impl AppState {
 pub(crate) fn prune_expired_outgoing_bundles(
     service: &mut human_money_core::app_service::AppService,
     outgoing: &mut crate::models::StoredOutgoingBundles,
+    password: Option<&str>,
+) -> bool {
+    let protected_bundle_ids: std::collections::HashSet<String> = match load_store_opt(
+        service,
+        crate::state::STORE_POST_STATE,
+        password,
+    ) {
+        Ok(Some(ps)) => ps
+            .outbox_entries
+            .into_iter()
+            .filter_map(|e| e.bundle_id)
+            .collect(),
+        Ok(None) => std::collections::HashSet::new(),
+        Err(e) => {
+            log::warn!(
+                "Skipping outgoing_bundles pruning because post_state could not be loaded: {}",
+                e
+            );
+            return false;
+        }
+    };
+    prune_expired_outgoing_bundles_with_protected(service, outgoing, &protected_bundle_ids)
+}
+
+pub(crate) fn prune_expired_outgoing_bundles_with_protected(
+    service: &mut human_money_core::app_service::AppService,
+    outgoing: &mut crate::models::StoredOutgoingBundles,
+    protected_bundle_ids: &std::collections::HashSet<String>,
 ) -> bool {
     let retention_duration = Duration::days(BUNDLE_RETENTION_DAYS);
     let prev_len = outgoing.bundles.len();
     if let Some(cleanup_now) = service.conservative_cleanup_now_utc() {
-        outgoing.bundles.retain(|_, entry| {
+        outgoing.bundles.retain(|bundle_id, entry| {
+            if protected_bundle_ids.contains(bundle_id) {
+                return true;
+            }
             entry
                 .created_at
                 .parse::<chrono::DateTime<Utc>>()
@@ -1328,6 +1360,52 @@ mod tests {
         assert!(
             !remaining.bundles.contains_key("old-before-seal"),
             "F19 positive control: bundle already expired relative to seal_ts must be pruned"
+        );
+    }
+
+    #[test]
+    fn prune_expired_outgoing_bundles_protects_open_outbox_entries_past_90d() {
+        let dir = crate::test_support::temp_test_dir("outgoing_bundle_protected");
+        let _guard = crate::services::fs_helpers::TempDirGuard(dir.clone());
+        let mut service = crate::test_support::setup_test_app(
+            &dir,
+            "Protector",
+            crate::test_support::ALICE_PHRASE,
+            "pw",
+        );
+        let now = chrono::Utc::now();
+        let mut store = StoredOutgoingBundles::default();
+        store.bundles.insert(
+            "bundle-protected-120d".to_string(),
+            StoredOutgoingBundle {
+                bundle_id: "bundle-protected-120d".to_string(),
+                recipient_id: "bob@example".to_string(),
+                created_at: (now - Duration::days(120)).to_rfc3339(),
+                bundle_bytes: vec![1, 2, 3],
+            },
+        );
+        store.bundles.insert(
+            "bundle-unprotected-120d".to_string(),
+            StoredOutgoingBundle {
+                bundle_id: "bundle-unprotected-120d".to_string(),
+                recipient_id: "bob@example".to_string(),
+                created_at: (now - Duration::days(120)).to_rfc3339(),
+                bundle_bytes: vec![4, 5, 6],
+            },
+        );
+        let mut protected = std::collections::HashSet::new();
+        protected.insert("bundle-protected-120d".to_string());
+
+        let changed =
+            prune_expired_outgoing_bundles_with_protected(&mut service, &mut store, &protected);
+        assert!(changed);
+        assert!(
+            store.bundles.contains_key("bundle-protected-120d"),
+            "bundle referenced by an open outbox entry must survive past 90d"
+        );
+        assert!(
+            !store.bundles.contains_key("bundle-unprotected-120d"),
+            "unreferenced bundle older than 90d must still be pruned"
         );
     }
 }

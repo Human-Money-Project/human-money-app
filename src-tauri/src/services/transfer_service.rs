@@ -1043,6 +1043,7 @@ pub async fn receive_bundle_impl(
                 notes: result.header.notes.clone(),
                 sender_profile_name: result.header.sender_profile_name.clone(),
                 acknowledged_at: None,
+                manual_received_confirmed_at: None,
             };
             let (blobs, next_hist) =
                 crate::state::prepare_receive_history_companion(&baseline_history, record)
@@ -1144,6 +1145,7 @@ fn build_sent_transaction_record(
         notes,
         sender_profile_name,
         acknowledged_at: None,
+        manual_received_confirmed_at: None,
     })
 }
 

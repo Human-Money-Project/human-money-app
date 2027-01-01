@@ -1107,6 +1107,7 @@ pub(crate) fn commit_post_transaction_bundle(
                 notes,
                 sender_profile_name: result.header.sender_profile_name.clone(),
                 acknowledged_at: None,
+                manual_received_confirmed_at: None,
             };
             let (mut blobs, next_hist) =
                 crate::state::prepare_receive_history_companion(&baseline_history, record)

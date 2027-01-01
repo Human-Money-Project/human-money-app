@@ -42,6 +42,16 @@ pub struct PostOutboxEntry {
     pub target_open_token_b64: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub target_syncs: Vec<humoco_market::DropDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_attempt_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voucher_deadline_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_received_confirmed_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminded_7d_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminded_335d_at: Option<u64>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -1560,6 +1570,31 @@ pub(crate) fn reconcile_app_notices_with_post_state(
                     && !has_handshakes
                     && !has_sign_reqs
                 {
+                    notice.read = true;
+                    changed = true;
+                }
+            }
+            "outgoing_stalled" => {
+                let still_stalled = notice.bundle_id.as_deref().is_some_and(|bid| {
+                    post_state.outbox_entries.iter().any(|e| {
+                        e.bundle_id.as_deref() == Some(bid)
+                            && e.deposited_server_count == 0
+                            && e.manual_received_confirmed_at.is_none()
+                    })
+                });
+                if !still_stalled {
+                    notice.read = true;
+                    changed = true;
+                }
+            }
+            "outgoing_expiring" => {
+                let still_expiring = notice.bundle_id.as_deref().is_some_and(|bid| {
+                    post_state.outbox_entries.iter().any(|e| {
+                        e.bundle_id.as_deref() == Some(bid)
+                            && e.manual_received_confirmed_at.is_none()
+                    })
+                });
+                if !still_expiring {
                     notice.read = true;
                     changed = true;
                 }
