@@ -189,9 +189,32 @@ export function TransferSuccessView({
         isAcknowledged || (effectiveRecipientDelivered > 0 && !isMayNeedReview);
     const isOwnCopyOnly =
         effectiveRecipientDelivered === 0 && depositedTo > 0 && !redepositError && !isMayNeedReview;
-    const isNotDepositedProminent = !isSyncedToRecipient && !isMayNeedReview;
+    const autoRetryErrorKeys = [
+        'error.sync.ticketQuotaExceeded',
+        'error.sync.openTokenQuotaExceeded',
+        'error.sync.inboxFull',
+        'error.sync.rateLimitedDeposit',
+        'error.sync.unreachable',
+    ];
+    const redepositErrorParts = redepositError
+        ? redepositError
+              .split('; ')
+              .map((part) => part.trim())
+              .filter(Boolean)
+        : [];
+    const isAutoRetryPendingError =
+        redepositErrorParts.length > 0 &&
+        redepositErrorParts.every((part) =>
+            autoRetryErrorKeys.some((key) => part === key || part === t(key)),
+        );
+    const isNotDepositedProminent =
+        !isSyncedToRecipient && !isMayNeedReview && !isAutoRetryPendingError;
     const isSafeToLeave =
-        isAcknowledged || effectiveRecipientDelivered > 0 || hasExportedFile || Boolean(savedFilePath);
+        isAcknowledged ||
+        effectiveRecipientDelivered > 0 ||
+        isAutoRetryPendingError ||
+        hasExportedFile ||
+        Boolean(savedFilePath);
     const showAddressBookLink = Boolean(recipientContact && onOpenContact && isSafeToLeave);
     const isNoRecipientAddressOnly =
         Boolean(redepositError) &&
@@ -896,7 +919,9 @@ export function TransferSuccessView({
                                 }
                                 subtitle={
                                     <span className="text-[11px] text-theme-light">
-                                        {t('transfer.directHandoverOptionalSubtitle')}
+                                        {isAutoRetryPendingError
+                                            ? t('transfer.directHandoverAutoRetrySubtitle')
+                                            : t('transfer.directHandoverOptionalSubtitle')}
                                     </span>
                                 }
                                 toggleTestId="direct-handover-toggle"

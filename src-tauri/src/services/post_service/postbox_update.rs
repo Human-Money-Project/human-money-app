@@ -25,7 +25,7 @@ pub(crate) const POSTBOX_UPDATE_RELAY_PREFIX: &str = "pbrel-";
 pub(crate) const POSTBOX_UPDATE_RELAY_TTL_SECS: u64 = 7 * 86_400;
 const MAX_DIRECT_POSTBOX_UPDATES_PER_SYNC: usize = 64;
 const MAX_RELAY_TARGETS_PER_NOTICE: usize = 16;
-const MAX_PENDING_RELAYS_PER_RECIPIENT: usize = 2;
+const MAX_PENDING_RELAYS_PER_RECIPIENT: usize = 1;
 
 fn is_valid_nonzero_hex64(raw: &str) -> bool {
     parse_ed25519_pubkey_hex64(raw.trim()).is_ok()
@@ -598,35 +598,36 @@ mod tests {
     }
 
     #[test]
-    fn relay_cap_allows_two_pending_and_same_owner_replacement() {
+    fn relay_cap_allows_one_pending_and_same_owner_replacement() {
         let target_sk = ed25519_dalek::SigningKey::from_bytes(&[0xB1; 32]);
         let other_sk = ed25519_dalek::SigningKey::from_bytes(&[0xB2; 32]);
         let target = human_money_core::crypto::create_user_id(&target_sk.verifying_key()).unwrap();
         let other = human_money_core::crypto::create_user_id(&other_sk.verifying_key()).unwrap();
         let owner_a = "pbrel-aaaa-";
         let owner_b = "pbrel-bbbb-";
-        let owner_c = "pbrel-cccc-";
 
-        let mut entries = vec![make_entry(&target, "pbrel-aaaa-1", 0)];
-        assert!(should_enqueue_relay_for_target(&entries, &target, owner_b));
-
-        entries.push(make_entry(&target, "pbrel-bbbb-1", 0));
+        let mut entries = Vec::new();
         assert!(
-            !should_enqueue_relay_for_target(&entries, &target, owner_c),
-            "third distinct owner relay must be dropped when 2 are already pending"
+            should_enqueue_relay_for_target(&entries, &target, owner_a),
+            "empty pending queue must allow first relay"
+        );
+        entries.push(make_entry(&target, "pbrel-aaaa-1", 0));
+        assert!(
+            !should_enqueue_relay_for_target(&entries, &target, owner_b),
+            "second distinct owner relay must be dropped when 1 is already pending"
         );
         assert!(
             should_enqueue_relay_for_target(&entries, &target, owner_a),
             "replacing an existing unsent relay for the same owner must remain allowed"
         );
         assert!(
-            should_enqueue_relay_for_target(&entries, &other, owner_c),
+            should_enqueue_relay_for_target(&entries, &other, owner_b),
             "relay cap must be scoped per recipient"
         );
 
         entries[0].deposited_server_count = 1;
         assert!(
-            should_enqueue_relay_for_target(&entries, &target, owner_c),
+            should_enqueue_relay_for_target(&entries, &target, owner_b),
             "already-deposited relays must not count against the unsent cap"
         );
     }

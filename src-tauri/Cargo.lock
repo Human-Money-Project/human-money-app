@@ -2326,7 +2326,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "human_money_app"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "base64 0.22.1",
  "bip39",
@@ -2368,7 +2368,7 @@ dependencies = [
 
 [[package]]
 name = "human_money_core"
-version = "0.8.10"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2383,6 +2383,7 @@ dependencies = [
  "clap",
  "curve25519-dalek",
  "ed25519-dalek",
+ "flate2",
  "getrandom 0.2.17",
  "hex",
  "hkdf",
@@ -2415,7 +2416,7 @@ dependencies = [
 
 [[package]]
 name = "humoco-market"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",

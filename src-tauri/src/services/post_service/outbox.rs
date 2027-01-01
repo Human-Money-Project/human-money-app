@@ -33,6 +33,12 @@ use crate::services::sync_endpoints::{
 };
 
 const PEER_SALT_CACHE_TTL_SECS: u64 = 900;
+const POST_507_AUTO_COOLDOWN_SECS: u64 = 30;
+const POST_SPACE_LOW_TTL_SECS: u64 = 15 * 60;
+pub(crate) const POST_GUARDIAN_PREFIX: &str = "grd-";
+pub(crate) const POST_RESOLUTION_PREFIX: &str = "res-";
+pub(crate) const POST_WOT_HANDSHAKE_PREFIX: &str = "wot-";
+pub(crate) const POST_RECEIPT_PREFIX: &str = "ack-";
 
 struct FlushContext {
     id_ctx: SyncIdentityContext,
@@ -725,7 +731,7 @@ pub(super) async fn try_follow_post_410_relocation(
     my_ed_sk: &ed25519_dalek::SigningKey,
     recipient_pk: &ed25519_dalek::VerifyingKey,
     raw_entry: &[u8],
-) -> Option<(String, String, sync_client::PostDepositResponse)> {
+) -> Option<(String, String, &'static str, sync_client::PostDepositResponse)> {
     let old_pub = old_target.drop_pub.trim().to_ascii_lowercase();
     if old_pub.len() != 64 || old_pub.bytes().all(|b| b == b'0') {
         return None;
@@ -759,7 +765,7 @@ pub(super) async fn try_follow_post_410_relocation(
     if let Some(tok) = explicit_open_token {
         if let Ok(ok) = sync_client::post_deposit(client, &new_w, slot_lower, &tok, raw_entry).await
         {
-            return Some((new_w, new_r, ok));
+            return Some((new_w, new_r, "open_token", ok));
         }
     }
     if let Ok(Some(fresh)) = sync_client::get_post_salt(client, &new_w, slot_lower).await {
@@ -767,39 +773,65 @@ pub(super) async fn try_follow_post_410_relocation(
             if let Ok(ok) =
                 sync_client::post_deposit(client, &new_w, slot_lower, &ticket, raw_entry).await
             {
-                return Some((new_w, new_r, ok));
+                return Some((new_w, new_r, "personal", ok));
             }
         }
     }
     if let Some(tok) = card_open_token {
         if let Ok(ok) = sync_client::post_deposit(client, &new_w, slot_lower, &tok, raw_entry).await
         {
-            return Some((new_w, new_r, ok));
+            return Some((new_w, new_r, "open_token", ok));
         }
     }
     None
 }
 
-fn outbox_entry_priority(entry: &crate::state::PostOutboxEntry) -> u8 {
+/// Priority class for outgoing PoST envelopes (0 = highest, 3 = own low-prio gossip, 4 = relayed gossip).
+/// Stored implicitly via encrypted `msg_id` prefixes (zero disk-schema migration; legacy bare UUIDs stay level 2).
+pub(crate) fn outbox_entry_priority(entry: &crate::state::PostOutboxEntry) -> u8 {
     match entry.message_class {
         crate::state::OutboxMessageClass::ValueTransfer => 0,
         crate::state::OutboxMessageClass::ClaimBearing => 1,
         crate::state::OutboxMessageClass::Control => {
-            if entry
+            if entry.msg_id.starts_with(POST_GUARDIAN_PREFIX)
+                || entry.msg_id.starts_with(POST_RESOLUTION_PREFIX)
+                || entry.msg_id.starts_with(POST_RECEIPT_PREFIX)
+            {
+                1
+            } else if entry
+                .msg_id
+                .starts_with(super::postbox_update::POSTBOX_UPDATE_DIRECT_PREFIX)
+                || entry.msg_id.starts_with(POST_WOT_HANDSHAKE_PREFIX)
+            {
+                3
+            } else if entry
                 .msg_id
                 .starts_with(super::postbox_update::POSTBOX_UPDATE_RELAY_PREFIX)
             {
                 4
-            } else if entry
-                .msg_id
-                .starts_with(super::postbox_update::POSTBOX_UPDATE_DIRECT_PREFIX)
-            {
-                3
             } else {
+                // Normal Control: chat, payment request, or legacy bare-UUID Control (TEMP-COMPAT(v0.13.1)).
                 2
             }
         }
     }
+}
+
+/// Returns `true` iff any **undeposited** high/normal priority entry (levels 0..=2) is waiting
+/// and not currently paused behind a recipient-scoped HTTP `507` auto-cooldown.
+pub(crate) fn has_undeposited_urgent_outbox(
+    post_state: &crate::state::StoredPostState,
+    state: &AppState,
+    now: std::time::Instant,
+) -> bool {
+    post_state.outbox_entries.iter().any(|e| {
+        if e.deposited_server_count > 0 || outbox_entry_priority(e) > 2 {
+            return false;
+        }
+        let can_rcpt = crate::state::canonicalize_did(&e.recipient_did)
+            .unwrap_or_else(|_| e.recipient_did.trim().to_string());
+        !state.is_recipient_post_507_cooling_down(&can_rcpt, now)
+    })
 }
 
 fn sync_error_to_deposit_code(err: &crate::sync_client::SyncClientError) -> &'static str {
@@ -815,7 +847,9 @@ fn sync_error_to_deposit_code(err: &crate::sync_client::SyncClientError) -> &'st
             413 => "error.sync.payloadTooLarge",
             429 => "error.sync.rateLimitedDeposit",
             507 => {
-                if snippet.contains("ticket_quota_exceeded") {
+                if snippet.contains("open_token_quota_exceeded") {
+                    "error.sync.openTokenQuotaExceeded"
+                } else if snippet.contains("ticket_quota_exceeded") {
                     "error.sync.ticketQuotaExceeded"
                 } else {
                     "error.sync.inboxFull"
@@ -934,6 +968,19 @@ async fn flush_post_slots_impl_inner(
         std::collections::HashMap::new();
     let mut relay_sent_per_recipient: std::collections::HashSet<String> =
         std::collections::HashSet::new();
+    let recipients_with_pending_value: std::collections::HashSet<String> = post_state
+        .outbox_entries
+        .iter()
+        .filter(|e| {
+            e.deposited_server_count == 0
+                && e.message_class == crate::state::OutboxMessageClass::ValueTransfer
+        })
+        .map(|e| {
+            crate::state::canonicalize_did(&e.recipient_did)
+                .unwrap_or_else(|_| e.recipient_did.trim().to_string())
+        })
+        .collect();
+    let flush_now_instant = std::time::Instant::now();
 
     // Sort indices only so post_state.outbox_entries is not mutated on no-op sync passes.
     let mut order: Vec<usize> = (0..post_state.outbox_entries.len()).collect();
@@ -951,6 +998,18 @@ async fn flush_post_slots_impl_inner(
         }
         let is_forced_retry = force_retry_tag.is_some_and(|t| t == entry.entry.tag16);
         if entry.deposited_server_count > 0 && !is_forced_retry {
+            continue;
+        }
+        let entry_prio = outbox_entry_priority(entry);
+        // Protect value/recovery traffic: defer silent low-priority gossip (pbupd-/pbrel-/wot-)
+        // whenever a payment is queued for this recipient, a 507 cooldown is active, or space_low is set.
+        if entry_prio >= 3
+            && !is_forced_retry
+            && (recipients_with_pending_value.contains(&can_rcpt)
+                || state.is_recipient_post_507_cooling_down(&can_rcpt, flush_now_instant)
+                || state.is_recipient_post_space_low(&can_rcpt, flush_now_instant))
+        {
+            deferred_tags.insert(entry.entry.tag16);
             continue;
         }
         let is_relay = entry
@@ -1055,7 +1114,18 @@ async fn flush_post_slots_impl_inner(
                     continue;
                 }
             }
-            if state.is_origin_cooling_down(&target.write_url, std::time::Instant::now()) {
+            if !is_forced_retry
+                && state.is_post_507_cooling_down(&can_rcpt, &target.write_url, flush_now_instant)
+            {
+                record_entry_error(
+                    &mut errors,
+                    &mut errors_by_tag,
+                    entry.entry.tag16,
+                    "error.sync.ticketQuotaExceeded".to_string(),
+                );
+                continue;
+            }
+            if state.is_origin_cooling_down(&target.write_url, flush_now_instant) {
                 record_entry_error(
                     &mut errors,
                     &mut errors_by_tag,
@@ -1069,134 +1139,142 @@ async fn flush_post_slots_impl_inner(
             let mut deposit_res: Option<
                 Result<sync_client::PostDepositResponse, sync_client::SyncClientError>,
             > = None;
-            if let Some(tok) = explicit_open_token {
-                let res = sync_client::post_deposit(
-                    &client,
-                    &target.write_url,
-                    &slot_lower,
-                    &tok,
-                    &raw_entry,
-                )
-                .await;
-                if res.as_ref().err().and_then(|e| e.http_status()) != Some(403) {
-                    deposit_res = Some(res);
+            let mut ticket_kind: &'static str = "personal";
+
+            // Always try personal DH ticket FIRST so address-book contacts never waste the stranger open_token pool.
+            let cached_salt = flush_ctx
+                .poll_cache
+                .peer_post_salt_cache
+                .get(&c_key)
+                .filter(|s| {
+                    flush_ctx.now_secs.saturating_sub(s.fetched_at) <= PEER_SALT_CACHE_TTL_SECS
+                })
+                .map(|s| s.salt);
+
+            let (salt_opt, used_cached) = if let Some(s) = cached_salt {
+                (Some(s), true)
+            } else {
+                match sync_client::get_post_salt(&client, &target.write_url, &slot_lower).await {
+                    Ok(Some(resp)) => {
+                        flush_ctx.poll_cache.peer_post_salt_cache.insert(
+                            c_key.clone(),
+                            crate::state::CachedPeerPostSalt {
+                                salt: resp.salt,
+                                fetched_at: flush_ctx.now_secs,
+                            },
+                        );
+                        salt_cache_dirty = true;
+                        (Some(resp.salt), false)
+                    }
+                    Ok(None) => (None, false),
+                    Err(e) => {
+                        deposit_res = Some(Err(e));
+                        (None, false)
+                    }
                 }
-            }
+            };
 
             if deposit_res.is_none() {
-                let cached_salt = flush_ctx
-                    .poll_cache
-                    .peer_post_salt_cache
-                    .get(&c_key)
-                    .filter(|s| {
-                        flush_ctx.now_secs.saturating_sub(s.fetched_at) <= PEER_SALT_CACHE_TTL_SECS
-                    })
-                    .map(|s| s.salt);
-
-                let (salt_opt, used_cached) = if let Some(s) = cached_salt {
-                    (Some(s), true)
-                } else {
-                    match sync_client::get_post_salt(&client, &target.write_url, &slot_lower).await
-                    {
-                        Ok(Some(resp)) => {
-                            flush_ctx.poll_cache.peer_post_salt_cache.insert(
-                                c_key.clone(),
-                                crate::state::CachedPeerPostSalt {
-                                    salt: resp.salt,
-                                    fetched_at: flush_ctx.now_secs,
-                                },
-                            );
-                            salt_cache_dirty = true;
-                            (Some(resp.salt), false)
-                        }
-                        Ok(None) => (None, false),
-                        Err(e) => {
-                            deposit_res = Some(Err(e));
-                            (None, false)
-                        }
-                    }
-                };
-
-                if deposit_res.is_none() {
-                    if let Some(salt) = salt_opt {
-                        match derive_personal_post_ticket(
-                            &flush_ctx.id_ctx.my_ed_sk,
-                            recipient_pk,
-                            &salt,
-                        ) {
-                            Ok(raw_ticket) => {
-                                let res = sync_client::post_deposit(
+                if let Some(salt) = salt_opt {
+                    match derive_personal_post_ticket(
+                        &flush_ctx.id_ctx.my_ed_sk,
+                        recipient_pk,
+                        &salt,
+                    ) {
+                        Ok(raw_ticket) => {
+                            let res = sync_client::post_deposit(
+                                &client,
+                                &target.write_url,
+                                &slot_lower,
+                                &raw_ticket,
+                                &raw_entry,
+                            )
+                            .await;
+                            if used_cached
+                                && res.as_ref().err().and_then(|e| e.http_status()) == Some(403)
+                            {
+                                flush_ctx.poll_cache.peer_post_salt_cache.remove(&c_key);
+                                salt_cache_dirty = true;
+                                match sync_client::get_post_salt(
                                     &client,
                                     &target.write_url,
                                     &slot_lower,
-                                    &raw_ticket,
-                                    &raw_entry,
                                 )
-                                .await;
-                                if used_cached
-                                    && res.as_ref().err().and_then(|e| e.http_status()) == Some(403)
+                                .await
                                 {
-                                    flush_ctx.poll_cache.peer_post_salt_cache.remove(&c_key);
-                                    salt_cache_dirty = true;
-                                    match sync_client::get_post_salt(
-                                        &client,
-                                        &target.write_url,
-                                        &slot_lower,
-                                    )
-                                    .await
-                                    {
-                                        Ok(Some(fresh)) => {
-                                            flush_ctx.poll_cache.peer_post_salt_cache.insert(
-                                                c_key.clone(),
-                                                crate::state::CachedPeerPostSalt {
-                                                    salt: fresh.salt,
-                                                    fetched_at: flush_ctx.now_secs,
-                                                },
+                                    Ok(Some(fresh)) => {
+                                        flush_ctx.poll_cache.peer_post_salt_cache.insert(
+                                            c_key.clone(),
+                                            crate::state::CachedPeerPostSalt {
+                                                salt: fresh.salt,
+                                                fetched_at: flush_ctx.now_secs,
+                                            },
+                                        );
+                                        if let Ok(fresh_ticket) = derive_personal_post_ticket(
+                                            &flush_ctx.id_ctx.my_ed_sk,
+                                            recipient_pk,
+                                            &fresh.salt,
+                                        ) {
+                                            deposit_res = Some(
+                                                sync_client::post_deposit(
+                                                    &client,
+                                                    &target.write_url,
+                                                    &slot_lower,
+                                                    &fresh_ticket,
+                                                    &raw_entry,
+                                                )
+                                                .await,
                                             );
-                                            if let Ok(fresh_ticket) = derive_personal_post_ticket(
-                                                &flush_ctx.id_ctx.my_ed_sk,
-                                                recipient_pk,
-                                                &fresh.salt,
-                                            ) {
-                                                deposit_res = Some(
-                                                    sync_client::post_deposit(
-                                                        &client,
-                                                        &target.write_url,
-                                                        &slot_lower,
-                                                        &fresh_ticket,
-                                                        &raw_entry,
-                                                    )
-                                                    .await,
-                                                );
-                                            }
-                                        }
-                                        Ok(None) => {}
-                                        Err(e) => {
-                                            deposit_res = Some(Err(e));
                                         }
                                     }
-                                } else {
-                                    deposit_res = Some(res);
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        deposit_res = Some(Err(e));
+                                    }
                                 }
-                            }
-                            Err(e) => {
-                                record_entry_error(
-                                    &mut errors,
-                                    &mut errors_by_tag,
-                                    entry.entry.tag16,
-                                    format!("DH ticket derivation failed: {}", e),
-                                );
+                            } else {
+                                deposit_res = Some(res);
                             }
                         }
+                        Err(e) => {
+                            record_entry_error(
+                                &mut errors,
+                                &mut errors_by_tag,
+                                entry.entry.tag16,
+                                format!("DH ticket derivation failed: {}", e),
+                            );
+                        }
                     }
+                }
 
-                    let should_try_card_token = match &deposit_res {
+                // Fallback to open_token ONLY when no salt exists or personal ticket was rejected with 403.
+                let should_try_open_token = match &deposit_res {
+                    None => true,
+                    Some(Err(e)) if e.http_status() == Some(403) => true,
+                    _ => false,
+                };
+                if should_try_open_token {
+                    if let Some(tok) = explicit_open_token {
+                        ticket_kind = "open_token";
+                        let res = sync_client::post_deposit(
+                            &client,
+                            &target.write_url,
+                            &slot_lower,
+                            &tok,
+                            &raw_entry,
+                        )
+                        .await;
+                        deposit_res = Some(res);
+                    }
+                    let try_card_fallback = match &deposit_res {
                         None => true,
                         Some(Err(e)) if e.http_status() == Some(403) => true,
                         _ => false,
                     };
-                    if should_try_card_token {
-                        if let Some(tok) = card_open_token {
+                    if try_card_fallback {
+                        if let Some(tok) = card_open_token.filter(|c| explicit_open_token != Some(*c))
+                        {
+                            ticket_kind = "open_token";
                             deposit_res = Some(
                                 sync_client::post_deposit(
                                     &client,
@@ -1218,7 +1296,8 @@ async fn flush_post_slots_impl_inner(
                 ..
             })) = deposit_res
             {
-                if let Some((new_w, new_r, ok_resp)) = try_follow_post_410_relocation(
+                if let Some((new_w, new_r, relocated_ticket_kind, ok_resp)) =
+                    try_follow_post_410_relocation(
                     &client,
                     &target,
                     notice,
@@ -1262,12 +1341,22 @@ async fn flush_post_slots_impl_inner(
                         salt_cache_dirty = true;
                     }
                     effective_health_url = new_w;
+                    ticket_kind = relocated_ticket_kind;
                     deposit_res = Some(Ok(ok_resp));
                 }
             }
 
             match deposit_res {
-                Some(Ok(_)) => {
+                Some(Ok(ok_resp)) => {
+                    state.clear_post_507_cooldown(&can_rcpt, &effective_health_url);
+                    if ticket_kind == "personal" {
+                        state.set_post_space_low(
+                            &can_rcpt,
+                            &effective_health_url,
+                            ok_resp.space_low,
+                            POST_SPACE_LOW_TTL_SECS,
+                        );
+                    }
                     deposited_for_entry += 1;
                     deposited_to += 1;
                     recipient_deposited_to += 1;
@@ -1313,6 +1402,11 @@ async fn flush_post_slots_impl_inner(
                     if matches!(status, Some(507)) {
                         full_recipient_servers
                             .insert((can_rcpt.clone(), norm_target_url.clone()), code);
+                        state.record_post_507_cooldown(
+                            &can_rcpt,
+                            &target.write_url,
+                            POST_507_AUTO_COOLDOWN_SECS,
+                        );
                         health_updates.push((target.write_url.clone(), true));
                     } else if !err.is_local_validation()
                         && !matches!(status, Some(401 | 403 | 404 | 429))
@@ -1320,8 +1414,13 @@ async fn flush_post_slots_impl_inner(
                         health_updates.push((target.write_url.clone(), false));
                     }
                     warn!(
-                        "POST ?post_deposit to {} slot {} failed ({}): {}",
-                        target.write_url, slot_lower, code, err
+                        "POST ?post_deposit tag={}.. ticket={} to {} (slot={}..) failed ({}): {}",
+                        &entry.tag16_hex[..entry.tag16_hex.len().min(8)],
+                        ticket_kind,
+                        super::format_log_host(&target.write_url),
+                        &slot_lower[..slot_lower.len().min(8)],
+                        code,
+                        err
                     );
                     record_entry_error(
                         &mut errors,
@@ -1587,7 +1686,7 @@ pub(crate) async fn deposit_transfer_to_post_with_hints_session(
         if existing.target_syncs.is_empty() && !clean_syncs.is_empty() {
             existing.target_syncs = clean_syncs.clone().into_iter().map(Into::into).collect();
         }
-        let forced = (existing.deposited_server_count > 0).then_some(existing.entry.tag16);
+        let forced = Some(existing.entry.tag16);
         (existing.msg_id.clone(), forced)
     } else {
         let validated_recipient =
@@ -2448,7 +2547,7 @@ pub(crate) async fn send_wot_handshake_via_post_with_session(
     )?;
 
     let _post_guard = state.post_op_lock.lock().await;
-    let msg_id = uuid::Uuid::new_v4().to_string();
+    let msg_id = format!("{}{}", POST_WOT_HANDSHAKE_PREFIX, uuid::Uuid::new_v4());
     let mut post_state = load_post_state_for_session(state, session, pw)?;
     let baseline = post_state.clone();
     enqueue_post_envelope(
@@ -3220,7 +3319,7 @@ pub async fn send_resolution_endorsement_via_post_impl(
         "resolution endorsement",
     )?;
 
-    let msg_id = uuid::Uuid::new_v4().to_string();
+    let msg_id = format!("{}{}", POST_RESOLUTION_PREFIX, uuid::Uuid::new_v4());
     super::enqueue_post_envelope_with_target(
         &mut post_state,
         &signing_ctx.identity.user_id,
@@ -3674,7 +3773,19 @@ mod unit_tests {
             "sig-1",
             crate::state::OutboxMessageClass::ClaimBearing,
         ));
-        let p_ctrl = super::outbox_entry_priority(&make(
+        let p_guardian = super::outbox_entry_priority(&make(
+            "grd-1",
+            crate::state::OutboxMessageClass::Control,
+        ));
+        let p_resolution = super::outbox_entry_priority(&make(
+            "res-1",
+            crate::state::OutboxMessageClass::Control,
+        ));
+        let p_receipt = super::outbox_entry_priority(&make(
+            "ack-1",
+            crate::state::OutboxMessageClass::Control,
+        ));
+        let p_normal = super::outbox_entry_priority(&make(
             "msg-1",
             crate::state::OutboxMessageClass::Control,
         ));
@@ -3686,10 +3797,105 @@ mod unit_tests {
             "pbrel-owner-1",
             crate::state::OutboxMessageClass::Control,
         ));
-        assert!(p_value < p_claim);
-        assert!(p_claim < p_ctrl);
-        assert!(p_ctrl < p_direct);
-        assert!(p_direct < p_relay);
+        let p_wot = super::outbox_entry_priority(&make(
+            "wot-1",
+            crate::state::OutboxMessageClass::Control,
+        ));
+        assert_eq!(p_value, 0);
+        assert_eq!(p_claim, 1);
+        assert_eq!(p_guardian, 1);
+        assert_eq!(p_resolution, 1);
+        assert_eq!(p_receipt, 1);
+        assert_eq!(p_normal, 2);
+        assert_eq!(p_direct, 3);
+        assert_eq!(p_wot, 3);
+        assert_eq!(p_relay, 4);
+        assert!(
+            p_value < p_guardian && p_guardian < p_normal && p_normal < p_direct && p_direct < p_relay
+        );
+        assert_eq!(
+            super::sync_error_to_deposit_code(&crate::sync_client::SyncClientError::HttpStatus {
+                status: 507,
+                retry_after_secs: None,
+                context: String::new(),
+                snippet: r#"{"error":"open_token_quota_exceeded","reason":"count"}"#.into(),
+            }),
+            "error.sync.openTokenQuotaExceeded"
+        );
+    }
+
+    #[test]
+    fn has_undeposited_urgent_outbox_ignores_deposited_gossip_and_507_paused_entries() {
+        let tmp = crate::services::fs_helpers::TempDirGuard(crate::test_support::temp_test_dir(
+            "urgent_outbox_test",
+        ));
+        let svc = crate::test_support::setup_test_app(
+            &tmp.0,
+            "Test Alice",
+            crate::test_support::ALICE_PHRASE,
+            "test-password-123",
+        );
+        let state = crate::state::AppState::new(svc);
+        let now = std::time::Instant::now();
+        let rcpt = "did:key:z6MkvTestRcpt1";
+        let make = |msg_id: &str, message_class, deposited_server_count| {
+            crate::state::PostOutboxEntry {
+                msg_id: msg_id.to_string(),
+                recipient_did: rcpt.to_string(),
+                tag16_hex: "00".repeat(16),
+                bundle_id: None,
+                message_class,
+                entry: humoco_market::PostBoxEntry {
+                    ephemeral_pk: [0; 32],
+                    msg_nonce: [0; 24],
+                    tag16: [0; 16],
+                    ciphertext: Vec::new(),
+                },
+                created_at: 0,
+                deposited_server_count,
+                target_open_token_b64: None,
+                target_syncs: Vec::new(),
+            }
+        };
+
+        let mut ps = crate::state::StoredPostState::default();
+        // Already deposited payment waiting for receipt must NOT keep 90s background polling alive.
+        ps.outbox_entries.push(make(
+            "pay-deposited",
+            crate::state::OutboxMessageClass::ValueTransfer,
+            1,
+        ));
+        assert!(!super::has_undeposited_urgent_outbox(&ps, &state, now));
+
+        // Low-priority gossip (pbupd-/pbrel-/wot-) alone must NOT keep 90s background polling alive.
+        ps.outbox_entries.push(make(
+            "pbupd-1",
+            crate::state::OutboxMessageClass::Control,
+            0,
+        ));
+        ps.outbox_entries.push(make(
+            "wot-1",
+            crate::state::OutboxMessageClass::Control,
+            0,
+        ));
+        assert!(!super::has_undeposited_urgent_outbox(&ps, &state, now));
+
+        // Undeposited guardian message IS urgent.
+        ps.outbox_entries.push(make(
+            "grd-1",
+            crate::state::OutboxMessageClass::Control,
+            0,
+        ));
+        assert!(super::has_undeposited_urgent_outbox(&ps, &state, now));
+
+        // While recipient is in 507 auto-cooldown, urgent background flag pauses.
+        state.record_post_507_cooldown(rcpt, "https://sync.example/sync.php", 30);
+        assert!(!super::has_undeposited_urgent_outbox(&ps, &state, now));
+        assert!(super::has_undeposited_urgent_outbox(
+            &ps,
+            &state,
+            now + std::time::Duration::from_secs(31)
+        ));
     }
 
     async fn spawn_mock_deposit_server(
@@ -3904,17 +4110,34 @@ mod unit_tests {
                 (0xC1, "pay-1", crate::state::OutboxMessageClass::ValueTransfer),
             ],
         );
+        // Pass 1: while an undeposited ValueTransfer is queued for this recipient,
+        // low-priority gossip (pbupd-/pbrel-) must be deferred to protect the payment slot.
         let outcome =
+            super::flush_post_slots_impl(&state, &session, &mut post_state, None, &[], Some(&pw))
+                .await;
+        assert_eq!(outcome.deposited_to, 1);
+        assert_eq!(
+            *received_tags.lock().unwrap(),
+            vec![0xC1],
+            "ValueTransfer must flush alone while low-priority gossip waits"
+        );
+        assert!(outcome.deferred_tags.contains(&[0xB1; 16]));
+        assert!(outcome.deferred_tags.contains(&[0xA1; 16]));
+        assert!(outcome.deferred_tags.contains(&[0xA2; 16]));
+
+        // Pass 2: once pay-1 is deposited, pbupd- flushes before at most 1 relay per recipient.
+        received_tags.lock().unwrap().clear();
+        let outcome2 =
             super::flush_post_slots_impl(&state, &session, &mut post_state, None, &[], Some(&pw))
                 .await;
         shutdown_tx.send(()).unwrap();
         srv.await.unwrap();
 
-        assert_eq!(outcome.deposited_to, 3);
+        assert_eq!(outcome2.deposited_to, 2);
         assert_eq!(
             *received_tags.lock().unwrap(),
-            vec![0xC1, 0xB1, 0xA1],
-            "ValueTransfer must flush before direct update and at most 1 relay per recipient"
+            vec![0xB1, 0xA1],
+            "direct update must flush before at most 1 relay per recipient"
         );
         assert_eq!(
             post_state
@@ -3925,7 +4148,7 @@ mod unit_tests {
             vec!["pbrel-owner2-1", "pay-1"]
         );
         assert_eq!(post_state.outbox_entries[0].deposited_server_count, 0);
-        assert!(outcome.deferred_tags.contains(&[0xA2; 16]));
+        assert!(outcome2.deferred_tags.contains(&[0xA2; 16]));
     }
 
     #[tokio::test]

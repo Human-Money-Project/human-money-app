@@ -42,6 +42,8 @@ pub const POST_INITIAL_DELAY: Duration = Duration::from_secs(1);
 pub const POST_PERIODIC_INTERVAL: Duration = Duration::from_secs(90);
 pub const POST_IDLE_INTERVAL: Duration = Duration::from_secs(300);
 pub const POST_BACKGROUND_INTERVAL: Duration = Duration::from_secs(30 * 60);
+pub const POST_BG_RETRY_STEP1_INTERVAL: Duration = Duration::from_secs(5 * 60);
+pub const POST_BG_RETRY_STEP2_INTERVAL: Duration = Duration::from_secs(15 * 60);
 pub const POST_IDLE_ROUNDS_THRESHOLD: u32 = 5;
 
 pub const MARKET_INITIAL_DELAY: Duration = Duration::from_secs(2);
@@ -107,6 +109,7 @@ pub(crate) struct CoordinatorSchedule {
     pub post_deferred_for_wifi: bool,
     pub post_respect_cooldown: bool,
     pub post_idle_rounds: u32,
+    pub post_bg_retry_steps: u8,
     pub was_visible: bool,
     pub next_sync_members_at: Option<Instant>,
     pub sync_members_retry_count: u8,
@@ -141,6 +144,7 @@ impl CoordinatorSchedule {
         self.post_deferred_for_wifi = false;
         self.post_respect_cooldown = false;
         self.post_idle_rounds = 0;
+        self.post_bg_retry_steps = 0;
         self.was_visible = true;
         self.next_sync_members_at = None;
         self.sync_members_retry_count = 0;
@@ -174,6 +178,7 @@ impl CoordinatorSchedule {
         self.post_deferred_for_wifi = false;
         self.post_respect_cooldown = false;
         self.post_idle_rounds = 0;
+        self.post_bg_retry_steps = 0;
         self.was_visible = true;
         self.next_sync_members_at = None;
         self.sync_members_retry_count = 0;
@@ -193,7 +198,11 @@ impl CoordinatorSchedule {
     ) -> Duration {
         if !is_visible {
             if has_pending_outbox {
-                POST_PERIODIC_INTERVAL
+                match self.post_bg_retry_steps {
+                    0 => POST_BG_RETRY_STEP1_INTERVAL,
+                    1 => POST_BG_RETRY_STEP2_INTERVAL,
+                    _ => POST_BACKGROUND_INTERVAL,
+                }
             } else {
                 POST_BACKGROUND_INTERVAL
             }
@@ -241,7 +250,13 @@ impl CoordinatorSchedule {
         } else {
             self.post_idle_rounds = self.post_idle_rounds.saturating_add(1);
         }
+        if had_activity || !has_pending_outbox {
+            self.post_bg_retry_steps = 0;
+        }
         let base = self.compute_post_base_interval(is_visible, has_pending_outbox);
+        if !is_visible && has_pending_outbox && !had_activity {
+            self.post_bg_retry_steps = self.post_bg_retry_steps.saturating_add(1).min(2);
+        }
         let delay = if apply_jitter {
             jitter_duration(base, SYNC_JITTER_FACTOR_BP)
         } else {
@@ -304,6 +319,7 @@ impl CoordinatorSchedule {
         }
         if became_visible {
             self.post_idle_rounds = 0;
+            self.post_bg_retry_steps = 0;
             self.post_respect_cooldown = true;
             self.next_post_at = Some(now);
             if self
@@ -418,6 +434,7 @@ impl CoordinatorSchedule {
         if wake.post {
             self.post_forced = true;
             self.post_idle_rounds = 0;
+            self.post_bg_retry_steps = 0;
             self.post_respect_cooldown = false;
             self.next_post_at = Some(now);
         }
@@ -733,7 +750,9 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
             .lock_service()
             .ok()
             .and_then(|s| state.read_cache_slot_for_service(&s, |c| &c.post_state))
-            .is_some_and(|ps| !ps.outbox_entries.is_empty());
+            .is_some_and(|ps| {
+                post_service::outbox::has_undeposited_urgent_outbox(&ps, &state, now)
+            });
         let (ctrl, pending_wake) = state.take_sync_coordinator_snapshot();
         schedule.update_visibility(
             ctrl.is_visible,
@@ -1109,16 +1128,21 @@ async fn run_coordinator_loop(app: tauri::AppHandle) {
                 }
                 if is_session_active_for_generation(&state, generation) {
                     let post_ctrl = state.sync_control_snapshot();
+                    let check_now = Instant::now();
                     let has_pending_outbox = state
                         .lock_service()
                         .ok()
                         .and_then(|s| state.read_cache_slot_for_service(&s, |c| &c.post_state))
-                        .is_some_and(|ps| !ps.outbox_entries.is_empty());
+                        .is_some_and(|ps| {
+                            post_service::outbox::has_undeposited_urgent_outbox(
+                                &ps, &state, check_now,
+                            )
+                        });
                     schedule.record_post_round_outcome(
                         had_activity,
                         post_ctrl.is_visible,
                         has_pending_outbox,
-                        Instant::now(),
+                        check_now,
                         true,
                     );
                 }
@@ -1654,14 +1678,14 @@ mod tests {
         assert_eq!(sched.post_idle_rounds, 0);
         assert_eq!(d_active, POST_PERIODIC_INTERVAL);
 
-        // Pending outbox also keeps fast 90s even in background
+        // Pending urgent outbox in background starts at stepped backoff (5m), not 90s polling.
         assert_eq!(
             sched.compute_post_base_interval(false, false),
             POST_BACKGROUND_INTERVAL
         );
         assert_eq!(
             sched.compute_post_base_interval(false, true),
-            POST_PERIODIC_INTERVAL
+            POST_BG_RETRY_STEP1_INTERVAL
         );
         assert_eq!(
             sched.compute_market_base_interval(true),
@@ -2146,5 +2170,52 @@ mod tests {
         sched.sync_members_retry_count = 2;
         sched.reset_for_session(2, t_wake);
         assert_eq!(sched.sync_members_retry_count, 0);
+    }
+
+    #[test]
+    fn background_post_outbox_uses_stepped_backoff_and_resets_on_visibility_or_activity() {
+        let t0 = Instant::now();
+        let mut sched = CoordinatorSchedule::default();
+        sched.reset_for_session(1, t0);
+
+        // Background with no urgent undeposited entries uses 30 min interval directly.
+        assert_eq!(
+            sched.compute_post_base_interval(false, false),
+            POST_BACKGROUND_INTERVAL
+        );
+
+        // Background with undeposited urgent entry backs off 5 min -> 15 min -> 30 min.
+        assert_eq!(
+            sched.record_post_round_outcome(false, false, true, t0, false),
+            POST_BG_RETRY_STEP1_INTERVAL
+        );
+        assert_eq!(
+            sched.record_post_round_outcome(false, false, true, t0 + Duration::from_secs(300), false),
+            POST_BG_RETRY_STEP2_INTERVAL
+        );
+        assert_eq!(
+            sched.record_post_round_outcome(false, false, true, t0 + Duration::from_secs(1200), false),
+            POST_BACKGROUND_INTERVAL
+        );
+
+        // Returning to foreground resets backoff immediately.
+        sched.update_visibility(true, true, true, t0 + Duration::from_secs(1300));
+        assert_eq!(sched.post_bg_retry_steps, 0);
+        assert_eq!(
+            sched.compute_post_base_interval(false, true),
+            POST_BG_RETRY_STEP1_INTERVAL
+        );
+
+        // Advance again, then verify activity resets backoff BEFORE computing the next delay.
+        assert_eq!(
+            sched.record_post_round_outcome(false, false, true, t0, false),
+            POST_BG_RETRY_STEP1_INTERVAL
+        );
+        assert_eq!(sched.post_bg_retry_steps, 1);
+        assert_eq!(
+            sched.record_post_round_outcome(true, false, true, t0, false),
+            POST_BG_RETRY_STEP1_INTERVAL
+        );
+        assert_eq!(sched.post_bg_retry_steps, 0);
     }
 }

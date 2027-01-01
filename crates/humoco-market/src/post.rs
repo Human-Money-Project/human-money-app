@@ -274,7 +274,8 @@ pub struct PostEnvelope {
     pub reply_drops: Vec<DropDescriptor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_open_token_b64: Option<String>,
-    /// Raw serialized `SecureContainer` bytes (JSON/JWE).
+    /// Raw serialized `SecureContainer` bytes (Base64-encoded on JSON wire; legacy byte arrays still accepted).
+    #[serde(with = "base64_or_legacy_bytes")]
     pub container_bytes: Vec<u8>,
     pub sender_sig_b64: String,
 }
@@ -390,6 +391,45 @@ mod base64_bytes {
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
         let s = String::deserialize(deserializer)?;
         STANDARD.decode(s).map_err(serde::de::Error::custom)
+    }
+}
+
+mod base64_or_legacy_bytes {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    use serde::de::{self, SeqAccess, Visitor};
+    use serde::{Deserializer, Serializer};
+    use std::fmt;
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        struct BytesOrLegacySeqVisitor;
+
+        impl<'de> Visitor<'de> for BytesOrLegacySeqVisitor {
+            type Value = Vec<u8>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a base64 string or legacy byte array")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                STANDARD.decode(value).map_err(de::Error::custom)
+            }
+
+            // TEMP-COMPAT(v0.13.1): remove before v1.0 — accept legacy JSON byte arrays in PostEnvelope.
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::new();
+                while let Some(b) = seq.next_element::<u8>()? {
+                    out.push(b);
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_any(BytesOrLegacySeqVisitor)
     }
 }
 
@@ -1485,5 +1525,50 @@ mod payment_request_tests {
             validate_and_verify_postbox_notice(&notice, now + POSTBOX_NOTICE_TTL_SECS).unwrap_err(),
             MarketError::Validation(_)
         ));
+    }
+
+    #[test]
+    fn post_envelope_serializes_container_bytes_as_base64_and_reads_legacy_seq() {
+        let sender_sk = SigningKey::from_bytes(&[0x31; 32]);
+        let recipient_sk = SigningKey::from_bytes(&[0x32; 32]);
+        let sender_did = create_user_id(&sender_sk.verifying_key()).unwrap();
+        let raw_payload = b"{\"schema_version\":1,\"c\":\"TransactionBundle\",\"ct\":\"abc\"}".to_vec();
+
+        let env = PostEnvelope::new_signed(
+            &sender_sk,
+            sender_did,
+            &recipient_sk.verifying_key(),
+            "env-b64-1",
+            1_760_000_000,
+            vec![],
+            None,
+            raw_payload.clone(),
+        )
+        .expect("sign envelope");
+
+        let json_val = serde_json::to_value(&env).expect("serialize envelope");
+        assert!(
+            json_val["container_bytes"].is_string(),
+            "container_bytes must serialize as Base64 string, not byte array"
+        );
+        let decoded_b64: PostEnvelope =
+            serde_json::from_value(json_val.clone()).expect("deserialize base64 envelope");
+        assert_eq!(decoded_b64.container_bytes, raw_payload);
+        verify_post_envelope_signature(&decoded_b64, &recipient_sk.verifying_key())
+            .expect("signature verifies on base64 envelope");
+
+        // Legacy byte-array representation must still deserialize and verify cleanly (TEMP-COMPAT v0.13.1).
+        let mut legacy_val = json_val;
+        legacy_val["container_bytes"] = serde_json::Value::Array(
+            raw_payload
+                .iter()
+                .map(|b| serde_json::Value::Number((*b).into()))
+                .collect(),
+        );
+        let decoded_legacy: PostEnvelope =
+            serde_json::from_value(legacy_val).expect("deserialize legacy byte array");
+        assert_eq!(decoded_legacy.container_bytes, raw_payload);
+        verify_post_envelope_signature(&decoded_legacy, &recipient_sk.verifying_key())
+            .expect("signature verifies on legacy byte array envelope");
     }
 }

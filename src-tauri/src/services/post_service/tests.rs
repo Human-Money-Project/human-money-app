@@ -8147,9 +8147,11 @@ async fn try_follow_post_410_relocation_accepts_valid_1hop_and_rejects_single_fa
         &raw_entry,
     )
     .await;
-    let (new_w, new_r, _) = ok.expect("valid signed 1-hop 410 relocation must succeed");
+    let (new_w, new_r, relocated_ticket_kind, _) =
+        ok.expect("valid signed 1-hop 410 relocation must succeed");
     assert_eq!(new_w, rep_write);
     assert_eq!(new_r, rep_read);
+    assert_eq!(relocated_ticket_kind, "open_token");
 
     // Fault 1: forged drop_pub on notice.
     let mut forged = valid_notice.clone();

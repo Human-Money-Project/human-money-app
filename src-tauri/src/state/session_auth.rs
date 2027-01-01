@@ -278,11 +278,100 @@ impl AppState {
             .is_some_and(|until| now < *until)
     }
 
+    fn post_recipient_server_key(canonical_recipient_did: &str, write_url: &str) -> String {
+        let norm_url = crate::services::sync_endpoints::normalize_sync_url(write_url);
+        format!("{canonical_recipient_did}\0{norm_url}")
+    }
+
+    pub fn record_post_507_cooldown(&self, canonical_recipient_did: &str, write_url: &str, secs: u64) {
+        let key = Self::post_recipient_server_key(canonical_recipient_did, write_url);
+        let mut guard = self.sync_control.lock().unwrap_or_else(|e| e.into_inner());
+        Self::record_bounded_key_deadline(&mut guard.post_507_cooldowns, key, secs);
+    }
+
+    pub fn clear_post_507_cooldown(&self, canonical_recipient_did: &str, write_url: &str) {
+        let key = Self::post_recipient_server_key(canonical_recipient_did, write_url);
+        let mut guard = self.sync_control.lock().unwrap_or_else(|e| e.into_inner());
+        guard.post_507_cooldowns.remove(&key);
+    }
+
+    pub fn is_post_507_cooling_down(
+        &self,
+        canonical_recipient_did: &str,
+        write_url: &str,
+        now: std::time::Instant,
+    ) -> bool {
+        let key = Self::post_recipient_server_key(canonical_recipient_did, write_url);
+        let guard = self.sync_control.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .post_507_cooldowns
+            .get(&key)
+            .is_some_and(|until| now < *until)
+    }
+
+    pub fn is_recipient_post_507_cooling_down(
+        &self,
+        canonical_recipient_did: &str,
+        now: std::time::Instant,
+    ) -> bool {
+        let prefix = format!("{canonical_recipient_did}\0");
+        let guard = self.sync_control.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .post_507_cooldowns
+            .iter()
+            .any(|(k, until)| k.starts_with(&prefix) && now < *until)
+    }
+
+    pub fn set_post_space_low(
+        &self,
+        canonical_recipient_did: &str,
+        write_url: &str,
+        space_low: bool,
+        ttl_secs: u64,
+    ) {
+        let key = Self::post_recipient_server_key(canonical_recipient_did, write_url);
+        let mut guard = self.sync_control.lock().unwrap_or_else(|e| e.into_inner());
+        if space_low {
+            Self::record_bounded_key_deadline(&mut guard.post_space_low_until, key, ttl_secs);
+        } else {
+            guard.post_space_low_until.remove(&key);
+        }
+    }
+
+    pub fn is_post_space_low(
+        &self,
+        canonical_recipient_did: &str,
+        write_url: &str,
+        now: std::time::Instant,
+    ) -> bool {
+        let key = Self::post_recipient_server_key(canonical_recipient_did, write_url);
+        let guard = self.sync_control.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .post_space_low_until
+            .get(&key)
+            .is_some_and(|until| now < *until)
+    }
+
+    pub fn is_recipient_post_space_low(
+        &self,
+        canonical_recipient_did: &str,
+        now: std::time::Instant,
+    ) -> bool {
+        let prefix = format!("{canonical_recipient_did}\0");
+        let guard = self.sync_control.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .post_space_low_until
+            .iter()
+            .any(|(k, until)| k.starts_with(&prefix) && now < *until)
+    }
+
     pub fn clear_sync_cooldown(&self) {
         self.set_sync_backup_all_targets_unauthorized(false);
         let mut guard = self.sync_control.lock().unwrap_or_else(|e| e.into_inner());
         guard.origin_cooldowns.clear();
         guard.write_unauthorized_origins.clear();
+        guard.post_507_cooldowns.clear();
+        guard.post_space_low_until.clear();
         guard.pending_wake = SyncWakeRequest::default();
     }
 

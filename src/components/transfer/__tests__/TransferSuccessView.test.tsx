@@ -1147,4 +1147,69 @@ describe('TransferSuccessView Component (Dual-Delivery & SST-V4 Retry)', () => {
       /Receipt confirmed|Empfang bestätigt/i,
     );
   });
+
+  it('keeps offline export collapsed with calm finish button on temporary auto-retry 507 errors', async () => {
+    render(
+      <UiModeProvider initialMode="simple">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="10.00 Minuto"
+          bundleId={bundleId}
+          initialDepositedTo={0}
+          depositError="error.sync.ticketQuotaExceeded"
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    expect(screen.queryByTestId('not-deposited-prominent-share')).not.toBeInTheDocument();
+    expect(screen.getByTestId('direct-handover-toggle')).toBeInTheDocument();
+    expect(screen.getByTestId('transfer-finish-button')).toHaveTextContent(
+      /Back to overview|Zurück zur Übersicht/i,
+    );
+  });
+
+  it('keeps offline export collapsed on multi-server joined temporary auto-retry errors', async () => {
+    render(
+      <UiModeProvider initialMode="simple">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="10.00 Minuto"
+          bundleId={bundleId}
+          initialDepositedTo={0}
+          depositError="error.sync.ticketQuotaExceeded; error.sync.openTokenQuotaExceeded"
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    expect(screen.queryByTestId('not-deposited-prominent-share')).not.toBeInTheDocument();
+    expect(screen.getByTestId('direct-handover-toggle')).toBeInTheDocument();
+    expect(screen.getByTestId('transfer-finish-button')).toHaveTextContent(
+      /Back to overview|Zurück zur Übersicht/i,
+    );
+  });
+
+  it('keeps offline export prominent when no recipient postbox address is available', async () => {
+    render(
+      <UiModeProvider initialMode="simple">
+        <TransferSuccessView
+          bundleData={dummyBundleData}
+          recipientId={recipientId}
+          summary="10.00 Minuto"
+          bundleId={bundleId}
+          initialDepositedTo={0}
+          depositError="error.sync.noRecipientAddress"
+          onDone={vi.fn()}
+        />
+      </UiModeProvider>,
+    );
+
+    expect(screen.getByTestId('not-deposited-prominent-share')).toBeInTheDocument();
+    expect(screen.getByTestId('transfer-finish-button')).toHaveTextContent(
+      /later|Später/i,
+    );
+  });
 });

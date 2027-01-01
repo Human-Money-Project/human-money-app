@@ -125,6 +125,8 @@ pub struct SyncCoordinatorControl {
     pub pending_wake: SyncWakeRequest,
     pub origin_cooldowns: std::collections::HashMap<String, std::time::Instant>,
     pub write_unauthorized_origins: std::collections::HashMap<String, std::time::Instant>,
+    pub post_507_cooldowns: std::collections::HashMap<String, std::time::Instant>,
+    pub post_space_low_until: std::collections::HashMap<String, std::time::Instant>,
 }
 
 impl Default for SyncCoordinatorControl {
@@ -137,6 +139,8 @@ impl Default for SyncCoordinatorControl {
             pending_wake: SyncWakeRequest::default(),
             origin_cooldowns: std::collections::HashMap::new(),
             write_unauthorized_origins: std::collections::HashMap::new(),
+            post_507_cooldowns: std::collections::HashMap::new(),
+            post_space_low_until: std::collections::HashMap::new(),
         }
     }
 }

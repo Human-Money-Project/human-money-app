@@ -36,6 +36,8 @@ pub struct PostSaltResponse {
 pub struct PostDepositResponse {
     pub tag_hex: String,
     pub idempotent: bool,
+    #[serde(default)]
+    pub space_low: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -48,6 +50,8 @@ struct WirePostSaltResponse {
 struct WirePostDepositResponse {
     tag: String,
     idempotent: bool,
+    #[serde(default)]
+    space_low: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -201,6 +205,7 @@ pub async fn post_deposit(
     Ok(PostDepositResponse {
         tag_hex: parsed.tag,
         idempotent: parsed.idempotent,
+        space_low: parsed.space_low,
     })
 }
 
@@ -274,4 +279,86 @@ where
         total_acked = total_acked.saturating_add(parsed.acked);
     }
     Ok(total_acked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn post_ack_chunks_130_tags_into_64_64_2() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_sizes = Arc::new(Mutex::new(Vec::<usize>::new()));
+        let seen_clone = seen_sizes.clone();
+
+        let srv = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut expected_len: Option<usize> = None;
+                let mut header_end: Option<usize> = None;
+                loop {
+                    let n = stream.read(&mut tmp).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let hdr = String::from_utf8_lossy(&buf[..pos]);
+                            expected_len = hdr.lines().find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            });
+                        }
+                    }
+                    if let (Some(he), Some(cl)) = (header_end, expected_len) {
+                        if buf.len() >= he + cl {
+                            let body: serde_json::Value =
+                                serde_json::from_slice(&buf[he..he + cl]).unwrap();
+                            let count = body["tags"].as_array().unwrap().len();
+                            seen_clone.lock().unwrap().push(count);
+                            let resp_body = format!(r#"{{"status":"ok","acked":{count}}}"#);
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                                resp_body.len()
+                            );
+                            stream.write_all(resp.as_bytes()).await.unwrap();
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        let tags: Vec<String> = (0..130u16).map(|i| format!("{i:032x}")).collect();
+        let client = reqwest::Client::new();
+        let total = post_ack(
+            &client,
+            &format!("http://127.0.0.1:{}/sync.php", addr.port()),
+            &tags,
+            |_m, _c, _b| {
+                Ok(SignedDropHeaders {
+                    pubkey_hex: "00".repeat(32),
+                    timestamp: 1_760_000_000,
+                    nonce_hex: "ab".repeat(16),
+                    signature_hex: "00".repeat(64),
+                })
+            },
+        )
+        .await
+        .expect("chunked post_ack must succeed");
+        srv.await.unwrap();
+
+        assert_eq!(total, 130);
+        assert_eq!(*seen_sizes.lock().unwrap(), vec![64, 64, 2]);
+    }
 }
